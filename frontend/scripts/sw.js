@@ -73,6 +73,10 @@ self.addEventListener("activate", (e) =>
   ),
 );
 self.addEventListener("message", (event) => {
+  if (event.data === "claim") {
+    event.waitUntil(clients.claim());
+    return;
+  }
   if (!["check", "repair"].includes(event.data) || !event.ports[0]) return;
   event.waitUntil(
     (async () => {

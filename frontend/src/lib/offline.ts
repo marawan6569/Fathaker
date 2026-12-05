@@ -63,25 +63,32 @@ async function inspect() {
   });
   return ready;
 }
-async function prepareShell() {
+async function prepareShell(signal: AbortSignal) {
   if (import.meta.env.DEV || !navigator.serviceWorker) return;
   const registration = await navigator.serviceWorker.register("/sw.js", {
     updateViaCache: "none",
   });
   if (!navigator.serviceWorker.controller) {
+    message("جارٍ تجهيز ملفات التطبيق للاستخدام دون اتصال");
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(
-        () => finish(Error("تعذر تجهيز التطبيق")),
-        15000,
-      );
-      const finish = (e?: Error) => {
-        clearTimeout(timer);
-        navigator.serviceWorker.removeEventListener("controllerchange", change);
-        e ? reject(e) : resolve();
+      const events = new AbortController();
+      const options = { signal: events.signal };
+      const finish = (error?: Error) => {
+        events.abort();
+        error ? reject(error) : resolve();
       };
-      const change = () => finish();
-      navigator.serviceWorker.addEventListener("controllerchange", change);
-      if (navigator.serviceWorker.controller) finish();
+      const watch = () => {
+        if (signal.aborted) return finish(new Error("التنزيل متوقف"));
+        if (navigator.serviceWorker.controller) return finish();
+        const worker = registration.active ?? registration.waiting ?? registration.installing;
+        if (!worker || worker.state === "redundant")
+          return finish(new Error("تعذر تثبيت ملفات التطبيق. تحقق من الاتصال ثم استأنف التنزيل."));
+        if (worker.state === "activated") worker.postMessage("claim");
+        worker.addEventListener("statechange", watch, options);
+      };
+      signal.addEventListener("abort", watch, options);
+      navigator.serviceWorker.addEventListener("controllerchange", watch, options);
+      watch();
     });
   }
   if (!(await shell("check")) && !(await shell("repair")))
@@ -105,7 +112,7 @@ export async function refresh() {
       return;
     }
     if (!navigator.onLine) return;
-    const registration = await prepareShell();
+    const registration = await prepareShell(controller.signal);
     controller.signal.throwIfAborted();
     const before = await read("content", "revision");
     await install(controller.signal, (n, total) =>
