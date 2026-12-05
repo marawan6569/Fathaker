@@ -1,6 +1,6 @@
 services:
   fathaker:
-    build: .
+    build: ./backend
     image: fathaker
     container_name: fathaker
     ports:

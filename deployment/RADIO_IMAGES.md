@@ -1,5 +1,7 @@
 # Radio WebP optimization
 
+Run Django commands, backend Docker builds and Python media or rehearsal tools from the `backend/` directory. Paths to repository-level operations are relative to the repository root. Historical commands below refer to their recorded checkout.
+
 ## Inventory and design
 
 2026-11-15 baseline: 154 PNG objects, 310,443,753 bytes, all 1254×1254,

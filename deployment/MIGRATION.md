@@ -1,5 +1,7 @@
 # Fathaker hosting migration
 
+Run Django commands, backend Docker builds and Python media or rehearsal tools from the `backend/` directory. Paths to repository-level operations are relative to the repository root. Historical commands below refer to their recorded checkout.
+
 This is the migration procedure; completed provisioning and database-import results
 are recorded in PROVISIONING.md. DNS changes and deployment remain separate steps.
 Never run the old `backup.py` or `import_mutashabihat` as a restore.

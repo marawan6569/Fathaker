@@ -1,0 +1,13 @@
+# Foundation handoff
+
+Branch `feature/fathaker-v2-foundation` starts at `93176ce1f055f98baf94d59c24fdcfbef0a234e7`. The sibling worktree Fathaker-foundation contains implementation. Fathaker remains the clean planning checkout. Use `git rev-parse HEAD` and `git status --short --branch` at each restart.
+
+## Baseline
+
+Private local evidence and disposable DB live under `~/fathaker-foundation-local.AKUHlBBH/`. The untouched checkout database has SHA-256 `2e2eb2d1392b9d3ac7b7b3cf889c0c22afd02865d06f6255fcf5b42f0a962523`. Its byte-for-byte copy is dev.sqlite3. The separately preserved migration backup is documented in deployment/PROVISIONING.md. Never serve either database from a web root.
+
+PASS before move on Python 3.12 with backend requirements, SQLite and loopback PostgreSQL 17, 55 existing tests per engine. Baseline schema, per-table digests, graph and sampled API hashes in before-data.txt. Commands in verify.sh and compare.py beside the disposable DB. Read-only comparison found 52 applied migrations and pending taggit.0007 before relocation. Clean initialization succeeded.
+
+Phase 0 source and evidence are external at `~/fathaker-phase0-FO0IJBtD/`, indexed by HANDOFF.md and qualification/results.md. Android physical and iOS gates remain open. Next checkpoint verifies relocated backend including container and migration rehearsal.
+
+Relocation checks PASS. Both full suites also passed after the move (55 each), 29 migration files are byte-identical, all 59 clean SQLite schema objects match. Snapshot table hashes, graph, applied plan and response comparison matched exactly, including legacy redirects and error responses. Disposable PostgreSQL transfer verified 14 synthetic records across 12 models and sequences. See after-*.log, before/after-data.txt and rehearsal.log in the private directory above.
