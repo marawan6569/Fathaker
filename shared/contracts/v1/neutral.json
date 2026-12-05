@@ -1,0 +1,47 @@
+{
+  "surahs": [
+    {
+      "id": 1,
+      "name": "عينة اختبار",
+      "name_without_tashkeel": "عينة اختبار"
+    }
+  ],
+  "verses": [
+    {
+      "id": 17,
+      "verse_pk": "fixture-17",
+      "page": 1,
+      "the_quarter": 1,
+      "juz": 1,
+      "verse": "مَكْتَب أزرق",
+      "verse_without_tashkeel": "مكتب أزرق",
+      "number_in_surah": 1,
+      "number_in_quran": 1,
+      "is_sajda": false,
+      "surah_id": 1
+    },
+    {
+      "id": 42,
+      "verse_pk": "fixture-42",
+      "page": 1,
+      "the_quarter": 1,
+      "juz": 1,
+      "verse": "باب مكتب",
+      "verse_without_tashkeel": "باب مكتب",
+      "number_in_surah": 2,
+      "number_in_quran": 2,
+      "is_sajda": false,
+      "surah_id": 1
+    }
+  ],
+  "phrases": [],
+  "occurrences": [],
+  "audio": [],
+  "verse_audio": [],
+  "stations": [],
+  "categories": [],
+  "station_categories": [],
+  "tags": [],
+  "station_tags": [],
+  "navigation": []
+}

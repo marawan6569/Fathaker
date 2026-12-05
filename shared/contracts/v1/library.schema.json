@@ -1,0 +1,379 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "surahs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "name_without_tashkeel": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "name_without_tashkeel"
+        ]
+      }
+    },
+    "verses": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "verse_pk": {
+            "type": "string"
+          },
+          "page": {
+            "type": "integer"
+          },
+          "the_quarter": {
+            "type": "integer"
+          },
+          "juz": {
+            "type": "integer"
+          },
+          "verse": {
+            "type": "string"
+          },
+          "verse_without_tashkeel": {
+            "type": "string"
+          },
+          "number_in_surah": {
+            "type": "integer"
+          },
+          "number_in_quran": {
+            "type": "integer"
+          },
+          "is_sajda": {
+            "type": "boolean"
+          },
+          "surah_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "verse_pk",
+          "page",
+          "the_quarter",
+          "juz",
+          "verse",
+          "verse_without_tashkeel",
+          "number_in_surah",
+          "number_in_quran",
+          "is_sajda",
+          "surah_id"
+        ]
+      }
+    },
+    "phrases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "phrase_id": {
+            "type": "integer"
+          },
+          "source_verse_id": {
+            "type": "integer"
+          },
+          "source_word_from": {
+            "type": "integer"
+          },
+          "source_word_to": {
+            "type": "integer"
+          },
+          "surahs_count": {
+            "type": "integer"
+          },
+          "ayahs_count": {
+            "type": "integer"
+          },
+          "occurrences_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "phrase_id",
+          "source_verse_id",
+          "source_word_from",
+          "source_word_to",
+          "surahs_count",
+          "ayahs_count",
+          "occurrences_count"
+        ]
+      }
+    },
+    "occurrences": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "phrase_id": {
+            "type": "integer"
+          },
+          "verse_id": {
+            "type": "integer"
+          },
+          "word_from": {
+            "type": "integer"
+          },
+          "word_to": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "phrase_id",
+          "verse_id",
+          "word_from",
+          "word_to"
+        ]
+      }
+    },
+    "audio": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      }
+    },
+    "verse_audio": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "verse_id": {
+            "type": "integer"
+          },
+          "audio_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "verse_id",
+          "audio_id"
+        ]
+      }
+    },
+    "stations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "image": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "likes_count": {
+            "type": "integer"
+          },
+          "views_count": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "image",
+          "rank",
+          "likes_count",
+          "views_count"
+        ]
+      }
+    },
+    "categories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "rank": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "rank"
+        ]
+      }
+    },
+    "station_categories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "category_id": {
+            "type": "integer"
+          },
+          "radio_id": {
+            "type": "integer"
+          },
+          "rank": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "category_id",
+          "radio_id",
+          "rank"
+        ]
+      }
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "slug"
+        ]
+      }
+    },
+    "station_tags": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "object_id": {
+            "type": "integer"
+          },
+          "tag_id": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "object_id",
+          "tag_id"
+        ]
+      }
+    },
+    "navigation": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "link_type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "display_name",
+          "link_type"
+        ]
+      }
+    }
+  },
+  "required": [
+    "surahs",
+    "verses",
+    "phrases",
+    "occurrences",
+    "audio",
+    "verse_audio",
+    "stations",
+    "categories",
+    "station_categories",
+    "tags",
+    "station_tags",
+    "navigation"
+  ]
+}

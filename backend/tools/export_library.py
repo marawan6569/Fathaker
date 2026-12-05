@@ -1,0 +1,77 @@
+"""Export allowlisted public content from a read-only local SQLite copy for private QA."""
+import argparse
+import hashlib
+import json
+import os
+import sqlite3
+from pathlib import Path
+
+from jsonschema import Draft202012Validator
+
+ROOT = Path(__file__).resolve().parents[2]
+CONTRACTS = ROOT / 'shared/contracts/v1'
+# Selected columns are fixed by the reviewed schema. URL-bearing audio and stream
+# fields stay on the server until provider access and redistribution are reviewed.
+TABLES = {
+    'surahs': 'verses_surah', 'verses': 'verses_verse', 'phrases': 'verses_phrase',
+    'occurrences': 'verses_phraseoccurrence', 'audio': 'verses_audio',
+    'verse_audio': 'verses_verse_audio', 'stations': 'radio_radio',
+    'categories': 'radio_category', 'station_categories': 'radio_radiocategoriesm2m',
+    'tags': 'taggit_tag', 'station_tags': 'taggit_taggeditem', 'navigation': 'core_navlink',
+}
+FILTERS = {
+    'station_tags': " WHERE content_type_id IN (SELECT id FROM django_content_type WHERE app_label='radio' AND model='radio')",
+    'navigation': ' WHERE is_active=1',
+    'tags': " WHERE id IN (SELECT tag_id FROM taggit_taggeditem" +
+            " WHERE content_type_id IN (SELECT id FROM django_content_type WHERE app_label='radio' AND model='radio'))",
+}
+ORDER = {'verses': 'number_in_quran', 'stations': 'rank'}
+
+
+def schema(name):
+    return json.loads((CONTRACTS / (name + '.schema.json')).read_text())
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
+
+
+def export(source, destination):
+    if destination.resolve().is_relative_to(ROOT):
+        raise ValueError('Choose a private output directory outside the worktree')
+    contract = schema('library')
+    library = {}
+    with sqlite3.connect(source.resolve(strict=True).as_uri() + '?mode=ro', uri=True) as db:
+        db.row_factory = sqlite3.Row
+        db.execute('BEGIN')
+        if db.execute('PRAGMA foreign_key_check').fetchone():
+            raise ValueError('Broken source relationship')
+        for name, table in TABLES.items():
+            fields = contract['properties'][name]['items']['required']
+            query = f" FROM {table}" + FILTERS.get(name, '')
+            rows = [dict(row) for row in db.execute(
+                f"SELECT {','.join(fields)}" + query + ' ORDER BY ' + ORDER.get(name, 'id'))]
+            if len(rows) != db.execute('SELECT count(*)' + query).fetchone()[0]:
+                raise ValueError('Record count mismatch in ' + name)
+            library[name] = rows
+    for row in library['verses']:
+        row['is_sajda'] = bool(row['is_sajda'])
+    Draft202012Validator(contract).validate(library)
+    data = encode(library)
+    digest = hashlib.sha256(data).hexdigest()
+    manifest = dict(schema=1, sha256=digest, bytes=len(data), verses=len(library['verses']), source='local-snapshot')
+    Draft202012Validator(schema('manifest')).validate(manifest)
+    destination.mkdir(parents=True, mode=0o700, exist_ok=True)
+    (destination / (digest + '.json')).write_bytes(data)
+    temp = destination / (f'manifest.{os.getpid()}.tmp')
+    temp.write_bytes(encode(manifest))
+    temp.replace(destination / 'manifest.json')
+    print(json.dumps(manifest))
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('copy', type=Path)
+    parser.add_argument('output', type=Path)
+    args = parser.parse_args()
+    export(args.copy, args.output)
