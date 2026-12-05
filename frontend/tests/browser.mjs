@@ -388,22 +388,24 @@ try {
   const cdp = await ctx.newCDPSession(page);
   await cdp.send("Network.enable");
   const responses = [];
-  cdp.on("Network.responseReceived", (e) =>
-    responses.push([
-      new URL(e.response.url).pathname,
-      e.response.fromServiceWorker,
-    ]),
-  );
+  cdp.on("Network.responseReceived", ({ response }) => {
+    const url = new URL(response.url);
+    if (url.search === "?cache-probe")
+      responses.push([url.pathname, response.fromServiceWorker]);
+  });
   await page.evaluate(async () => {
     for (const [url, method] of [
       ["/admin/", "GET"],
       ["/api/private/", "GET"],
       ["/", "POST"],
     ])
-      await fetch(url, { method });
+      await (await fetch(url + "?cache-probe", { method })).arrayBuffer();
   });
   await cdp.detach();
-  assert.equal(responses.length, 3);
+  assert.deepEqual(
+    responses.map(([pathname]) => pathname),
+    ["/admin/", "/api/private/", "/"],
+  );
   assert.ok(responses.every(([, handled]) => !handled));
   // Stop the origin and start a new Chromium process against the same profile.
   await ctx.close();
