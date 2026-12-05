@@ -24,7 +24,7 @@ export function observeTabs() {
   };
 }
 async function shell(operation: string) {
-  const worker = navigator.serviceWorker.controller;
+  const worker = navigator.serviceWorker?.controller;
   if (!worker) return false;
   return new Promise<boolean>((resolve) => {
     const channel = new MessageChannel();
@@ -63,6 +63,31 @@ async function inspect() {
   });
   return ready;
 }
+async function prepareShell() {
+  if (import.meta.env.DEV || !navigator.serviceWorker) return;
+  const registration = await navigator.serviceWorker.register("/sw.js", {
+    updateViaCache: "none",
+  });
+  if (!navigator.serviceWorker.controller) {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(
+        () => finish(Error("تعذر تجهيز التطبيق")),
+        15000,
+      );
+      const finish = (e?: Error) => {
+        clearTimeout(timer);
+        navigator.serviceWorker.removeEventListener("controllerchange", change);
+        e ? reject(e) : resolve();
+      };
+      const change = () => finish();
+      navigator.serviceWorker.addEventListener("controllerchange", change);
+      if (navigator.serviceWorker.controller) finish();
+    });
+  }
+  if (!(await shell("check")) && !(await shell("repair")))
+    throw Error("تعذر تأكيد ملفات التطبيق");
+  return registration;
+}
 export async function refresh() {
   if (task) return;
   const controller = (task = new AbortController());
@@ -80,30 +105,7 @@ export async function refresh() {
       return;
     }
     if (!navigator.onLine) return;
-    const registration = await navigator.serviceWorker.register("/sw.js", {
-      updateViaCache: "none",
-    });
-    if (!navigator.serviceWorker.controller) {
-      await new Promise<void>((resolve, reject) => {
-        const timer = setTimeout(
-          () => finish(Error("تعذر تجهيز التطبيق")),
-          15000,
-        );
-        const finish = (e?: Error) => {
-          clearTimeout(timer);
-          navigator.serviceWorker.removeEventListener(
-            "controllerchange",
-            change,
-          );
-          e ? reject(e) : resolve();
-        };
-        const change = () => finish();
-        navigator.serviceWorker.addEventListener("controllerchange", change);
-        if (navigator.serviceWorker.controller) finish();
-      });
-    }
-    if (!(await shell("check")) && !(await shell("repair")))
-      throw Error("تعذر تأكيد ملفات التطبيق");
+    const registration = await prepareShell();
     controller.signal.throwIfAborted();
     const before = await read("content", "revision");
     await install(controller.signal, (n, total) =>
@@ -113,7 +115,9 @@ export async function refresh() {
     if (before !== (await read("content", "revision")))
       changes?.postMessage("active");
     // Browsers may throttle update checks. Resume gives a previously paused replacement another opportunity.
-    void registration.update().catch(() => {});
+    if (!registration)
+      message("المحتوى محفوظ · فتح التطبيق دون اتصال غير متاح في هذه البيئة");
+    void registration?.update().catch(() => {});
   } catch (error) {
     await inspect().catch(() => {});
     message(controller.signal.aborted ? "التنزيل متوقف" : String(error));

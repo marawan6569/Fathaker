@@ -1,5 +1,6 @@
 // All test traffic stays on loopback. A private corpus mounts only its manifest and current object.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -16,6 +17,17 @@ let fault = "",
   contentFetches = 0,
   shellFetches = 0;
 const hash = "0".repeat(64);
+const neutral = manifest.source === "neutral-fixture";
+let candidate;
+let offered = manifest;
+if (neutral) {
+  const data = JSON.parse(object);
+  data.verses[0].verse = "مقعد أزرق";
+  data.verses[0].verse_without_tashkeel = data.verses[0].verse;
+  const bytes = Buffer.from(JSON.stringify(data));
+  const sha256 = createHash("sha256").update(bytes).digest("hex");
+  candidate = { bytes, manifest: { ...manifest, sha256, bytes: bytes.length } };
+}
 const mime = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript",
@@ -41,12 +53,28 @@ const server = http.createServer((req, res) => {
   if (req.method !== "GET") return res.writeHead(405).end();
   let body;
   if (name === "content/manifest.json")
-    body = JSON.stringify(fault ? { ...manifest, sha256: hash } : manifest);
+    body = JSON.stringify(
+      ["corrupt", "interrupt"].includes(fault)
+        ? { ...manifest, sha256: hash }
+        : offered,
+    );
   else if (name === "content/" + hash + ".json" && fault === "interrupt")
     return res.destroy();
   else if (name === "content/" + hash + ".json" && fault === "corrupt")
     body = object;
-  else if (name === "content/" + manifest.sha256 + ".json") {
+  else if (
+    candidate &&
+    name === "content/" + candidate.manifest.sha256 + ".json"
+  ) {
+    if (fault === "slow") {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.write(
+        candidate.bytes.subarray(0, Math.floor(candidate.bytes.length / 2)),
+      );
+      return;
+    }
+    body = candidate.bytes;
+  } else if (name === "content/" + manifest.sha256 + ".json") {
     body = object;
     contentFetches++;
   } else if (files.has(name) && !name.startsWith("content/")) {
@@ -161,6 +189,14 @@ try {
         !window.originalAudio.paused,
     ),
   );
+  const originalViewport = page.viewportSize();
+  await page.setViewportSize({ width: 320, height: 640 });
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await page.setViewportSize(originalViewport);
   const corpus = JSON.parse(object);
   const terms = corpus.verses
     .filter(
@@ -258,20 +294,56 @@ try {
   assert.equal(await page.locator("#results").getAttribute("data-count"), "0");
   assert.equal(await page.locator("#results").getAttribute("data-seq"), "2");
   await page.locator("footer select").selectOption("dark");
-  for (const kind of ["corrupt", "interrupt"]) {
-    fault = kind;
+  if (neutral) {
+    for (const kind of ["corrupt", "interrupt"]) {
+      fault = kind;
+      await page.getByRole("button", { name: "استئناف" }).click();
+      await page.waitForFunction(() =>
+        /Error/.test(document.querySelector("#status").textContent),
+      );
+      assert.equal(await idb(page, "content", "revision"), manifest.sha256);
+      assert.equal(await idb(page, "personal", "theme"), "dark");
+      assert.equal(
+        await page.locator("#status").getAttribute("data-ready"),
+        "true",
+      );
+    }
+    offered = candidate.manifest;
+    fault = "slow";
     await page.getByRole("button", { name: "استئناف" }).click();
     await page.waitForFunction(() =>
-      /Error/.test(document.querySelector("#status").textContent),
+      /49٪|50٪/.test(document.querySelector("#status").textContent),
+    );
+    await page.getByRole("button", { name: "إيقاف التنزيل" }).click();
+    assert.equal(await idb(page, "content", "revision"), manifest.sha256);
+    fault = "";
+    await page.evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (value, key) {
+        const request = put.apply(this, arguments);
+        if (key === "revision") {
+          IDBObjectStore.prototype.put = put;
+          this.transaction.abort();
+          window.activationAborted = true;
+        }
+        return request;
+      };
+    });
+    await page.getByRole("button", { name: "استئناف" }).click();
+    await page.waitForFunction(
+      () =>
+        window.activationAborted &&
+        document.querySelector("#status").textContent.includes("Error"),
     );
     assert.equal(await idb(page, "content", "revision"), manifest.sha256);
     assert.equal(await idb(page, "personal", "theme"), "dark");
-    assert.equal(
-      await page.locator("#status").getAttribute("data-ready"),
-      "true",
+    await page.getByRole("button", { name: "استئناف" }).click();
+    await page.waitForFunction(
+      (hash) => document.querySelector("#status").dataset.version === hash,
+      offered.sha256,
     );
+    assert.equal(await idb(page, "personal", "theme"), "dark");
   }
-  fault = "";
   await page.getByRole("button", { name: "إيقاف التنزيل" }).click();
   await page.waitForFunction(
     () => document.querySelector("#status").textContent === "التنزيل متوقف",
@@ -350,7 +422,24 @@ try {
       await p.goto(origin + "/radio/" + encodeURIComponent(station.slug) + "/");
       assert.equal(await p.locator("h1").textContent(), station.name);
     }
-    if (i === 2) {
+    if (i === 1) {
+      await p.getByRole("button", { name: "تشغيل الصوت" }).click();
+      await p.waitForFunction(
+        () => document.querySelector("audio").currentTime > 0.02,
+      );
+      await p.getByRole("button", { name: "إيقاف الصوت" }).click();
+      assert.ok(await p.locator("audio").evaluate((a) => a.paused));
+      if (!neutral) {
+        const target = corpus.verses.find((v) => v.page === 2);
+        await p.goto(origin + "/verses/mushaf/#page=2");
+        await p.getByRole("heading", { name: "صفحة 2" }).waitFor();
+        assert.equal(
+          await p.locator("ol.reading li").first().textContent(),
+          target.verse,
+        );
+      }
+    }
+    if (neutral && i === 2) {
       await p.evaluate(async () => {
         for (const name of await caches.keys())
           if (name.startsWith("fathaker-shell-"))

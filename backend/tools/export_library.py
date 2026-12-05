@@ -5,6 +5,7 @@ import json
 import os
 import sqlite3
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from jsonschema import Draft202012Validator
 
@@ -51,7 +52,8 @@ def check_references(library):
 
 
 def export(source, destination):
-    if destination.resolve().is_relative_to(ROOT):
+    destination = destination.resolve()
+    if destination.is_relative_to(ROOT) or any((p / '.git').exists() for p in (destination, *destination.parents)):
         raise ValueError('Choose a private output directory outside the worktree')
     contract = schema('library')
     library = {}
@@ -85,10 +87,18 @@ def export(source, destination):
     manifest = dict(schema=1, sha256=digest, bytes=len(data), verses=len(library['verses']), source='local-snapshot')
     Draft202012Validator(schema('manifest')).validate(manifest)
     destination.mkdir(parents=True, mode=0o700, exist_ok=True)
-    (destination / (digest + '.json')).write_bytes(data)
-    temp = destination / (f'manifest.{os.getpid()}.tmp')
-    temp.write_bytes(encode(manifest))
-    temp.replace(destination / 'manifest.json')
+    with TemporaryDirectory(dir=destination) as stage:
+        staged = Path(stage) / 'library.json'
+        staged.write_bytes(data)
+        immutable = destination / (digest + '.json')
+        try:
+            os.link(staged, immutable)
+        except FileExistsError:
+            if immutable.is_symlink() or immutable.read_bytes() != data:
+                raise ValueError('Existing immutable object does not match its digest')
+        pointer = Path(stage) / 'manifest.json'
+        pointer.write_bytes(encode(manifest))
+        pointer.replace(destination / 'manifest.json')
     print(json.dumps(manifest))
 
 

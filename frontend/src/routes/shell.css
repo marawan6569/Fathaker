@@ -86,3 +86,21 @@ li {
     display: inline;
   }
 }
+
+form {
+  display: flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+form label {
+  display: grid;
+  gap: var(--space-1);
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+form input {
+  inline-size: 18rem;
+  max-inline-size: 100%;
+  min-inline-size: 0;
+}
