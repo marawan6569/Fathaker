@@ -1,3 +1,5 @@
+Current V2 implementation and verification commands are in [AGENTS.md](AGENTS.md). This document records the historical Django layout. Run its Django commands from `backend/`.
+
 # Fathaker (فذكر) - Project Documentation for Claude
 
 ## Project Overview

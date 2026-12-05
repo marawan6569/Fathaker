@@ -1,5 +1,7 @@
 # Fathaker V2 · architecture review
 
+Current implementation and verification are in the [foundation report](foundation.md) and [agent handoff](HANDOFF.md).
+
 **Review outcome.** The owner provisionally accepts Django/DRF, the monorepo split, SvelteKit/TypeScript with Nuxt fallback, Firebase Hosting, a local search worker and Capacitor with platform-owned audio. Web, installed PWA and Android lead delivery. iOS keeps the same content and playback contracts and has its own build, device and release gate. Existing URLs, APIs, migrations and visual identity are compatibility requirements. The next authorization requested is for disposable Phase 0 research and experiments.
 
 **Product direction.** The V2 homepage will introduce the reader, search, Azkar and radio using the existing brand. Keep the current root redirect during migration and retain direct links to existing pages after homepage launch. Favorites and progress are local. Preserve historical radio counters. Core use requires no account. Same-origin rewrites are the default for online endpoints.
