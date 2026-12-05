@@ -59,6 +59,29 @@ if (info) {
   });
   fs.writeFileSync(path.join(dest, "manifest.json"), JSON.stringify(info));
 }
+// The core export stays byte-identical. Only explicit private builds may mount
+// the read-only preview_media.py output. Never copy arbitrary directory entries.
+const localMedia = path.join(env.FATHAKER_BUILD_DIR, "local-media");
+fs.mkdirSync(localMedia);
+if (process.argv[3]) {
+  if (!info) throw Error("Media requires a private library build");
+  const from = path.resolve(process.argv[3]);
+  const catalog = fs.readFileSync(path.join(from, "catalog.json"));
+  if (JSON.parse(catalog).revision !== info.sha256)
+    throw Error("Media/library mismatch");
+  fs.writeFileSync(path.join(localMedia, "catalog.json"), catalog);
+  for (const file of fs.readdirSync(from, { withFileTypes: true }))
+    if (file.isFile() && /^\d+-(thumb|artwork)\.webp$/.test(file.name))
+      fs.copyFileSync(
+        path.join(from, file.name),
+        path.join(localMedia, file.name),
+      );
+} else {
+  fs.writeFileSync(
+    path.join(localMedia, "catalog.json"),
+    JSON.stringify({ revision: null, stations: {}, audio: {} }),
+  );
+}
 execFileSync(process.execPath, ["scripts/shell.mjs", env.FATHAKER_BUILD_DIR], {
   stdio: "inherit",
 });

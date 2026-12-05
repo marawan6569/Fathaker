@@ -31,3 +31,5 @@ At closure the expected output of `git status --short --branch` is just the impl
 ## UI migration checkpoint
 
 The UI migration worktree is on `feature/fathaker-v2-ui-migration` from `a63e2cb`. The isolated browser reproduced the 15-second timeout and passed the same delayed installation after the lifecycle repair. See [local UI migration](ui-migration.md). The foundation worktree and its original localhost preview are separate.
+
+The offline lifecycle repair is `6f2313f`. The private media adapter reuses the existing verified export, reads the disposable SQLite copy through an immutable read-only URI, and writes to a new private directory. The private build validated 163 stream references, 18,708 recitation references and 308 local image variants. The neutral build contains an empty media catalog. See the UI migration notes for reproduction.

@@ -8,7 +8,9 @@ const files = fs
       fs.statSync(root + f).isFile() &&
       (/^radio\/[-\p{L}\p{M}\p{N}_]+\/(?:index\.html|__data\.json)$/u.test(f) ||
         /^(?:_app\/|brand\/)/.test(f) ||
+        /^local-media\/\d+-thumb\.webp$/.test(f) ||
         [
+          "local-media/catalog.json",
           "manifest.webmanifest",
           "tone.wav",
           "index.html",
