@@ -1,224 +1,392 @@
 // All test traffic stays on loopback. A private corpus mounts only its manifest and current object.
-import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import http from 'node:http';
-import os from 'node:os';
-import path from 'node:path';
-import {chromium} from 'playwright';
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { chromium } from "playwright";
 
-const build=process.env.BUILD_DIR || 'build';
-const dir=path.join(build,'content');
-const manifest=JSON.parse(fs.readFileSync(path.join(dir,'manifest.json')));
-const object=fs.readFileSync(path.join(dir,manifest.sha256+'.json'));
-const testDir=fs.mkdtempSync(path.join(os.tmpdir(),'fathaker-foundation-'));
-let fault='',replacement=false,contentFetches=0,shellFetches=0;
-const hash='0'.repeat(64);
-const mime={'.html':'text/html; charset=utf-8','.js':'application/javascript','.json':'application/json','.css':'text/css','.woff2':'font/woff2','.ttf':'font/ttf','.svg':'image/svg+xml','.png':'image/png','.wav':'audio/wav','.webmanifest':'application/manifest+json'};
-const files=new Set(fs.readdirSync(build,{recursive:true}).filter(f=>fs.statSync(path.join(build,f)).isFile()));
-const server=http.createServer((req,res)=>{
-  let name=decodeURIComponent(new URL(req.url,'http://localhost').pathname).slice(1);
-  if(!name || name.endsWith('/')) name+='index.html';
-  if(req.method!=='GET') return res.writeHead(405).end();
+const build = process.env.BUILD_DIR || "build";
+const dir = path.join(build, "content");
+const manifest = JSON.parse(fs.readFileSync(path.join(dir, "manifest.json")));
+const object = fs.readFileSync(path.join(dir, manifest.sha256 + ".json"));
+const testDir = fs.mkdtempSync(path.join(os.tmpdir(), "fathaker-foundation-"));
+let fault = "",
+  replacement = false,
+  contentFetches = 0,
+  shellFetches = 0;
+const hash = "0".repeat(64);
+const mime = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript",
+  ".json": "application/json",
+  ".css": "text/css",
+  ".woff2": "font/woff2",
+  ".ttf": "font/ttf",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".wav": "audio/wav",
+  ".webmanifest": "application/manifest+json",
+};
+const files = new Set(
+  fs
+    .readdirSync(build, { recursive: true })
+    .filter((f) => fs.statSync(path.join(build, f)).isFile()),
+);
+const server = http.createServer((req, res) => {
+  let name = decodeURIComponent(
+    new URL(req.url, "http://localhost").pathname,
+  ).slice(1);
+  if (!name || name.endsWith("/")) name += "index.html";
+  if (req.method !== "GET") return res.writeHead(405).end();
   let body;
-  if(name==='content/manifest.json') body=JSON.stringify(fault ? {...manifest,sha256:hash} : manifest);
-  else if(name==='content/'+hash+'.json' && fault==='interrupt') return res.destroy();
-  else if(name==='content/'+hash+'.json' && fault==='corrupt') body=object;
-  else if(name==='content/'+manifest.sha256+'.json') {body=object;contentFetches++;}
-  else if(files.has(name) && !name.startsWith('content/')) {
-    body=fs.readFileSync(path.join(build,name));
-    if(name==='sw.js' && replacement) body=body.toString().replace('fathaker-shell-','fathaker-shell-update-');
-    if(name.startsWith('brand/')) shellFetches++;
+  if (name === "content/manifest.json")
+    body = JSON.stringify(fault ? { ...manifest, sha256: hash } : manifest);
+  else if (name === "content/" + hash + ".json" && fault === "interrupt")
+    return res.destroy();
+  else if (name === "content/" + hash + ".json" && fault === "corrupt")
+    body = object;
+  else if (name === "content/" + manifest.sha256 + ".json") {
+    body = object;
+    contentFetches++;
+  } else if (files.has(name) && !name.startsWith("content/")) {
+    body = fs.readFileSync(path.join(build, name));
+    if (name === "sw.js" && replacement)
+      body = body
+        .toString()
+        .replace("fathaker-shell-", "fathaker-shell-update-");
+    if (name.startsWith("brand/")) shellFetches++;
   } else return res.writeHead(404).end();
-  res.writeHead(200,{'Content-Type':mime[path.extname(name)]??'application/octet-stream','Cache-Control':'no-store'}).end(body);
+  res
+    .writeHead(200, {
+      "Content-Type": mime[path.extname(name)] ?? "application/octet-stream",
+      "Cache-Control": "no-store",
+    })
+    .end(body);
 });
-await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-const origin='http://127.0.0.1:'+server.address().port;
-const start=()=>chromium.launchPersistentContext(testDir,{headless:true});
-let ctx=await start();
-const metrics={source:manifest.source,bytes:manifest.bytes};
-const ready=p=>p.waitForSelector('#status[data-ready="true"]',{timeout:20000});
-async function idb(page,store,key){
-  return page.evaluate(async([store,key])=>{
-    const db=await new Promise(r=>{const q=indexedDB.open('fathaker-library-v1');q.onsuccess=()=>r(q.result);});
-    try{return await new Promise(r=>{const q=db.transaction(store).objectStore(store).get(key);q.onsuccess=()=>r(q.result);});}finally{db.close();}
-  },[store,key]);
+await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+const origin = "http://127.0.0.1:" + server.address().port;
+const start = () =>
+  chromium.launchPersistentContext(testDir, { headless: true });
+let ctx = await start();
+const metrics = { source: manifest.source, bytes: manifest.bytes };
+const ready = (p) =>
+  p.waitForSelector('#status[data-ready="true"]', { timeout: 20000 });
+async function idb(page, store, key) {
+  return page.evaluate(
+    async ([store, key]) => {
+      const db = await new Promise((r) => {
+        const q = indexedDB.open("fathaker-library-v1");
+        q.onsuccess = () => r(q.result);
+      });
+      try {
+        return await new Promise((r) => {
+          const q = db.transaction(store).objectStore(store).get(key);
+          q.onsuccess = () => r(q.result);
+        });
+      } finally {
+        db.close();
+      }
+    },
+    [store, key],
+  );
 }
-async function workerHeap(page){
-  const cdp=await ctx.newCDPSession(page);
+async function workerHeap(page) {
+  const cdp = await ctx.newCDPSession(page);
   try {
-    const {targetInfos}=await cdp.send('Target.getTargets');
-    const target=targetInfos.find(t=>t.type==='worker'&&t.url.startsWith(origin));
-    const {sessionId}=await cdp.send('Target.attachToTarget',{targetId:target.targetId,flatten:false});
-    const response=new Promise((resolve,reject)=>{
-      const timer=setTimeout(()=>reject(Error('Worker heap sample timed out')),5000);
-      cdp.on('Target.receivedMessageFromTarget',e=>{
-        const message=JSON.parse(e.message);
-        if(e.sessionId===sessionId && message.id===1){clearTimeout(timer);resolve(message.result.usedSize);}
+    const { targetInfos } = await cdp.send("Target.getTargets");
+    const target = targetInfos.find(
+      (t) => t.type === "worker" && t.url.startsWith(origin),
+    );
+    const { sessionId } = await cdp.send("Target.attachToTarget", {
+      targetId: target.targetId,
+      flatten: false,
+    });
+    const response = new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => reject(Error("Worker heap sample timed out")),
+        5000,
+      );
+      cdp.on("Target.receivedMessageFromTarget", (e) => {
+        const message = JSON.parse(e.message);
+        if (e.sessionId === sessionId && message.id === 1) {
+          clearTimeout(timer);
+          resolve(message.result.usedSize);
+        }
       });
     });
-    await cdp.send('Target.sendMessageToTarget',{sessionId,message:JSON.stringify({id:1,method:'Runtime.getHeapUsage'})});
+    await cdp.send("Target.sendMessageToTarget", {
+      sessionId,
+      message: JSON.stringify({ id: 1, method: "Runtime.getHeapUsage" }),
+    });
     return await response;
-  } finally {await cdp.detach();}
+  } finally {
+    await cdp.detach();
+  }
 }
-try{
+try {
   // Verify Arabic static HTML and status before loading any JavaScript.
-  assert.match(await (await fetch(origin+'/المكتبة/')).text(),/المكتبة المحلية/);
-  assert.equal((await fetch(origin+'/unknown/')).status,404);
-  const requests=[];
-  ctx.on('request',r=>requests.push(r.url()));
+  assert.match(
+    await (await fetch(origin + "/المكتبة/")).text(),
+    /المكتبة المحلية/,
+  );
+  assert.equal((await fetch(origin + "/unknown/")).status, 404);
+  const requests = [];
+  ctx.on("request", (r) => requests.push(r.url()));
   // Exercise the transaction-based fallback on every CI run.
-  if(!process.env.WEB_LOCKS) await ctx.addInitScript(()=>Object.defineProperty(navigator,'locks',{value:undefined}));
-  const page=await ctx.newPage();
-  page.on('pageerror',e=>console.error('Browser error',e.message));
-  const t=performance.now();
-  await page.goto(origin+'/');
-  const other=await ctx.newPage();
-  await other.goto(origin+'/');
-  await Promise.all([ready(page),ready(other)]);
-  metrics.firstInstallWithTwoTabsMs=performance.now()-t;
-  assert.equal(await idb(page,'content','revision'),manifest.sha256);
+  if (!process.env.WEB_LOCKS)
+    await ctx.addInitScript(() =>
+      Object.defineProperty(navigator, "locks", { value: undefined }),
+    );
+  const page = await ctx.newPage();
+  page.on("pageerror", (e) => console.error("Browser error", e.message));
+  const t = performance.now();
+  await page.goto(origin + "/");
+  const other = await ctx.newPage();
+  await other.goto(origin + "/");
+  await Promise.all([ready(page), ready(other)]);
+  metrics.firstInstallWithTwoTabsMs = performance.now() - t;
+  assert.equal(await idb(page, "content", "revision"), manifest.sha256);
   await other.close();
-  await page.getByRole('button',{name:'تشغيل الصوت'}).click();
-  await page.evaluate(()=>{window.originalAudio=document.querySelector('audio');});
-  await page.getByRole('link',{name:'البحث',exact:true}).click();
-  await page.waitForSelector('form input');
-  assert.ok(await page.evaluate(()=>document.querySelector('audio')===window.originalAudio&&!window.originalAudio.paused));
-  const corpus=JSON.parse(object);
-  const terms=corpus.verses.filter((_,i)=>i%Math.max(1,Math.floor(corpus.verses.length/100))===0).map(v=>v.verse_without_tashkeel.split(' ')[0]);
-  metrics.renderSamplesMs=await page.evaluate(async terms=>{
-    const times=[];
-    const input=document.querySelector('input');
-    for(let i=0;i<101;i++){
-      const start=performance.now(), seq=Number(document.querySelector('#results').dataset.seq)+1;
-      input.value=terms[i%terms.length];input.dispatchEvent(new Event('input',{bubbles:true}));
-      document.querySelector('form button').click();
-      while(+document.querySelector('#results').dataset.seq!==seq){
-        if(performance.now()-start>5000)throw Error('search timed out');
-        await new Promise(r=>requestAnimationFrame(r));
+  await page.getByRole("button", { name: "تشغيل الصوت" }).click();
+  await page.evaluate(() => {
+    window.originalAudio = document.querySelector("audio");
+  });
+  await page.getByRole("link", { name: "البحث", exact: true }).click();
+  await page.waitForSelector("form input");
+  assert.ok(
+    await page.evaluate(
+      () =>
+        document.querySelector("audio") === window.originalAudio &&
+        !window.originalAudio.paused,
+    ),
+  );
+  const corpus = JSON.parse(object);
+  const terms = corpus.verses
+    .filter(
+      (_, i) => i % Math.max(1, Math.floor(corpus.verses.length / 100)) === 0,
+    )
+    .map((v) => v.verse_without_tashkeel.split(" ")[0]);
+  metrics.renderSamplesMs = await page.evaluate(async (terms) => {
+    const times = [];
+    const input = document.querySelector("input");
+    for (let i = 0; i < 101; i++) {
+      const start = performance.now(),
+        seq = Number(document.querySelector("#results").dataset.seq) + 1;
+      input.value = terms[i % terms.length];
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      document.querySelector("form button").click();
+      while (+document.querySelector("#results").dataset.seq !== seq) {
+        if (performance.now() - start > 5000) throw Error("search timed out");
+        await new Promise((r) => requestAnimationFrame(r));
       }
-      await new Promise(r=>requestAnimationFrame(r));
-      times.push(performance.now()-start);
+      await new Promise((r) => requestAnimationFrame(r));
+      times.push(performance.now() - start);
     }
     return times;
-  },terms);
-  metrics.workerHeapSampleBytes=await workerHeap(page);
-  const workerFile=[...files].find(f=>f.includes('/workers/search.worker-'));
-  const cases=process.env.ORACLE_FILE?JSON.parse(fs.readFileSync(process.env.ORACLE_FILE)):[
-    {query:{text:'مكتب',mode:'contains'},ids:[17,42]},
-    {query:{text:'مكتب',mode:'prefix'},ids:[17]},
-    {query:{text:'مكتب',mode:'suffix'},ids:[42]}];
-  const comparisons=await page.evaluate(async({workerFile,cases})=>{
-    const t=performance.now(), w=new Worker('/'+workerFile,{type:'module'});
-    const samples=[];
-    try{
-      for(const [i,c] of cases.entries()){
-        const start=performance.now();
-        const reply=await new Promise((resolve,reject)=>{
-          w.onerror=e=>reject(Error(e.message));w.onmessage=e=>resolve(e.data);
-          w.postMessage({seq:i,query:c.query});
-        });
-        if(!reply.ids || reply.seq!==i || reply.ids.length!==c.ids.length || reply.ids.some((id,j)=>id!==c.ids[j]))throw Error('ordered oracle mismatch at '+i);
-        samples.push(performance.now()-(i===0?t:start));
+  }, terms);
+  metrics.workerHeapSampleBytes = await workerHeap(page);
+  metrics.workerLibraryOpenMs = await page
+    .workers()[0]
+    .evaluate(() => performance.getEntriesByName("library-open")[0].duration);
+  const workerFile = [...files].find((f) =>
+    f.includes("/workers/search.worker-"),
+  );
+  const cases = process.env.ORACLE_FILE
+    ? JSON.parse(fs.readFileSync(process.env.ORACLE_FILE))
+    : [
+        { query: { text: "مكتب", mode: "contains" }, ids: [17, 42] },
+        { query: { text: "مكتب", mode: "prefix" }, ids: [17] },
+        { query: { text: "مكتب", mode: "suffix" }, ids: [42] },
+      ];
+  const comparisons = await page.evaluate(
+    async ({ workerFile, cases }) => {
+      const t = performance.now(),
+        w = new Worker("/" + workerFile, { type: "module" });
+      const samples = [];
+      try {
+        for (const [i, c] of cases.entries()) {
+          const start = performance.now();
+          const reply = await new Promise((resolve, reject) => {
+            w.onerror = (e) => reject(Error(e.message));
+            w.onmessage = (e) => resolve(e.data);
+            w.postMessage({ seq: i, query: c.query });
+          });
+          if (
+            !reply.ids ||
+            reply.seq !== i ||
+            reply.ids.length !== c.ids.length ||
+            reply.ids.some((id, j) => id !== c.ids[j])
+          )
+            throw Error("ordered oracle mismatch at " + i);
+          samples.push(performance.now() - (i === 0 ? t : start));
+        }
+      } finally {
+        w.terminate();
       }
-    }finally{w.terminate();}
-    return samples;
-  },{workerFile,cases});
-  metrics.oracles=cases.length;metrics.workerRoundTripMs=comparisons;
-  metrics.storage=await page.evaluate(()=>navigator.storage.estimate());
+      return samples;
+    },
+    { workerFile, cases },
+  );
+  metrics.oracles = cases.length;
+  metrics.workerRoundTripMs = comparisons;
+  metrics.storage = await page.evaluate(() => navigator.storage.estimate());
   // Delay one actual worker reply until after the next UI result.
-  await page.evaluate(()=>{
-    const proto=Worker.prototype, desc=Object.getOwnPropertyDescriptor(proto,'onmessage');
-    Object.defineProperty(proto,'onmessage',{...desc,set(fn){desc.set.call(this,e=>{
-      if(e.data.seq===1)setTimeout(()=>fn(e),180);else fn(e);
-    });}});
+  await page.evaluate(() => {
+    const proto = Worker.prototype,
+      desc = Object.getOwnPropertyDescriptor(proto, "onmessage");
+    Object.defineProperty(proto, "onmessage", {
+      ...desc,
+      set(fn) {
+        desc.set.call(this, (e) => {
+          if (e.data.seq === 1) setTimeout(() => fn(e), 180);
+          else fn(e);
+        });
+      },
+    });
   });
-  await page.getByRole('link',{name:'المصحف',exact:true}).click();
-  await page.getByRole('link',{name:'البحث',exact:true}).click();
-  await page.locator('input').fill(terms[0]);await page.locator('form button').click();
-  await page.locator('input').fill('xyz-missing');await page.locator('form button').click();
-  await page.waitForFunction(()=>document.querySelector('#results').dataset.seq==='2');
+  await page.getByRole("link", { name: "المصحف", exact: true }).click();
+  await page.getByRole("link", { name: "البحث", exact: true }).click();
+  await page.locator("input").fill(terms[0]);
+  await page.locator("form button").click();
+  await page.locator("input").fill("xyz-missing");
+  await page.locator("form button").click();
+  await page.waitForFunction(
+    () => document.querySelector("#results").dataset.seq === "2",
+  );
   await page.waitForTimeout(240);
-  assert.equal(await page.locator('#results').getAttribute('data-count'),'0');
-  assert.equal(await page.locator('#results').getAttribute('data-seq'),'2');
-  await page.locator('footer select').selectOption('dark');
-  for(const kind of ['corrupt','interrupt']){
-    fault=kind;
-    await page.getByRole('button',{name:'استئناف'}).click();
-    await page.waitForFunction(()=>/Error/.test(document.querySelector('#status').textContent));
-    assert.equal(await idb(page,'content','revision'),manifest.sha256);
-    assert.equal(await idb(page,'personal','theme'),'dark');
-    assert.equal(await page.locator('#status').getAttribute('data-ready'),'true');
+  assert.equal(await page.locator("#results").getAttribute("data-count"), "0");
+  assert.equal(await page.locator("#results").getAttribute("data-seq"), "2");
+  await page.locator("footer select").selectOption("dark");
+  for (const kind of ["corrupt", "interrupt"]) {
+    fault = kind;
+    await page.getByRole("button", { name: "استئناف" }).click();
+    await page.waitForFunction(() =>
+      /Error/.test(document.querySelector("#status").textContent),
+    );
+    assert.equal(await idb(page, "content", "revision"), manifest.sha256);
+    assert.equal(await idb(page, "personal", "theme"), "dark");
+    assert.equal(
+      await page.locator("#status").getAttribute("data-ready"),
+      "true",
+    );
   }
-  fault='';
-  await page.getByRole('button',{name:'إيقاف التنزيل'}).click();
-  await page.waitForFunction(()=>document.querySelector('#status').textContent==='التنزيل متوقف');
-  const before=shellFetches;replacement=true;
-  const failed=await page.evaluate(async()=>{
-    const reg=await navigator.serviceWorker.ready;
+  fault = "";
+  await page.getByRole("button", { name: "إيقاف التنزيل" }).click();
+  await page.waitForFunction(
+    () => document.querySelector("#status").textContent === "التنزيل متوقف",
+  );
+  const before = shellFetches;
+  replacement = true;
+  const failed = await page.evaluate(async () => {
+    const reg = await navigator.serviceWorker.ready;
     await reg.update();
-    const sw=reg.installing;
-    if(sw) await new Promise(r=>{if(sw.state==='redundant')r();else sw.onstatechange=()=>{if(sw.state==='redundant')r();};});
+    const sw = reg.installing;
+    if (sw)
+      await new Promise((r) => {
+        if (sw.state === "redundant") r();
+        else
+          sw.onstatechange = () => {
+            if (sw.state === "redundant") r();
+          };
+      });
     return !reg.waiting;
   });
-  assert.equal(failed,true);assert.equal(shellFetches,before);
-  assert.equal(await idb(page,'personal','paused'),true);
-  await page.getByRole('button',{name:'استئناف'}).click();
-  await page.waitForFunction(async()=>!!(await navigator.serviceWorker.ready).waiting);
-  assert.ok(await page.evaluate(()=>!window.originalAudio.paused));
-  assert.ok(requests.every(url=>url.startsWith(origin+'/')));
-  assert.equal(await idb(page,'personal','paused'),false);
-  metrics.objectFetches=contentFetches;
-  if(process.env.WEB_LOCKS) assert.equal(contentFetches,1);
-  for(const station of corpus.stations){
-    const name='radio/'+station.slug+'/index.html';
+  assert.equal(failed, true);
+  assert.equal(shellFetches, before);
+  assert.equal(await idb(page, "personal", "paused"), true);
+  await page.getByRole("button", { name: "استئناف" }).click();
+  await page.waitForFunction(
+    async () => !!(await navigator.serviceWorker.ready).waiting,
+  );
+  assert.ok(await page.evaluate(() => !window.originalAudio.paused));
+  assert.ok(requests.every((url) => url.startsWith(origin + "/")));
+  assert.equal(await idb(page, "personal", "paused"), false);
+  metrics.objectFetches = contentFetches;
+  if (process.env.WEB_LOCKS) assert.equal(contentFetches, 1);
+  for (const station of corpus.stations) {
+    const name = "radio/" + station.slug + "/index.html";
     assert.ok(files.has(name));
-    assert.match(fs.readFileSync(path.join(build,name),'utf8'),/<h1[^>]*>[^<]+<\/h1>/);
+    assert.match(
+      fs.readFileSync(path.join(build, name), "utf8"),
+      /<h1[^>]*>[^<]+<\/h1>/,
+    );
   }
-  metrics.stationRoutes=corpus.stations.length;
-  const cdp=await ctx.newCDPSession(page);
-  await cdp.send('Network.enable');
-  const responses=[];
-  cdp.on('Network.responseReceived', e=>responses.push([new URL(e.response.url).pathname,e.response.fromServiceWorker]));
-  await page.evaluate(async()=>{
-    for(const [url,method] of [['/admin/','GET'],['/api/private/','GET'],['/','POST']])await fetch(url,{method});
+  metrics.stationRoutes = corpus.stations.length;
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send("Network.enable");
+  const responses = [];
+  cdp.on("Network.responseReceived", (e) =>
+    responses.push([
+      new URL(e.response.url).pathname,
+      e.response.fromServiceWorker,
+    ]),
+  );
+  await page.evaluate(async () => {
+    for (const [url, method] of [
+      ["/admin/", "GET"],
+      ["/api/private/", "GET"],
+      ["/", "POST"],
+    ])
+      await fetch(url, { method });
   });
   await cdp.detach();
-  assert.equal(responses.length,3);
-  assert.ok(responses.every(([,handled])=>!handled));
+  assert.equal(responses.length, 3);
+  assert.ok(responses.every(([, handled]) => !handled));
   // Stop the origin and start a new Chromium process against the same profile.
   await ctx.close();
-  await new Promise(r=>server.close(r));
-  metrics.coldStartsMs=[];
-  for(let i=0;i<3;i++){
-    const launch=performance.now();
-    ctx=await start();
-    const p=await ctx.newPage();
-    await p.goto(origin+'/المكتبة/');
+  await new Promise((r) => server.close(r));
+  metrics.coldStartsMs = [];
+  for (let i = 0; i < 3; i++) {
+    const launch = performance.now();
+    ctx = await start();
+    const p = await ctx.newPage();
+    await p.goto(origin + "/المكتبة/");
     await ready(p);
-    metrics.coldStartsMs.push(performance.now()-launch);
-    assert.equal(await idb(p,'personal','theme'),'dark');
-    if(i===0 && corpus.stations.length){
-      const station=corpus.stations.find(s=>/[^\x00-\x7F]/.test(s.slug));
-      await p.goto(origin+'/radio/'+encodeURIComponent(station.slug)+'/');
-      assert.equal(await p.locator('h1').textContent(),station.name);
+    metrics.coldStartsMs.push(performance.now() - launch);
+    assert.equal(await idb(p, "personal", "theme"), "dark");
+    if (i === 0 && corpus.stations.length) {
+      const station = corpus.stations.find((s) => /[^\x00-\x7F]/.test(s.slug));
+      await p.goto(origin + "/radio/" + encodeURIComponent(station.slug) + "/");
+      assert.equal(await p.locator("h1").textContent(), station.name);
     }
-    if(i===2){
-      await p.evaluate(async()=>{
-        for(const name of await caches.keys()) if(name.startsWith('fathaker-shell-')) await (await caches.open(name)).delete('/radio/');
+    if (i === 2) {
+      await p.evaluate(async () => {
+        for (const name of await caches.keys())
+          if (name.startsWith("fathaker-shell-"))
+            await (await caches.open(name)).delete("/radio/");
       });
       await ctx.setOffline(true);
       await p.reload();
-      await p.waitForFunction(()=>document.querySelector('#status')?.textContent.includes('إصلاح'),null,{timeout:8000}).catch(async e=>{
-        console.error('Eviction state',await p.evaluate(async()=>({state:document.querySelector('#status')?.outerHTML, online:navigator.onLine, cacheNames:await caches.keys(), controlled:!!navigator.serviceWorker.controller})));
-        throw e;
-      });
-      assert.equal(await p.locator('#status').getAttribute('data-ready'),'false');
+      await p
+        .waitForFunction(
+          () =>
+            document.querySelector("#status")?.textContent.includes("إصلاح"),
+          null,
+          { timeout: 8000 },
+        )
+        .catch(async (e) => {
+          console.error(
+            "Eviction state",
+            await p.evaluate(async () => ({
+              state: document.querySelector("#status")?.outerHTML,
+              online: navigator.onLine,
+              cacheNames: await caches.keys(),
+              controlled: !!navigator.serviceWorker.controller,
+            })),
+          );
+          throw e;
+        });
+      assert.equal(
+        await p.locator("#status").getAttribute("data-ready"),
+        "false",
+      );
     }
     await ctx.close();
   }
   console.log(JSON.stringify(metrics));
-}finally{
+} finally {
   await ctx.close();
-  if(server.listening) await new Promise(r=>server.close(r));
-  fs.rmSync(testDir,{recursive:true,force:true});
+  if (server.listening) await new Promise((r) => server.close(r));
+  fs.rmSync(testDir, { recursive: true, force: true });
 }

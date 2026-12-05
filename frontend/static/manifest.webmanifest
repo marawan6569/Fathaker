@@ -1,1 +1,22 @@
-{"id":"/","name":"فذكر","short_name":"فذكر","lang":"ar","dir":"rtl","start_url":"/","display":"standalone","theme_color":"#086e65","icons":[{"src":"/brand/apple-touch-icon.png","sizes":"180x180","type":"image/png"}]}
+{
+  "id": "/",
+  "name": "فذكر",
+  "short_name": "فذكر",
+  "lang": "ar",
+  "dir": "rtl",
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#086e65",
+  "icons": [
+    {
+      "src": "/brand/apple-touch-icon.png",
+      "sizes": "180x180",
+      "type": "image/png"
+    },
+    {
+      "src": "/brand/favicon-light.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

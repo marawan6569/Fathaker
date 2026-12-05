@@ -1,0 +1,8 @@
+{
+  "verses": {"surah_id": "surahs"},
+  "phrases": {"source_verse_id": "verses"},
+  "occurrences": {"phrase_id": "phrases", "verse_id": "verses"},
+  "verse_audio": {"verse_id": "verses", "audio_id": "audio"},
+  "station_categories": {"category_id": "categories", "radio_id": "stations"},
+  "station_tags": {"tag_id": "tags", "object_id": "stations"}
+}

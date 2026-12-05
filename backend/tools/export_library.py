@@ -36,6 +36,20 @@ def encode(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode()
 
 
+def check_references(library):
+    ids = {name: {row['id'] for row in rows} for name, rows in library.items()}
+    if any(len(ids[name]) != len(rows) for name, rows in library.items()):
+        raise ValueError('Duplicate primary key')
+    for name, fields in json.loads((CONTRACTS / 'references.json').read_text()).items():
+        for field, target in fields.items():
+            if any(row[field] not in ids[target] for row in library[name]):
+                raise ValueError(f'Broken exported reference {name}.{field}')
+    verses = library['verses']
+    numbers = [v['number_in_quran'] for v in verses]
+    if numbers != sorted(set(numbers)) or len({v['verse_pk'] for v in verses}) != len(verses):
+        raise ValueError('Invalid verse ordering or identity')
+
+
 def export(source, destination):
     if destination.resolve().is_relative_to(ROOT):
         raise ValueError('Choose a private output directory outside the worktree')
@@ -46,7 +60,15 @@ def export(source, destination):
         db.execute('BEGIN')
         if db.execute('PRAGMA foreign_key_check').fetchone():
             raise ValueError('Broken source relationship')
+        present = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        legacy = {TABLES['categories'], TABLES['station_categories']}
+        if present & legacy and not legacy <= present:
+            raise ValueError('Incomplete legacy radio category tables')
         for name, table in TABLES.items():
+            # Clean Django databases use taggit. Older snapshots also retain ranked categories.
+            if table in legacy and table not in present:
+                library[name] = []
+                continue
             fields = contract['properties'][name]['items']['required']
             query = f" FROM {table}" + FILTERS.get(name, '')
             rows = [dict(row) for row in db.execute(
@@ -57,6 +79,7 @@ def export(source, destination):
     for row in library['verses']:
         row['is_sajda'] = bool(row['is_sajda'])
     Draft202012Validator(contract).validate(library)
+    check_references(library)
     data = encode(library)
     digest = hashlib.sha256(data).hexdigest()
     manifest = dict(schema=1, sha256=digest, bytes=len(data), verses=len(library['verses']), source='local-snapshot')
