@@ -1,106 +1,64 @@
-* {
-  box-sizing: border-box;
-}
-body {
-  margin: 0;
-  background: var(--color-canvas);
-  color: var(--color-ink);
-  font-family: var(--font-ui);
-  line-height: 1.8;
-}
-header,
-main,
-footer {
-  max-width: 60rem;
-  margin: auto;
-  padding: 1rem clamp(1rem, 4vw, 3rem);
-}
-header,
-nav,
-.library,
-.player,
-footer {
+.footer .library,
+.footer .player {
   display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
   align-items: center;
-  gap: 1rem;
-  flex-wrap: wrap;
+  margin-block: 1rem;
 }
-header {
-  justify-content: space-between;
-  border-bottom: 1px solid var(--color-border);
-}
-header img {
-  vertical-align: middle;
-}
-main {
-  min-height: 45vh;
-}
-a {
-  color: var(--color-primary);
-}
-button,
-input,
-select {
-  font: inherit;
-  background: var(--color-surface);
+.footer .library button,
+.footer .player button,
+.footer select {
   color: var(--color-ink);
-  border: 1px solid var(--color-control);
-  border-radius: var(--radius-control);
-  padding: 0.35rem 0.75rem;
-  min-height: 44px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 0.6rem;
+  padding: 0.4rem 0.8rem;
 }
-button {
-  cursor: pointer;
-}
-:focus-visible {
-  outline: 3px solid var(--color-focus);
-  outline-offset: 2px;
-}
-footer {
-  background: var(--color-raised);
-  border-radius: var(--radius-panel);
-}
-.library {
+dialog.similar-sheet {
+  padding: 0;
+  max-width: min(94vw, 700px);
+  max-height: 85vh;
   width: 100%;
+  border: 0;
+  border-radius: var(--radius-lg, 1rem);
+  color: var(--color-ink);
+  background: var(--color-surface);
 }
-li {
-  margin: 0.5rem 0;
+dialog.similar-sheet::backdrop {
+  background: rgb(0 0 0 / 0.5);
 }
-.reading {
-  font-family: var(--font-quran);
-  font-size: 1.6rem;
-}
-
-.dark-logo,
-[data-theme="dark"] .light-logo {
-  display: none;
-}
-[data-theme="dark"] .dark-logo {
+.mushaf-verse-text .verse-segment {
   display: inline;
-}
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .light-logo {
-    display: none;
-  }
-  :root:not([data-theme="light"]) .dark-logo {
-    display: inline;
-  }
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  padding: 0;
+  white-space: pre-wrap;
+  text-align: inherit;
 }
 
-form {
+dialog.expanded-player {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  border: 0;
+  margin: 0;
+}
+dialog.similar-sheet::backdrop {
+  backdrop-filter: blur(4px);
+}
+
+dialog.similar-sheet[open] {
   display: flex;
-  align-items: end;
-  flex-wrap: wrap;
-  gap: var(--space-3);
+  flex-direction: column;
+  overflow: hidden;
 }
-form label {
-  display: grid;
-  gap: var(--space-1);
-  min-inline-size: 0;
-  max-inline-size: 100%;
-}
-form input {
-  inline-size: 18rem;
-  max-inline-size: 100%;
-  min-inline-size: 0;
+@media (max-width: 767.98px) {
+  dialog.similar-sheet {
+    max-width: 98vw;
+    max-height: 90vh;
+  }
 }

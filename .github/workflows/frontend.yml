@@ -35,5 +35,5 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: npx --no-install playwright install --with-deps chromium
-      - run: npm run test:pwa
+      - run: SLOW_INSTALL=1 npm run test:pwa
       - run: WEB_LOCKS=1 npm run test:pwa

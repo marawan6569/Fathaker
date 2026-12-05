@@ -45,7 +45,8 @@ const files = new Set(
     .readdirSync(build, { recursive: true })
     .filter((f) => fs.statSync(path.join(build, f)).isFile()),
 );
-const server = http.createServer((req, res) => {
+let delayedShell = false;
+const server = http.createServer(async (req, res) => {
   let name = decodeURIComponent(
     new URL(req.url, "http://localhost").pathname,
   ).slice(1);
@@ -79,6 +80,10 @@ const server = http.createServer((req, res) => {
     contentFetches++;
   } else if (files.has(name) && !name.startsWith("content/")) {
     body = fs.readFileSync(path.join(build, name));
+    if (process.env.SLOW_INSTALL && !delayedShell && name === "tone.wav") {
+      delayedShell = true;
+      await new Promise((resolve) => setTimeout(resolve, 16000));
+    }
     if (name === "sw.js" && replacement)
       body = body
         .toString()
@@ -99,7 +104,9 @@ const start = () =>
 let ctx = await start();
 const metrics = { source: manifest.source, bytes: manifest.bytes };
 const ready = (p) =>
-  p.waitForSelector('#status[data-ready="true"]', { timeout: 20000 });
+  p.waitForSelector('#status[data-ready="true"]', {
+    timeout: process.env.SLOW_INSTALL ? 60000 : 20000,
+  });
 async function idb(page, store, key) {
   return page.evaluate(
     async ([store, key]) => {
@@ -173,6 +180,7 @@ try {
   const other = await ctx.newPage();
   await other.goto(origin + "/");
   await Promise.all([ready(page), ready(other)]);
+  if (process.env.SLOW_INSTALL) assert.ok(delayedShell);
   metrics.firstInstallWithTwoTabsMs = performance.now() - t;
   assert.equal(await idb(page, "content", "revision"), manifest.sha256);
   await other.close();
@@ -211,7 +219,7 @@ try {
         seq = Number(document.querySelector("#results").dataset.seq) + 1;
       input.value = terms[i % terms.length];
       input.dispatchEvent(new Event("input", { bubbles: true }));
-      document.querySelector("form button").click();
+      document.querySelector("#search-btn").click();
       while (+document.querySelector("#results").dataset.seq !== seq) {
         if (performance.now() - start > 5000) throw Error("search timed out");
         await new Promise((r) => requestAnimationFrame(r));
@@ -283,10 +291,10 @@ try {
   });
   await page.getByRole("link", { name: "المصحف", exact: true }).click();
   await page.getByRole("link", { name: "البحث", exact: true }).click();
-  await page.locator("input").fill(terms[0]);
-  await page.locator("form button").click();
-  await page.locator("input").fill("xyz-missing");
-  await page.locator("form button").click();
+  await page.locator("#search-text").fill(terms[0]);
+  await page.locator("#search-btn").click();
+  await page.locator("#search-text").fill("xyz-missing");
+  await page.locator("#search-btn").click();
   await page.waitForFunction(
     () => document.querySelector("#results").dataset.seq === "2",
   );
@@ -436,7 +444,7 @@ try {
         await p.goto(origin + "/verses/mushaf/#page=2");
         await p.getByRole("heading", { name: "صفحة 2" }).waitFor();
         assert.equal(
-          await p.locator("ol.reading li").first().textContent(),
+          await p.locator(".mushaf-verse-text").first().textContent(),
           target.verse,
         );
       }

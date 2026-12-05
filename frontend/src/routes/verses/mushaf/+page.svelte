@@ -1,24 +1,283 @@
 <script lang="ts">
-  import { active } from "../../../lib/db";
-  import { state as library } from "../../../lib/offline";
   import { page } from "$app/state";
+  import { goto } from "$app/navigation";
+  import { onMount } from "svelte";
+  import { catalog, type Verse } from "../../../lib/catalog";
+  import { read, preference } from "../../../lib/db";
+  import { digits, listen, segments } from "../../../lib/reader";
+  import { playback, toggle, stop } from "../../../lib/playback";
+  import Intro from "../../../lib/ui/Intro.svelte";
+  import Similar from "../../../lib/ui/Similar.svelte";
+  let max = $derived($catalog?.data.verses.at(-1)?.page ?? 604);
   let number = $derived(
-    Number(page.url.hash.match(/^#(?:page[-=]?)?(\d+)$/)?.[1] ?? 1),
+    Math.max(
+      1,
+      Math.min(
+        max,
+        Number(page.url.hash.match(/^#(?:page[-=]?)?(\d+)$/)?.[1] ?? 1),
+      ),
+    ),
   );
-  let data = $derived($library.version ? active() : undefined);
+  let rows = $derived(
+    $catalog?.data.verses.filter((v) => v.page === number) ?? [],
+  );
+  let first = $derived(rows[0]);
+  let show = $state(false),
+    saved = $state<number>(),
+    phrase = $state<number>(),
+    message = $state("");
+  let touchX = 0,
+    touchY = 0;
+  onMount(() => {
+    void read<number>("personal", "reading-page")
+      .then((v) => {
+        const legacy = Number(localStorage.getItem("fathaker-reading-page"));
+        saved =
+          v ??
+          (Number.isInteger(legacy) && legacy >= 1 && legacy <= 604
+            ? legacy
+            : undefined);
+      })
+      .catch(() => {});
+    void read<boolean>("personal", "show-phrases").then((v) => (show = !!v));
+  });
+  function move(n: number) {
+    if (Number.isInteger(n) && n >= 1 && n <= max)
+      void goto("#page=" + n, { reset: false });
+  }
+  let lastTrack = "";
+  $effect(() => {
+    const key = $playback.key;
+    if (key === lastTrack) return;
+    lastTrack = key;
+    if (!key.startsWith("verse-")) return;
+    const v = $catalog?.verses.get(Number(key.slice(6)));
+    if (v && v.page !== number) move(v.page);
+  });
+  function activateVerse(v: Verse, id?: number) {
+    if (id !== undefined) {
+      phrase = id;
+      return;
+    }
+    if (!$catalog) return;
+    if ($playback.key === "verse-" + v.id) {
+      void toggle();
+      return;
+    }
+    listen(
+      $catalog,
+      $catalog.data.verses.filter(
+        (row) => row.number_in_quran >= v.number_in_quran,
+      ),
+    );
+  }
+  function key(e: KeyboardEvent) {
+    if (
+      phrase !== undefined ||
+      e.altKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      (e.target instanceof Element &&
+        e.target.closest("input,select,summary,button,dialog"))
+    )
+      return;
+    if ($playback.key.startsWith("verse-") && e.key === "Escape") {
+      stop();
+      return;
+    }
+    if ($playback.key.startsWith("verse-") && e.key === " ") {
+      e.preventDefault();
+      void toggle();
+      return;
+    }
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      move(number + (e.key === "ArrowLeft" ? 1 : -1));
+    }
+  }
 </script>
 
-<svelte:head><title>المصحف | فذكر</title></svelte:head>
-<h1>المصحف</h1>
-{#if data}{#await data then pack}
-    {#if pack?.manifest.source === "neutral-fixture"}<p>
-        عينة اختبار غير قرآنية
-      </p>{/if}
-    <h2>صفحة {number}</h2>
-    <ol class="reading">
-      {#each pack?.library.verses.filter((v) => v.page === number) ?? [] as v (v.id)}<li
+<svelte:head><title>فذكر | المصحف الشريف</title></svelte:head>
+<svelte:window onkeydown={key} />
+<div class="mushaf-wrapper" class:mutashabihat-enabled={show}>
+  <div class="container">
+    <Intro
+      eyebrow="وردك اليومي، في مساحة هادئة"
+      title="المصحف الشريف"
+      description="اقرأ بتأنٍّ، وتنقل بين السور والآيات."
+    />
+  </div>
+  <div class="container ds-reader-toolbar">
+    <details class="ds-reader-surah">
+      <summary class="ds-chip"
+        >{(first && $catalog?.surahs.get(first.surah_id)) || "السورة"}
+        <i class="fa-chevron-down"></i></summary
+      >
+      <div class="ds-popover">
+        <label for="surah-jump" class="ds-label">انتقل إلى سورة</label><select
+          id="surah-jump"
+          class="ds-select"
+          value={first?.surah_id}
+          onchange={(e) => {
+            const v = $catalog?.data.verses.find(
+              (v) => v.surah_id === +e.currentTarget.value,
+            );
+            if (v) move(v.page);
+            e.currentTarget.closest("details")!.open = false;
+          }}
+          >{#each $catalog?.data.surahs ?? [] as s}<option value={s.id}
+              >{s.name}</option
+            >{/each}</select
         >
-          {v.verse}
-        </li>{/each}
-    </ol>
-  {/await}{/if}
+      </div>
+    </details>
+    <label class="ds-chip ds-page-field"
+      >الصفحة <input
+        id="page-input"
+        aria-label="رقم صفحة المصحف"
+        type="number"
+        min="1"
+        {max}
+        value={number}
+        onchange={(e) => {
+          const n = +e.currentTarget.value;
+          if (n >= 1 && n <= max) move(n);
+          else e.currentTarget.value = String(number);
+        }}
+      /></label
+    >
+    <span class="ds-chip">الجزء {first ? digits(first.juz) : "—"}</span>
+    <details class="ds-reader-settings">
+      <summary class="ds-icon-button" aria-label="إعدادات القراءة"
+        ><i class="ds-icon ds-icon-settings"></i></summary
+      >
+      <div class="ds-popover">
+        <button
+          class="ds-button ds-secondary"
+          aria-pressed={show}
+          onclick={() => {
+            show = !show;
+            void preference("show-phrases", show);
+          }}>{show ? "إخفاء المتشابهات" : "إظهار المتشابهات"}</button
+        >
+      </div>
+    </details>
+  </div>
+  <div
+    class="mushaf-book"
+    id="mushaf-book"
+    role="region"
+    aria-label="صفحة المصحف"
+    ontouchstart={(e) => {
+      touchX = e.touches[0].clientX;
+      touchY = e.touches[0].clientY;
+    }}
+    ontouchend={(e) => {
+      const dx = touchX - e.changedTouches[0].clientX;
+      if (
+        Math.abs(dx) > 50 &&
+        Math.abs(dx) > Math.abs(touchY - e.changedTouches[0].clientY)
+      )
+        move(number + Math.sign(dx));
+    }}
+  >
+    {#if $catalog && first}
+      <h2 class="visually-hidden">صفحة {number}</h2>
+      <div class="mushaf-page-container">
+        <div class="mushaf-page">
+          <div class="mushaf-page-frame">
+            <div class="mushaf-page-inner">
+              {#each [...new Set(rows.map((v) => v.surah_id))] as id}
+                {@const section = rows.filter((v) => v.surah_id === id)}
+                {#if section[0].number_in_surah === 1}<div
+                    class="mushaf-surah-header"
+                  >
+                    <div class="mushaf-surah-name-banner">
+                      سُورَةُ {$catalog.surahs.get(id)}
+                    </div>
+                    {#if id !== 1 && id !== 9 && $catalog.data.verses[0]?.verse_pk === "S1V1"}<div
+                        class="mushaf-bismillah"
+                      >
+                        {$catalog.data.verses[0].verse}
+                      </div>{/if}
+                  </div>{/if}
+                <div class="mushaf-verse-block">
+                  {#each section as v (v.id)}<span
+                      class="mushaf-verse-text"
+                      data-verse={v.id}
+                      class:verse-playing={$playback.key === "verse-" + v.id &&
+                        $playback.playing}
+                      >{#each segments($catalog, v, show) as part}<span
+                          role="button"
+                          tabindex="0"
+                          class:mutashabihat-highlight={part.phrase !==
+                            undefined}
+                          class="verse-segment"
+                          onclick={() => activateVerse(v, part.phrase)}
+                          onkeydown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              activateVerse(v, part.phrase);
+                            }
+                          }}>{part.text}</span
+                        >{/each}</span
+                    >{#if v.is_sajda}<span class="mushaf-sajda-marker"
+                        >سجدة</span
+                      >{/if}
+                    <span class="mushaf-ayah-marker"
+                      ><span>{digits(v.number_in_surah)}</span></span
+                    >
+                  {/each}
+                </div>
+              {/each}
+            </div>
+            <div class="mushaf-page-number">{digits(number)}</div>
+          </div>
+        </div>
+      </div>{:else}<p class="mushaf-loading">بانتظار المكتبة المحلية</p>{/if}
+  </div>
+  <div class="container ds-reader-actions">
+    <button
+      class="ds-button ds-primary"
+      disabled={!first || !$catalog?.firstAudio.get(first.id)}
+      onclick={() => {
+        if ($catalog && first)
+          listen(
+            $catalog,
+            $catalog.data.verses.filter((v) => v.surah_id === first.surah_id),
+          );
+      }}>استماع للسورة</button
+    ><button
+      class="ds-button ds-secondary"
+      onclick={async () => {
+        await preference("reading-page", number);
+        saved = number;
+        message = "تم حفظ الصفحة " + digits(number);
+      }}>حفظ الموضع</button
+    >{#if saved}<button
+        class="ds-button ds-secondary"
+        onclick={() => move(saved!)}>العودة للموضع المحفوظ</button
+      >{/if}
+  </div>
+  <p role="status" class="ds-reading-message">{message}</p>
+  <div class="container ds-page-navigation">
+    <button
+      class="ds-button ds-quiet"
+      disabled={number <= 1}
+      onclick={() => move(number - 1)}>السابقة</button
+    ><span>{digits(number)} / {digits(max)}</span><button
+      class="ds-button ds-quiet"
+      disabled={number >= max}
+      onclick={() => move(number + 1)}>الصفحة التالية</button
+    >
+  </div>
+  <div class="mushaf-shortcut-hint">
+    استخدم ← → للتنقل بين الصفحات | اضغط على الآية لسماعها
+  </div>
+</div>
+{#if phrase !== undefined && $catalog}<Similar
+    book={$catalog}
+    {phrase}
+    close={() => (phrase = undefined)}
+  />{/if}
