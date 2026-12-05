@@ -2,7 +2,19 @@ name: Django CI
 
 on:
   push:
+    paths:
+      - 'backend/**'
+      - 'shared/contracts/**'
+      - 'deployment/**'
+      - 'compose.yaml'
+      - '.github/workflows/**'
   pull_request:
+    paths:
+      - 'backend/**'
+      - 'shared/contracts/**'
+      - 'deployment/**'
+      - 'compose.yaml'
+      - '.github/workflows/**'
 
 env:
   SECRETKEY: ci-only-not-for-production-secret-key-with-at-least-fifty-characters
@@ -56,8 +68,19 @@ jobs:
         env:
           REHEARSAL_DATABASE_URL: ${{ env.DATABASE_URL }}
         run: python deployment/rehearse_migration.py
+      - name: Validate the development exporter against shared contracts
+        if: matrix.database == 'sqlite'
+        run: python tools/test_export.py
       - name: Run all tests
         run: python manage.py test --noinput
       - name: Build container without credentials
         if: matrix.database == 'sqlite'
         run: docker build -t fathaker:ci .
+      - name: Smoke-test the local container
+        if: matrix.database == 'sqlite'
+        run: |
+          docker run -d --rm --name fathaker-ci -p 127.0.0.1:18080:8080 fathaker:ci
+          trap 'docker stop fathaker-ci' EXIT
+          docker exec fathaker-ci python manage.py migrate --noinput
+          curl --retry 10 --retry-all-errors --retry-delay 1 --fail --silent --show-error http://127.0.0.1:18080/static/brand/tokens.css -o /dev/null
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/admin/)" = 302

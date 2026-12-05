@@ -46,7 +46,7 @@ request and server-side cursors are disabled for Neon's transaction pooler.
 
 ## Local development and image checks
 
-Copy `deployment/.env.example` to `.env` for optional local settings. Without
+From the repository root, copy `deployment/.env.example` to `backend/.env` for optional local settings. Without
 `DATABASE_URL`, local mode uses SQLite; `SQLITE_PATH` selects a disposable database
 or snapshot. Production never falls back to SQLite. `DATABASE_URL` only accepts
 PostgreSQL URLs. `load_dotenv` never overrides supplied environment variables.
@@ -64,7 +64,7 @@ The image collects static files without credentials or a database connection.
 `static/` is the source and `staticfiles/` the build output. Non-manifest compressed
 storage deliberately tolerates the existing absent Bootstrap source map.
 
-Compose is for local development only and retains the existing SQLite/media mounts.
+Run Compose at the repository root. Set `FATHAKER_SQLITE_FILE` to an existing disposable SQLite copy when working with snapshot data. The default preserves the historical SQLite and media mounts.
 It serves port 8000 on the host, 8080 in the container. It does not run migrations
 implicitly. For an explicit management command, the entrypoint forwards arguments:
 `docker run --rm ... fathaker:local python manage.py check`.

@@ -11,4 +11,4 @@ services:
       ALLOWEDHOSTS: "localhost;127.0.0.1;[::1]"
     volumes:
       - ./media/:/fathaker/media/
-      - ./db.sqlite3:/fathaker/db.sqlite3
+      - ${FATHAKER_SQLITE_FILE:-./db.sqlite3}:/fathaker/db.sqlite3
