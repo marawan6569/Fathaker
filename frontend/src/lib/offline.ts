@@ -1,0 +1,67 @@
+import {writable} from 'svelte/store';
+import {active, preference, read} from './db';
+import {install} from './install';
+
+export const state = writable({ready:false, message:'جارٍ فحص المكتبة', version:'', source:''});
+let task: AbortController | undefined;
+let rerun = false;
+async function shell(operation: string) {
+  const worker = navigator.serviceWorker.controller;
+  if (!worker) return false;
+  return new Promise<boolean>((resolve) => {
+    const channel=new MessageChannel();
+    const finish=(value:boolean)=>{clearTimeout(timer);channel.port1.close();resolve(value);};
+    const timer=setTimeout(()=>finish(false),30000);
+    channel.port1.onmessage=e=>finish(e.data===true);
+    worker.postMessage(operation,[channel.port2]);
+  });
+}
+function message(text:string) {state.update(s=>({...s,message:text}));}
+export async function pause() {
+  task?.abort();
+  await preference('paused',true);
+  message('التنزيل متوقف');
+}
+export async function resume() {
+  await preference('paused',false);
+  if (task) rerun=true;
+  else await refresh();
+}
+async function inspect() {
+  const data=await active();
+  const ready=!!data && await shell('check');
+  state.set({ready,version:data?.manifest.sha256??'',source:data?.manifest.source??'',message:ready?'جاهزة دون اتصال':'تحتاج المكتبة إلى تنزيل أو إصلاح'});
+  return ready;
+}
+export async function refresh() {
+  if (task) return;
+  const controller = task = new AbortController();
+  try {
+    const usable = await inspect();
+    const connection=(navigator as Navigator & {connection?:{saveData?:boolean}}).connection;
+    if (await read('personal','paused') || connection?.saveData) { message(usable?'التنزيل متوقف':'التنزيل متوقف · تحتاج المكتبة إلى تنزيل أو إصلاح'); return; }
+    if (!navigator.onLine) return;
+    const registration=await navigator.serviceWorker.register('/sw.js',{updateViaCache:'none'});
+    if (!navigator.serviceWorker.controller) {
+      await new Promise<void>((resolve,reject)=>{
+        const timer=setTimeout(()=>finish(Error('تعذر تجهيز التطبيق')),15000);
+        const finish=(e?:Error)=>{clearTimeout(timer);navigator.serviceWorker.removeEventListener('controllerchange',change);e?reject(e):resolve();};
+        const change=()=>finish();
+        navigator.serviceWorker.addEventListener('controllerchange',change);
+        if (navigator.serviceWorker.controller) finish();
+      });
+    }
+    if (!await shell('check') && !await shell('repair')) throw Error('تعذر تأكيد ملفات التطبيق');
+    controller.signal.throwIfAborted();
+    await install(controller.signal,(n,total)=>message('تنزيل المكتبة '+Math.floor(n*100/total)+'٪'));
+    await inspect();
+    // Browsers may throttle update checks. Resume gives a previously paused replacement another opportunity.
+    void registration.update().catch(()=>{});
+  } catch (error) {
+    await inspect().catch(()=>{});
+    message(controller.signal.aborted?'التنزيل متوقف':String(error));
+  } finally {
+    task=undefined;
+    if (rerun) { rerun=false; void refresh(); }
+  }
+}

@@ -1,0 +1,7 @@
+!src/lib/
+node_modules/
+.svelte-kit/
+build/
+static/content/
+src/lib/contracts.generated.ts
+src/lib/validate.generated.js

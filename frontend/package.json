@@ -1,0 +1,29 @@
+{
+  "name": "fathaker-frontend",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "24.13.0"
+  },
+  "scripts": {
+    "dev": "node scripts/prepare.mjs && vite dev",
+    "check": "node scripts/prepare.mjs && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
+    "build": "node scripts/build.mjs",
+    "test": "node --test tests/search.mjs",
+    "test:pwa": "node tests/browser.mjs",
+    "preview": "python3 -m http.server 4173 --bind 127.0.0.1 --directory build"
+  },
+  "devDependencies": {
+    "@sveltejs/adapter-static": "4.0.1",
+    "@sveltejs/kit": "3.5.0",
+    "@sveltejs/vite-plugin-svelte": "7.3.3",
+    "@types/node": "24.10.2",
+    "ajv": "8.20.0",
+    "playwright": "1.65.1",
+    "svelte": "5.60.2",
+    "svelte-check": "4.7.9",
+    "typescript": "6.0.3",
+    "vite": "8.4.1"
+  }
+}
