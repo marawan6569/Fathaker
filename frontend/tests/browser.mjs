@@ -208,13 +208,19 @@ try {
   const corpus = JSON.parse(object);
   const terms = corpus.verses
     .filter(
-      (_, i) => i % Math.max(1, Math.floor(corpus.verses.length / 100)) === 0,
+      (_, i) =>
+        i %
+          Math.max(
+            1,
+            Math.floor(corpus.verses.length / (neutral ? 100 : 300)),
+          ) ===
+        0,
     )
     .map((v) => v.verse_without_tashkeel.split(" ")[0]);
   metrics.renderSamplesMs = await page.evaluate(async (terms) => {
     const times = [];
     const input = document.querySelector("input");
-    for (let i = 0; i < 101; i++) {
+    for (let i = 0; i < Math.max(101, terms.length + 1); i++) {
       const start = performance.now(),
         seq = Number(document.querySelector("#results").dataset.seq) + 1;
       input.value = terms[i % terms.length];
@@ -419,12 +425,13 @@ try {
   await ctx.close();
   await new Promise((r) => server.close(r));
   metrics.coldStartsMs = [];
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < (neutral ? 3 : 30); i++) {
     const launch = performance.now();
     ctx = await start();
     const p = await ctx.newPage();
-    await p.goto(origin + "/المكتبة/");
+    await p.goto(origin + (neutral ? "/المكتبة/" : "/verses/mushaf/#page=1"));
     await ready(p);
+    if (!neutral) await p.locator("#S1V1").waitFor({ state: "attached" });
     metrics.coldStartsMs.push(performance.now() - launch);
     assert.equal(await idb(p, "personal", "theme"), "dark");
     if (i === 0 && corpus.stations.length) {
