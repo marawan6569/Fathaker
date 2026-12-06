@@ -14,7 +14,7 @@
       1,
       Math.min(
         max,
-        Number(page.url.hash.match(/^#(?:page[-=]?)?(\d+)$/)?.[1] ?? 1),
+        Number(page.url.hash.match(/^#(?:page[-=]?)?(\d+)(?:&ayah=S\d+V\d+)?$/)?.[1] ?? 1),
       ),
     ),
   );
@@ -26,9 +26,17 @@
     saved = $state<number>(),
     phrase = $state<number>(),
     message = $state("");
+  let fontSize=$state(100);
+  const target=$derived(page.url.hash.match(/&ayah=(S\d+V\d+)$/)?.[1]);
+  $effect(()=>{ if (target && rows.some(v=>v.verse_pk===target)) {
+    const el=document.getElementById(target);
+    el?.scrollIntoView({block:"center"});el?.focus({preventScroll:true});
+  }});
+  let related=$state<Verse>();
   let touchX = 0,
     touchY = 0;
   onMount(() => {
+    void read<number>("personal","reader-scale").then(n=>{if([85,100,115,130,150].includes(n??0))fontSize=n!;});
     void read<number>("personal", "reading-page")
       .then((v) => {
         const legacy = Number(localStorage.getItem("fathaker-reading-page"));
@@ -151,7 +159,7 @@
       <summary class="ds-icon-button" aria-label="إعدادات القراءة"
         ><i class="ds-icon ds-icon-settings"></i></summary
       >
-      <div class="ds-popover">
+      <div class="ds-popover"><label class="ds-label">حجم خط المصحف <select class="ds-select" bind:value={fontSize} onchange={()=>preference("reader-scale",fontSize)}>{#each [85,100,115,130,150] as n}<option value={n}>{digits(n)}٪</option>{/each}</select></label>
         <button
           class="ds-button ds-secondary"
           aria-pressed={show}
@@ -203,7 +211,7 @@
                   </div>{/if}
                 <div class="mushaf-verse-block">
                   {#each section as v (v.id)}<span
-                      class="mushaf-verse-text"
+                      class="mushaf-verse-text" id={v.verse_pk} class:target-verse={target===v.verse_pk} tabindex="-1" style:font-size={fontSize===100?undefined:"calc(var(--reader-base) * "+fontSize/100+")"}
                       data-verse={v.id}
                       class:verse-playing={$playback.key === "verse-" + v.id &&
                         $playback.playing}
@@ -228,6 +236,7 @@
                     <span class="mushaf-ayah-marker"
                       ><span>{digits(v.number_in_surah)}</span></span
                     >
+                    {#if show && $catalog.phraseVerses.has(v.id)}<button class="ds-icon-button" aria-label={"متشابهات "+v.verse_pk} onclick={()=>related=v}><i class="fa-clone"></i></button>{/if}
                   {/each}
                 </div>
               {/each}
@@ -281,3 +290,5 @@
     {phrase}
     close={() => (phrase = undefined)}
   />{/if}
+
+{#if related && $catalog}<Similar book={$catalog} verse={related} close={()=>related=undefined}/>{/if}

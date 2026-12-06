@@ -3,7 +3,8 @@
   import { catalog, type Verse } from "../../../lib/catalog";
   import { state as library } from "../../../lib/offline";
   import type { Mode, Query } from "../../../lib/search";
-  import { listen } from "../../../lib/reader";
+  import { highlights } from "../../../lib/highlight";
+  import { verseLink, listen } from "../../../lib/reader";
   import { playback } from "../../../lib/playback";
   import Similar from "../../../lib/ui/Similar.svelte";
   import Intro from "../../../lib/ui/Intro.svelte";
@@ -24,7 +25,8 @@
   let worker: Worker | undefined,
     version = "",
     seq = 0;
-  function search(query: Query) {
+  function search(query: Query, batch=6) {
+    submitted=query;
     if (version !== $library.version) {
       worker?.terminate();
       worker = undefined;
@@ -38,13 +40,24 @@
     worker.onmessage = ({ data }) => {
       if (data.seq !== seq || version !== $library.version) return;
       ids = data.ids ?? new Uint32Array();
-      limit = 6;
+      limit = batch;
       finished = request;
       term = query.text.trim();
       error = data.error ? "تعذر فتح المكتبة" : "";
     };
     worker.postMessage({ seq: request, query });
   }
+  // Kit restores snapshots on history navigation; rerun the worker against the current revision.
+  let submitted: Query | undefined;
+  let restore = $state<{query:Query;limit:number}>();
+  export const snapshot = {
+    capture:()=>({text,mode,filter,surah,within,pageNumber,from,to,submitted,limit}),
+    restore:(s:ReturnType<typeof snapshot.capture>)=>{
+      ({text,mode,filter,surah,within,pageNumber,from,to}=s);
+      if(s.submitted) restore={query:s.submitted,limit:s.limit};
+    }
+  };
+  $effect(()=>{ if(restore && $library.version){const saved=restore;restore=undefined;search(saved.query,saved.limit);} });
   function advanced() {
     if (filter === "surah" && surah)
       search({ text: within, mode: "contains", surah });
@@ -204,9 +217,7 @@
               >{/if}
           </div>
           <p class="verse-text">
-            {#if term}{#each v.verse.split(term) as part, i}{#if i}<mark
-                    >{term}</mark
-                  >{/if}{part}{/each}{:else}{v.verse}{/if}
+            {#each highlights(v.verse,v.verse_without_tashkeel,term) as part}{#if part.kind}<mark data-match={part.kind}>{part.text}</mark>{:else}{part.text}{/if}{/each}
           </p>
           <p class="ds-result-meta">
             الجزء {v.juz} · الصفحة {v.page}{v.is_sajda ? " · سجدة" : ""}
@@ -217,7 +228,7 @@
               onclick={() => (selected = v)}>متشابهات</button
             ><a
               class="ds-button ds-secondary"
-              href={"/verses/mushaf/#page=" + v.page}>في المصحف</a
+              href={verseLink(v)}>في المصحف</a
             >
           </div>
         </article>{/if}{/each}

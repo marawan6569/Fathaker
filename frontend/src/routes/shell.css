@@ -62,3 +62,6 @@ dialog.similar-sheet[open] {
     max-height: 90vh;
   }
 }
+.mushaf-verse-text { --reader-base:32px }
+@media(max-width:767.98px){.mushaf-verse-text{--reader-base:28px}}
+.mushaf-verse-text.target-verse {outline:2px solid var(--color-focus);outline-offset:2px;border-radius:4px}

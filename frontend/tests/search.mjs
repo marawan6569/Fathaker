@@ -29,3 +29,19 @@ test("reject missing references and duplicate verse IDs before activation", () =
     }),
   );
 });
+
+import { highlights } from "../src/lib/highlight.ts";
+test("safe literal and aligned highlights retain every display code point",()=>{
+  for (const [display,plain,q,kinds] of [
+    ["باب باب","باب باب","باب",["exact","exact"]],
+    ["بَابٌ بَابٌ","باب باب","باب",["normalized","normalized"]],
+    ["بَابٌ","شيء","باب",[]],
+    ["بَابٌ","باب","ب",[]],
+    ["باب طويل","باب طويل","باب طويل",["exact"]],
+    ["بَابٌ","باب","بَابٌ",["exact"]],
+  ]) {
+    const spans=highlights(display,plain,q);
+    assert.equal(spans.map(s=>s.text).join(""),display);
+    assert.deepEqual(spans.filter(s=>s.kind).map(s=>s.kind),kinds);
+  }
+});

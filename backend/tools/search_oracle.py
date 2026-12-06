@@ -24,7 +24,7 @@ def add(label, path, query, **params):
     cases.append({'label': label, 'query': query, 'ids': [ids[row['verse_pk']] for row in rows]})
 
 
-for n in [1, 23, 122, 600, 1800, 3200, 6200]:
+for n in sorted({1, 23, 122, 600, 1800, 3200, 6200, 6236, *range(19, 6236, 197)}):
     verse = Verse.objects.get(number_in_quran=n)
     words = verse.verse_without_tashkeel.split()
     for mode, endpoint, q in [
@@ -37,6 +37,13 @@ for n in [1, 23, 122, 600, 1800, 3200, 6200]:
     # VersesList exposes page filtering with the same ordered queryset.
     add('page', 'verses_list', {'text': '', 'mode': 'contains', 'page': verse.page}, page=verse.page)
     add('range', f'range/{n+2}/{n}/', {'text': '', 'mode': 'contains', 'range':[n+2,n]})
+for q in ["", "xyz-missing", "م", "الرحمن"]:
+    for mode, endpoint in [("contains", "search/"), ("prefix", "starts-with/"), ("suffix", "ends-with/")]:
+        add("boundary", endpoint, {"text": q, "mode": mode}, q=q)
+for page in [1, 604, 605]:
+    add("page bound", "verses_list", {"text": "", "mode": "contains", "page": page}, page=page)
+for sid in [1, 2, 114]:
+    add("whole surah", f"surah/{sid}/", {"text":"","mode":"contains","surah":sid})
 phrase = Phrase.objects.order_by('id').first()
 detail = client.get(f'/verses/api/mutashabihat/phrase/{phrase.phrase_id}/').json()
 verse_keys = {row['verse']['verse_pk'] for row in detail['occurrences']}

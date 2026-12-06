@@ -37,3 +37,9 @@ The offline lifecycle repair is `6f2313f`. The private media adapter reuses the 
 Private build support is `bdc9a0a`. The migrated shell, reader, search, Mutashabihat and station surfaces passed the legacy comparison and local test commands documented in [UI migration](ui-migration.md). Runtime dependency versions and the core export checksum match the foundation. Review the new preview on port 4185 and the private gallery before rollout decisions. One out-of-bounds source range and the private media/provider release gates remain open.
 
 Verified UI implementation commit `ab1a16dfaabeae04dba5d76f087358f9cfaec18e`. The preview serves the preserved private static build from `~/fathaker-foundation-local.AKUHlBBH/ui-evidence/site`. The comparison Django server was stopped after capture.
+
+## Functional parity
+
+New worktree `Fathaker-parity`, branch `feature/fathaker-v2-functional-parity`, baseline `5554c5470d599d2d84c0ead91e94b868db9a8b11`. See [functional review](functional-parity.md). Private evidence is in `~/fathaker-parity-local.EJvz6Ewz`. Both read-only snapshot copies matched the foundation SHA-256 before work. The existing 4185 service initially serves the UI milestone.
+
+Reader/search checkpoint adds verified-display highlighting, explicit ayah targets, font preference and a full import-asset comparison. The local DRF oracle now has 340 cases. The original token source required by the asset guide is unavailable. Private editorial.json records each unresolved reference. Frontend checks, unit tests and neutral build passed at this checkpoint.

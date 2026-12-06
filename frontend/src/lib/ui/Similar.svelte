@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { verseLink } from "../reader";
   import { onMount } from "svelte";
   import type { Catalog, Verse } from "../catalog";
   let {
@@ -24,11 +25,11 @@
   onMount(() => dialog.showModal());
 </script>
 
-{#snippet passage(id: number, from: number, to: number, occurrence = false)}
+{#snippet passage(id: number, from: number, to: number, occurrence = false, aligned = true)}
   {@const row = book.verses.get(id)}
   {#if row}
     {@const words = row.verse.split(" ")}
-    {@const valid = from >= 1 && to >= from && to <= words.length}
+    {@const valid = aligned && from >= 1 && to >= from && to <= words.length}
     <div
       class={occurrence ? "mutashabihat-occ-text" : "mutashabihat-verse-text"}
     >
@@ -40,7 +41,7 @@
     </div>
     <div class={occurrence ? "mutashabihat-occ-ref" : "mutashabihat-verse-ref"}>
       <span>{book.surahs.get(row.surah_id)}</span> ·
-      <a href={"/verses/mushaf/#page=" + row.page} onclick={close}
+      <a href={verseLink(row)} onclick={close}
         >آية {row.number_in_surah}</a
       >
       <span class="mutashabihat-word-range">كلمات {from}-{to}</span
@@ -101,7 +102,7 @@
               class="mutashabihat-occ"
               class:current={o.verse_id === verse?.id}
             >
-              {@render passage(o.verse_id, o.word_from, o.word_to, true)}
+              {@render passage(o.verse_id, o.word_from, o.word_to, true, book.confirmed.has(o.id))}
             </div>{/each}
         </div>
       </div>

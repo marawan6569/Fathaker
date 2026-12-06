@@ -1,0 +1,15 @@
+# Functional parity review
+
+The comparison starts at `5554c54`. Django paths below are relative to `backend/`, and Svelte paths to `frontend/src/`.
+
+| Surface | Legacy source | V2 source | Baseline finding and required correction | Acceptance |
+|---|---|---|---|---|
+| Mushaf | verses/templates/verses/quran_mushaf.html, static/verses/js/mushaf.js, MushafPageAPI | routes/verses/mushaf, lib/reader.ts | Page jumps, gestures, surah headings, markers and bookmark exist. Search links identify only the page. Add stable ayah targets and persisted font size requested in this milestone. | First/last, boundaries, history, reload, swipe, local bookmark, targeted verse |
+| Search | verses/api_views.py, static/verses/js/quran_search.js | routes/verses/search, lib/search.ts, search.worker.ts | Six modes and ordered IDs already work. Display splitting can cut a grapheme and misses aligned unmarked text. Retain form state on back navigation. | DRF oracle, repeated/unalignable matches, original text and broad-query rendering |
+| Similar verses | verses/mutashabihat.py, assets/phrases.json, import_mutashabihat.py, static/verses/js/mutashabihat_modal.js | lib/ui/Similar.svelte, lib/reader.ts | Source and occurrence rows exist. Investigate tokenization and record all uncertain alignments. Preserve inclusive ranges and selected ayah links. | Full corpus join and range audit, keyboard dialog, overlapping phrases, offline |
+| Radio | radio/models.py, views.py, radios_list.html, radio_detail.html and static/radio/js | lib/ui/RadioDirectory.svelte, routes/radio, lib/stations.ts | Ranked directory, tags, shares, reversible favorites and direct streams exist. Ranked legacy categories are exported but absent from filters. Counter readability and failure/retry need work. | 163 routes, filters, snapshot counters, selected station across views |
+| Playback | static/radio/js and static/verses/js per-page players | lib/playback.ts, AudioPlayer.svelte, ExpandedPlayer.svelte | One element survives navigation. Boolean state loses loading/interruption/ended, and late play promises can fail a newer source. Add source-scoped lifecycle and Media Session. | Deterministic switch/failure/offline tests plus separately bounded real-provider test |
+| Navigation | core/models.py, core/context_processors.py, templates/base/base.html | routes/+layout.svelte, lib/catalog.ts | Active link labels exist without destinations. Restore allowlisted existing links in the private preview. | URL policy, real menu/footer, theme and RTL at phone width |
+| Offline | V2 approved change from online Django | lib/offline.ts, scripts/sw.js | Verified shell plus IndexedDB, 16-second CI regression, last-good library already implemented. Preserve existing behavior, exercise release replacement and network-required audio. | Stopped origin, persistent profile, previous UI worker upgrades, untouched personal data |
+
+Historical counters are read-only. Favorites remain local. Native release, new reciter models, account sync and audio downloads have separate authorization gates.

@@ -29,7 +29,15 @@ export class Catalog {
   surahs: Map<number, string>;
   firstAudio = new Map<number, string>();
   stationTags = new Map<number, string[]>();
+  confirmed = new Set<number>();
+  phraseVerses = new Set<number>();
   index() {
+    const phraseText = new Map(this.data.phrases.map(p=>[p.id, this.words(p.source_verse_id,p.source_word_from,p.source_word_to)]));
+    for(const o of this.data.occurrences){
+      this.phraseVerses.add(o.verse_id);
+      const source=phraseText.get(o.phrase_id);
+      if(source && source===this.words(o.verse_id,o.word_from,o.word_to)) this.confirmed.add(o.id);
+    }
     const tagNames = new Map(this.data.tags.map((t) => [t.id, t.name]));
     for (const r of this.data.station_tags) {
       const tags = this.stationTags.get(r.object_id) ?? [];
@@ -42,6 +50,11 @@ export class Catalog {
         this.firstAudio.set(link.verse_id, url);
     }
     return this;
+  }
+  private words(id:number,from:number,to:number){
+    const tokens=this.verses.get(id)?.verse.split(" ");
+    if(!tokens || from<1 || to<from || to>tokens.length) return;
+    return tokens.slice(from-1,to).join(" ").replace(/\p{M}/gu,"");
   }
 }
 const version = derived(state, (s) => s.version);
