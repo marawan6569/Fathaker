@@ -1,5 +1,7 @@
 # Fathaker V2 handoff
 
+**Current review** — Functional Parity and Unified Audio. Use the [acceptance matrix, measurements and preview commands](functional-parity.md#review-result). The private preview runs on 127.0.0.1:4185 in the existing origin. Worktree `~/Documents/work/Fathaker-parity`, branch `feature/fathaker-v2-functional-parity`. Earlier checkpoint entries below are historical.
+
 **Checkpoint:** Production Foundation review. Worktree `~/Documents/work/Fathaker-foundation`, local branch `feature/fathaker-v2-foundation`. Planning checkout `~/Documents/work/Fathaker` remains on `93176ce1f055f98baf94d59c24fdcfbef0a234e7`, descended from `fc5c3b3aba3b5133faa396701731f66426c08c0b`. There was one clean worktree at intake. The implementation is in the sibling worktree. No push, merge, publication or production change occurred.
 
 The [verification report](foundation.md) contains the acceptance ledger, actual inventory, exact dependencies, reproduction commands, eligibility/update policy, measured results and Android disposition. The [desktop samples](evidence/desktop-local-corpus.json) contain counts and timings only. The [root instructions](../../AGENTS.md) identify application ownership and CI entries.
@@ -49,3 +51,16 @@ Functional parity checkpoint after reader commit a664123. AudioController now ow
 Audio checkpoint a59a485. The next private static candidate restores five configured external links, ranked categories, source availability and offline artwork fallback. Browser Back testing found two regressions: a deeply reactive restored query could not cross the worker structured-clone boundary, and same-document fragment history could leave the prior Mushaf page on screen. The fix uses a plain restored query and synchronizes the reader with browser hash and history events. Initial real-provider sample and CI results are in providers.jsonl, private-ui.log, private-pwa.log and backend-*.log in the private evidence directory. Both radio hosts played across search navigation. Each of the two sampled recording hosts failed before receiving media.
 
 Browser checkpoint on e395404. The complete offline reader rendered every original verse in order across 604 pages and 114 surah headings. Private worker comparisons passed 340/340 online and 340/340 with networking disabled. Tests/parity.mjs covers route continuity, modal navigation, audio rejection and recovery, RTL player geometry, personal data, stopped origin and browser relaunch. The owner preview at 127.0.0.1:4185 serves the functional build. upgrade-gate.log records native worker activation after the last old client closed. Private QA files and photographs stay outside the repository.
+
+## Functional parity commit ledger
+
+| Commit | Checkpoint |
+|---|---|
+| `5554c5470d599d2d84c0ead91e94b868db9a8b11` | Provisionally accepted UI migration base |
+| `a664123ebb48616ced937bc99d0de3998d339b75` | Reader targeting, search oracle, highlighting and editorial audit |
+| `a59a4859a8c344c52a38f7f9615767e228295b91` | Typed persistent audio engine, native media transport and Media Session |
+| `e395404af8972c739fa33161cd4010d02271dd38` | Reading/search history, local navigation, radio categories, offline notices and artwork |
+| `e85ad6809f74a71926223330065278a8a566a48e` | Browser, provider and offline corpus acceptance programs and performance sampling |
+| Final documentation commit | Functional matrix and review handoff. Use `git rev-parse HEAD` or `~/fathaker-parity-local.EJvz6Ewz/final-git.txt` for the resulting SHA. |
+
+At review the four worktrees are clean. The new build retains the original UI preview origin. All checks and outstanding gates are indexed in functional-parity.md. Review the real recording failures and editorial report before choosing any subsequent media work.
