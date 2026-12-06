@@ -1,7 +1,7 @@
 <script lang="ts">
   import ExpandedPlayer from "./ui/ExpandedPlayer.svelte";
   import { onMount } from "svelte";
-  import { attach, playback, toggle, stop, volume, mute } from "./playback";
+  import { hasPlayIntent, attach, playback, toggle, testTone, phaseLabel, stop, volume, mute } from "./playback";
   let element: HTMLAudioElement;
   let expanded = $state(false);
   onMount(() => attach(element));
@@ -11,22 +11,20 @@
 {#if !$playback.key || $playback.key === "tone"}
   <div class="player">
     <span>نغمة تجريبية</span><button
-      aria-label={$playback.playing ? "إيقاف الصوت" : "تشغيل الصوت"}
-      aria-pressed={$playback.playing}
-      onclick={toggle}>{$playback.playing ? "إيقاف" : "تشغيل"}</button
+      aria-label={hasPlayIntent($playback) ? "إيقاف الصوت" : ["failed","interrupted"].includes($playback.phase) ? "إعادة المحاولة" : "تشغيل الصوت"}
+      aria-pressed={hasPlayIntent($playback)}
+      onclick={testTone}>{hasPlayIntent($playback) ? "إيقاف" : "تشغيل"}</button
     >
   </div>
 {:else}
   <aside
     class="bottom-player ds-player visible"
-    id="bottom-player"
+    id="bottom-player" data-phase={$playback.phase} data-mode={$playback.mode} data-key={$playback.key}
     aria-label="مشغل الصوت"
   >
     <div class="ds-player-label">
       <p id="player-name">{$playback.title}</p>
-      {#if $playback.key.startsWith("radio-")}<p class="ds-live">
-          بث مباشر
-        </p>{/if}
+      <p class="ds-live" role="status">{$playback.error || phaseLabel[$playback.phase]}</p>
     </div>
     {#if $playback.key.startsWith("radio-")}<span class="ds-live ds-player-live"
         >LIVE</span
@@ -51,9 +49,9 @@
     </details>
     <button
       class="ds-icon-button ds-primary"
-      aria-label={$playback.playing ? "إيقاف الصوت" : "تشغيل الصوت"}
+      aria-label={hasPlayIntent($playback) ? "إيقاف الصوت" : ["failed","interrupted"].includes($playback.phase) ? "إعادة المحاولة" : "تشغيل الصوت"}
       onclick={toggle}
-      ><i class={$playback.playing ? "fa-pause" : "fa-play"}></i></button
+      ><i class={hasPlayIntent($playback) ? "fa-pause" : "fa-play"}></i></button
     >
     <details class="ds-player-options">
       <summary class="ds-icon-button" aria-label="خيارات المشغل"
@@ -78,4 +76,3 @@
   </aside>
   {#if expanded}<ExpandedPlayer close={() => (expanded = false)} />{/if}
 {/if}
-{#if $playback.error}<p role="alert">{$playback.error}</p>{/if}

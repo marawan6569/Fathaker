@@ -3,21 +3,10 @@ import { play } from "./playback";
 export const digits = (n: number) =>
   String(n).replace(/\d/g, (d) => "٠١٢٣٤٥٦٧٨٩"[+d]);
 export function listen(book: Catalog, verses: Verse[]) {
-  const tracks = verses.flatMap((v) => {
-    const url = book.firstAudio.get(v.id);
-    return url
-      ? [
-          {
-            url,
-            key: "verse-" + v.id,
-            title:
-              book.surahs.get(v.surah_id) +
-              " · آية " +
-              digits(v.number_in_surah),
-          },
-        ]
-      : [];
-  });
+  const tracks=verses.map(v=>({
+    url:book.firstAudio.get(v.id), mode:"recording" as const, key:"verse-"+v.id,
+    title:book.surahs.get(v.surah_id)+" · آية "+digits(v.number_in_surah),
+  }));
   play(tracks);
 }
 export function segments(book: Catalog, v: Verse, show: boolean) {

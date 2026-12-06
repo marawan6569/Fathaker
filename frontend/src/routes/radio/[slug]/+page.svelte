@@ -7,7 +7,7 @@
     shareStation,
     tune,
   } from "../../../lib/stations";
-  import { playback, volume, mute } from "../../../lib/playback";
+  import { hasPlayIntent, playback, volume, mute } from "../../../lib/playback";
   let { data }: { data: { name: string; slug: string } } = $props();
   let station = $derived(
     $catalog?.data.stations.find((s) => s.slug === data.slug),
@@ -15,7 +15,7 @@
   let media = $derived(station && $catalog?.media.stations[station.id]);
   let art = $derived(media?.artwork || "/brand/radio-placeholder.png");
   let playing = $derived(
-    $playback.key === "radio-" + station?.id && $playback.playing,
+    $playback.key === "radio-" + station?.id && hasPlayIntent($playback),
   );
   let notice = $state("");
   $effect(() => {
@@ -54,9 +54,9 @@
           {media.description}
         </p>{/if}
       <div class="detail-stats">
-        <span class="stat-item" aria-label="مشاهدات">{station.views_count}</span
+        <span class="stat-item">المشاهدات المسجلة · {station.views_count}</span
         ><span class="stat-item" aria-label="إعجابات"
-          ><i class="fa-heart"></i>{station.likes_count}</span
+          >الإعجابات المسجلة · {station.likes_count}</span
         >
       </div>
       <div class="detail-controls">

@@ -65,3 +65,6 @@ dialog.similar-sheet[open] {
 .mushaf-verse-text { --reader-base:32px }
 @media(max-width:767.98px){.mushaf-verse-text{--reader-base:28px}}
 .mushaf-verse-text.target-verse {outline:2px solid var(--color-focus);outline-offset:2px;border-radius:4px}
+.detail-hero .detail-stats .stat-item {color:var(--color-ink);background:var(--color-surface);border:1px solid var(--color-border);padding:.3rem .65rem;border-radius:1rem}
+body:has(#bottom-player) main {padding-bottom:8rem}
+@media(max-width:767.98px){body:has(#bottom-player) main{padding-bottom:12rem}}

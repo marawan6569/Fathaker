@@ -8,7 +8,7 @@
     stationPath,
     tune,
   } from "../stations";
-  import { playback } from "../playback";
+  import { hasPlayIntent, playback,phaseLabel } from "../playback";
   import Intro from "./Intro.svelte";
   let query = $state(""),
     view = $state("all"),
@@ -109,7 +109,7 @@
   <div class="station-grid">
     {#each stations as s (s.id)}
       {@const media = $catalog?.media.stations[s.id]}{@const playing =
-        $playback.key === "radio-" + s.id && $playback.playing}
+        $playback.key === "radio-" + s.id && hasPlayIntent($playback)}
       <article class="station-card radio-card" class:playing>
         <div class="station-identity">
           <div class="station-symbol">
@@ -132,7 +132,7 @@
         </div>
         <div class="station-actions">
           <span class="station-status"
-            >{playing ? "يُبث الآن" : "بث مباشر"}</span
+            >{$playback.key==="radio-"+s.id ? phaseLabel[$playback.phase] : "بث مباشر"}</span
           ><button
             class="ds-icon-button share-btn"
             aria-label={"مشاركة " + s.name}

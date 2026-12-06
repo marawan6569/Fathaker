@@ -67,5 +67,5 @@ export async function shareStation(s: Station) {
 }
 export function tune(book: Catalog, station: Station) {
   const url = book.media.stations[station.id]?.url;
-  if (url) play([{ key: "radio-" + station.id, title: station.name, url }]);
+  play([{mode:"live",artwork:book.media.stations[station.id]?.thumb,key: "radio-" + station.id, title: station.name, url }]);
 }

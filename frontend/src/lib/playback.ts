@@ -1,111 +1,41 @@
-import { AudioController } from "./audio";
-import { writable } from "svelte/store";
-export type Track = { url: string; title: string; key: string };
-export const playback = writable({
-  key: "",
-  title: "",
-  playing: false,
-  error: "",
-  volume: 0.8,
-});
-let element: HTMLAudioElement | undefined;
-let controller: AudioController | undefined;
-let queue: Track[] = [];
-let index = 0;
-let previousVolume = 0.8;
-function sync() {
-  playback.update((s) => ({
-    ...s,
-    playing: !!element && !element.paused && !element.ended,
-    volume: element?.volume ?? 0.8,
-  }));
-}
-function fail() {
-  playback.update((s) => ({ ...s, playing: false, error: "تعذر تشغيل الصوت" }));
-}
-async function start() {
-  const track = queue[index];
-  if (!element || !track) return;
-  element.loop = track.key === "tone";
-  element.src = track.url;
-  playback.update((s) => ({
-    ...s,
-    key: track.key,
-    title: track.title,
-    error: "",
-  }));
-  try {
-    await element.play();
-  } catch (e) {
-    if (!(e instanceof DOMException && e.name === "AbortError")) fail();
-  }
-}
-function next() {
-  if (index + 1 < queue.length) {
-    index++;
-    void start();
-  } else stop();
-}
-export function attach(el: HTMLAudioElement) {
-  element = el;
-  el.volume = 0.8;
-  controller = new AudioController(el, sync);
-  const events = { volumechange: sync, ended: next, error: fail };
-  for (const [name, fn] of Object.entries(events))
-    el.addEventListener(name, fn);
-  return () => {
-    controller?.dispose();
-    controller = undefined;
-    el.pause();
-    for (const [name, fn] of Object.entries(events))
-      el.removeEventListener(name, fn);
-    element = undefined;
+import {writable} from "svelte/store";
+import { AudioController,idle,type PlayerState,type Track } from "./audio";
+export const playback=writable<PlayerState>({...idle});
+let engine:AudioController | undefined;
+export const phaseLabel: Record<PlayerState["phase"],string>={idle:"",loading:"جارٍ الاتصال",playing:"قيد التشغيل",paused:"متوقف مؤقتاً",buffering:"جارٍ تحميل الصوت",interrupted:"انقطع التشغيل",failed:"تعذر التشغيل",ended:"انتهى التسجيل"};
+export function attach(element:HTMLAudioElement){
+  const session=navigator.mediaSession;
+  const actions:MediaSessionAction[]=[];
+  let previousKey:string|undefined;
+  const handle=(action:MediaSessionAction,handler:MediaSessionActionHandler|null)=>{
+    try{session?.setActionHandler(action,handler);if(!actions.includes(action))actions.push(action);}catch{/* Unsupported action on this browser. */}
   };
+  const update=(s:PlayerState)=>{
+    playback.set(s);
+    if(!session)return;
+    if(s.key!==previousKey){
+      previousKey=s.key;
+      if(typeof MediaMetadata!=="undefined")session.metadata=s.key?new MediaMetadata({title:s.title,album:"فذكر",artwork:[{src:s.artwork||"/brand/apple-touch-icon.png"}]}):null;
+      handle("seekto",s.mode==="recording"?(e)=>engine?.seek(e.seekTime??0):null);
+      try{session.setPositionState?.();}catch{/* Optional API. */}
+    }
+    session.playbackState=!s.key?"none":s.playing?"playing":"paused";
+    if(s.mode==="recording" && s.duration && s.position<=s.duration){
+      try{session.setPositionState?.({duration:s.duration,position:s.position,playbackRate:1});}catch{/* A changing duration may invalidate a position sample. */}
+    }
+  };
+  engine=new AudioController(element,update,()=>navigator.onLine,location.origin);
+  handle("play",()=>engine?.resume());handle("pause",()=>engine?.pause());handle("stop",()=>engine?.stop());
+  const changed=()=>engine?.connectivity();
+  window.addEventListener("online",changed);window.addEventListener("offline",changed);
+  return ()=>{window.removeEventListener("online",changed);window.removeEventListener("offline",changed);
+    engine?.dispose();engine=undefined;for(const action of actions)handle(action,null);};
 }
-export function play(tracks: Track[]) {
-  if (!tracks.length) return;
-  if (tracks.length === 1 && tracks[0].key === queue[index]?.key) {
-    void toggle();
-    return;
-  }
-  queue = tracks;
-  index = 0;
-  void start();
-}
-export async function toggle() {
-  if (!element) return;
-  if (!queue.length) {
-    play([{ key: "tone", title: "نغمة تجريبية", url: "/tone.wav" }]);
-    return;
-  }
-  try {
-    await controller?.toggle();
-  } catch {
-    fail();
-  }
-}
-export function volume(value: number) {
-  if (element) element.volume = value;
-}
-export function mute() {
-  if (!element) return;
-  if (element.volume > 0) {
-    previousVolume = element.volume;
-    volume(0);
-  } else volume(previousVolume);
-}
-export function stop() {
-  if (!element) return;
-  queue = [];
-  index = 0;
-  element.pause();
-  element.removeAttribute("src");
-  element.load();
-  playback.update((s) => ({
-    ...s,
-    key: "",
-    title: "",
-    playing: false,
-    error: "",
-  }));
-}
+export const play=(tracks:Track[])=>engine?.select(tracks);
+export const toggle=()=>engine?.toggle();
+export const testTone=()=>play([{key:"tone",mode:"sample",title:"نغمة تجريبية",url:"/tone.wav"}]);
+export const stop=()=>engine?.stop();
+export const volume=(v:number)=>engine?.volume(v);
+export const mute=()=>engine?.mute();
+
+export const hasPlayIntent=(s:PlayerState)=>["playing","buffering","loading"].includes(s.phase);

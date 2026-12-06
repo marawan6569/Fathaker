@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { catalog } from "../catalog";
-  import { playback, toggle, volume, mute } from "../playback";
+  import { hasPlayIntent, playback, toggle, volume, mute } from "../playback";
   import { favorites, favorite, shareStation } from "../stations";
   let { close }: { close: () => void } = $props();
   let dialog: HTMLDialogElement,
@@ -39,7 +39,7 @@
         class="fullscreen-play-btn"
         aria-label="تشغيل/إيقاف"
         onclick={toggle}
-        ><i class={$playback.playing ? "fa-pause" : "fa-play"}></i></button
+        ><i class={hasPlayIntent($playback) ? "fa-pause" : "fa-play"}></i></button
       >
     </div>
     <div class="fullscreen-volume">
