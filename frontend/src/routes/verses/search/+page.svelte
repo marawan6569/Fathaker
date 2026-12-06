@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { snapshot } from "$app/navigation";
   import { onDestroy } from "svelte";
   import { catalog, type Verse } from "../../../lib/catalog";
   import { state as library } from "../../../lib/offline";
@@ -49,14 +50,15 @@
   }
   // Kit restores snapshots on history navigation; rerun the worker against the current revision.
   let submitted: Query | undefined;
-  let restore = $state<{query:Query;limit:number}>();
-  export const snapshot = {
+  let restore = $state.raw<{query:Query;limit:number}>();
+  snapshot({
+    id:"quran-search-v1",
     capture:()=>({text,mode,filter,surah,within,pageNumber,from,to,submitted,limit}),
-    restore:(s:ReturnType<typeof snapshot.capture>)=>{
+    restore:(s)=>{
       ({text,mode,filter,surah,within,pageNumber,from,to}=s);
       if(s.submitted) restore={query:s.submitted,limit:s.limit};
     }
-  };
+  });
   $effect(()=>{ if(restore && $library.version){const saved=restore;restore=undefined;search(saved.query,saved.limit);} });
   function advanced() {
     if (filter === "surah" && surah)

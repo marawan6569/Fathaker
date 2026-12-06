@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { page } from "$app/state";
-  import { goto } from "$app/navigation";
+  import { afterNavigate, goto } from "$app/navigation";
   import { onMount } from "svelte";
   import { catalog, type Verse } from "../../../lib/catalog";
   import { read, preference } from "../../../lib/db";
@@ -8,13 +7,16 @@
   import { playback, toggle, stop } from "../../../lib/playback";
   import Intro from "../../../lib/ui/Intro.svelte";
   import Similar from "../../../lib/ui/Similar.svelte";
+  let fragment = $state("");
+  function syncFragment() { fragment = location.hash; }
+  afterNavigate(syncFragment);
   let max = $derived($catalog?.data.verses.at(-1)?.page ?? 604);
   let number = $derived(
     Math.max(
       1,
       Math.min(
         max,
-        Number(page.url.hash.match(/^#(?:page[-=]?)?(\d+)(?:&ayah=S\d+V\d+)?$/)?.[1] ?? 1),
+        Number(fragment.match(/^#(?:page[-=]?)?(\d+)(?:&ayah=S\d+V\d+)?$/)?.[1] ?? 1),
       ),
     ),
   );
@@ -27,7 +29,7 @@
     phrase = $state<number>(),
     message = $state("");
   let fontSize=$state(100);
-  const target=$derived(page.url.hash.match(/&ayah=(S\d+V\d+)$/)?.[1]);
+  const target=$derived(fragment.match(/&ayah=(S\d+V\d+)$/)?.[1]);
   $effect(()=>{ if (target && rows.some(v=>v.verse_pk===target)) {
     const el=document.getElementById(target);
     el?.scrollIntoView({block:"center"});el?.focus({preventScroll:true});
@@ -81,7 +83,7 @@
   }
   function key(e: KeyboardEvent) {
     if (
-      phrase !== undefined ||
+      related || phrase !== undefined ||
       e.altKey ||
       e.ctrlKey ||
       e.metaKey ||
@@ -106,7 +108,7 @@
 </script>
 
 <svelte:head><title>فذكر | المصحف الشريف</title></svelte:head>
-<svelte:window onkeydown={key} />
+<svelte:window onkeydown={key} onhashchange={syncFragment} onpopstate={syncFragment} />
 <div class="mushaf-wrapper" class:mutashabihat-enabled={show}>
   <div class="container">
     <Intro
@@ -125,12 +127,12 @@
         <label for="surah-jump" class="ds-label">انتقل إلى سورة</label><select
           id="surah-jump"
           class="ds-select"
-          value={first?.surah_id}
+          value={(target && rows.find(v=>v.verse_pk===target)?.surah_id) || first?.surah_id}
           onchange={(e) => {
             const v = $catalog?.data.verses.find(
               (v) => v.surah_id === +e.currentTarget.value,
             );
-            if (v) move(v.page);
+            if (v) void goto("#page="+v.page+"&ayah="+v.verse_pk,{reset:false});
             e.currentTarget.closest("details")!.open = false;
           }}
           >{#each $catalog?.data.surahs ?? [] as s}<option value={s.id}
@@ -149,7 +151,7 @@
         value={number}
         onchange={(e) => {
           const n = +e.currentTarget.value;
-          if (n >= 1 && n <= max) move(n);
+          if (Number.isInteger(n) && n >= 1 && n <= max) move(n);
           else e.currentTarget.value = String(number);
         }}
       /></label
@@ -159,7 +161,7 @@
       <summary class="ds-icon-button" aria-label="إعدادات القراءة"
         ><i class="ds-icon ds-icon-settings"></i></summary
       >
-      <div class="ds-popover"><label class="ds-label">حجم خط المصحف <select class="ds-select" bind:value={fontSize} onchange={()=>preference("reader-scale",fontSize)}>{#each [85,100,115,130,150] as n}<option value={n}>{digits(n)}٪</option>{/each}</select></label>
+      <div class="ds-popover"><label class="ds-label">حجم خط المصحف <select class="ds-select" value={fontSize} onchange={(event)=>{fontSize=Number(event.currentTarget.value);void preference("reader-scale",fontSize);}}>{#each [85,100,115,130,150] as n}<option value={n}>{digits(n)}٪</option>{/each}</select></label>
         <button
           class="ds-button ds-secondary"
           aria-pressed={show}

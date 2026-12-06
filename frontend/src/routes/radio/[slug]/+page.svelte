@@ -7,13 +7,13 @@
     shareStation,
     tune,
   } from "../../../lib/stations";
-  import { hasPlayIntent, playback, volume, mute } from "../../../lib/playback";
+  import { connected, hasPlayIntent, playback, volume, mute } from "../../../lib/playback";
   let { data }: { data: { name: string; slug: string } } = $props();
   let station = $derived(
     $catalog?.data.stations.find((s) => s.slug === data.slug),
   );
   let media = $derived(station && $catalog?.media.stations[station.id]);
-  let art = $derived(media?.artwork || "/brand/radio-placeholder.png");
+  let art = $derived(($connected && media?.artwork) || media?.thumb || "/brand/radio-placeholder.png");
   let playing = $derived(
     $playback.key === "radio-" + station?.id && hasPlayIntent($playback),
   );
@@ -59,6 +59,8 @@
           >الإعجابات المسجلة · {station.likes_count}</span
         >
       </div>
+      {#if !media?.url}<p>لا يوجد مصدر بث متاح لهذه الإذاعة</p>
+      {:else if !$connected}<p>يتطلب البث المباشر اتصالاً بالإنترنت</p>{/if}
       <div class="detail-controls">
         <button
           class="detail-play-btn"

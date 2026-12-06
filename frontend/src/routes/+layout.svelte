@@ -10,6 +10,7 @@
     observeTabs,
   } from "../lib/offline";
   import { preference, read } from "../lib/db";
+  import { catalog } from "../lib/catalog";
   import NavLinks from "../lib/ui/NavLinks.svelte";
   import "./shell.css";
   let theme = $state("system");
@@ -106,6 +107,9 @@
       <details class="extra-navigation">
         <summary aria-label="روابط إضافية">⋯</summary>
         <div class="extra-navigation-panel">
+          {#each $catalog?.navigation.filter(l=>l.type==="0") ?? [] as link}
+            <a href={link.href}>{link.name}</a>
+          {/each}
           <a href="/المكتبة/">المكتبة</a>
         </div>
       </details>
@@ -186,6 +190,11 @@
     <p class="footer-text">
       جميع الحقوق محفوظة © {new Date().getFullYear()} - موقع فذكر
     </p>
+    <div class="footer-menu">
+      {#each $catalog?.navigation.filter(l=>l.type==="1" || l.type==="2") ?? [] as link}
+        <a href={link.href} target={link.href.startsWith("https:") ? "_blank" : undefined} rel="noopener noreferrer">{link.name}</a>
+      {/each}
+    </div>
     <AudioPlayer />
   </div>
 </footer>

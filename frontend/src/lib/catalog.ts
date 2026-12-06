@@ -11,6 +11,7 @@ type StationMedia = {
 };
 type Media = {
   revision: string | null;
+  navigation?: Record<number,string>;
   audio: Record<number, string>;
   stations: Record<number, StationMedia>;
 };
@@ -29,6 +30,8 @@ export class Catalog {
   surahs: Map<number, string>;
   firstAudio = new Map<number, string>();
   stationTags = new Map<number, string[]>();
+  stationCategories = new Map<number, number[]>();
+  navigation: {name:string;href:string;type:string}[] = [];
   confirmed = new Set<number>();
   phraseVerses = new Set<number>();
   index() {
@@ -38,15 +41,34 @@ export class Catalog {
       const source=phraseText.get(o.phrase_id);
       if(source && source===this.words(o.verse_id,o.word_from,o.word_to)) this.confirmed.add(o.id);
     }
+    const hosts = new Set(["github.com","www.linkedin.com","www.facebook.com","blog.marwanfazora.com","marwanfazora.com"]);
+    for (const link of this.data.navigation) {
+      const href = this.media.navigation?.[link.id];
+      if (!href) continue;
+      if (!["/radio/","/verses/search/","/verses/mushaf/"].includes(href)) {
+        if (!URL.canParse(href)) continue;
+        const url = new URL(href);
+        if (url.protocol !== "https:" || !hosts.has(url.host) || url.username || url.password) continue;
+      }
+      this.navigation.push({name:link.display_name,href,type:link.link_type});
+    }
+    for (const rel of this.data.station_categories) {
+      const ids = this.stationCategories.get(rel.radio_id) ?? [];
+      ids.push(rel.category_id);
+      this.stationCategories.set(rel.radio_id,ids);
+    }
     const tagNames = new Map(this.data.tags.map((t) => [t.id, t.name]));
     for (const r of this.data.station_tags) {
       const tags = this.stationTags.get(r.object_id) ?? [];
       tags.push(tagNames.get(r.tag_id)!);
       this.stationTags.set(r.object_id, tags);
     }
+    const seen = new Set<number>();
     for (const link of this.data.verse_audio) {
+      if (seen.has(link.verse_id)) continue;
+      seen.add(link.verse_id);
       const url = this.media.audio[link.audio_id];
-      if (url && !this.firstAudio.has(link.verse_id))
+      if (url)
         this.firstAudio.set(link.verse_id, url);
     }
     return this;

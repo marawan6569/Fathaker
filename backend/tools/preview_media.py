@@ -34,6 +34,21 @@ def prepare(snapshot, export, media, output):
                  for i, slug, description, url in db.execute('SELECT id,slug,description,stream_url FROM radio_radio')}
         audio = {i: public_url(url, {'cdn.islamic.network', 'cdn.alquran.cloud'})
                  for i, url in db.execute('SELECT id,url FROM verses_audio')}
+        routes = {'radio:radios_list': '/radio/', 'verses:quran_search': '/verses/search/',
+                  'verses:quran_mushaf': '/verses/mushaf/'}
+        social_hosts = {'github.com', 'www.linkedin.com', 'www.facebook.com',
+                        'blog.marwanfazora.com', 'marwanfazora.com'}
+        navigation = {}
+        visible = {link['id'] for link in library['navigation']}
+        for key, dest, external in db.execute(
+                'SELECT id,destination,is_external FROM core_navlink WHERE is_active=1'):
+            if key not in visible:
+                continue
+            url = urlsplit(dest)
+            if external and url.scheme == 'https' and url.netloc.lower() in social_hosts:
+                navigation[key] = dest
+            elif not external and dest in routes:
+                navigation[key] = routes[dest]
     stations = {}
     for row in library['stations']:
         slug, description, url = radio[row['id']]
@@ -56,7 +71,7 @@ def prepare(snapshot, export, media, output):
                 name = f"{row['id']}-{kind}.webp"
                 image.save(output / name, quality=84)
                 entry[kind] = '/local-media/' + name
-    catalog = dict(revision=digest, stations=stations, audio={r['id']: audio[r['id']] for r in library['audio']})
+    catalog = dict(revision=digest, navigation=navigation, stations=stations, audio={r['id']: audio[r['id']] for r in library['audio']})
     (output / 'catalog.json').write_text(json.dumps(catalog, ensure_ascii=False, separators=(',', ':')))
     print(f"{len(stations)} stations; {len(catalog['audio'])} audio references; {len(list(output.glob('*.webp')))} images")
 

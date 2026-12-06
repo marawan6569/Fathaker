@@ -1,4 +1,4 @@
-import {writable} from "svelte/store";
+import {readable,writable} from "svelte/store";
 import { AudioController,idle,type PlayerState,type Track } from "./audio";
 export const playback=writable<PlayerState>({...idle});
 let engine:AudioController | undefined;
@@ -39,3 +39,15 @@ export const volume=(v:number)=>engine?.volume(v);
 export const mute=()=>engine?.mute();
 
 export const hasPlayIntent=(s:PlayerState)=>["playing","buffering","loading"].includes(s.phase);
+
+export const connected = readable(true, set => {
+  if (typeof window === "undefined") return;
+  const update = () => set(navigator.onLine);
+  update();
+  window.addEventListener("online", update);
+  window.addEventListener("offline", update);
+  return () => {
+    window.removeEventListener("online", update);
+    window.removeEventListener("offline", update);
+  };
+});

@@ -8,11 +8,12 @@
     stationPath,
     tune,
   } from "../stations";
-  import { hasPlayIntent, playback,phaseLabel } from "../playback";
+  import { connected, hasPlayIntent, playback,phaseLabel } from "../playback";
   import Intro from "./Intro.svelte";
   let query = $state(""),
     view = $state("all"),
     tag = $state(""),
+    category = $state(0),
     sort = $state("default"),
     notice = $state("");
   let stations = $derived(
@@ -21,6 +22,7 @@
         const tags = $catalog?.stationTags.get(s.id) ?? [];
         return (
           (view !== "favorites" || $favorites.includes(s.id)) &&
+          (!category || $catalog?.stationCategories.get(s.id)?.includes(category)) &&
           (!tag || tags.includes(tag)) &&
           [s.name, ...tags]
             .join(" ")
@@ -49,6 +51,7 @@
     title="إذاعات القرآن الكريم"
     description="استمع إلى تلاوات عطرة، على مدار الساعة."
   />
+  {#if !$connected}<p role="status">تتوفر بيانات الإذاعات دون اتصال. يتطلب البث المباشر اتصالاً بالإنترنت.</p>{/if}
   <div class="ds-field">
     <i class="ds-icon ds-icon-search"></i><input
       aria-label="ابحث عن إذاعة أو قارئ"
@@ -63,21 +66,29 @@
   <div class="ds-filter-row">
     <button
       class="ds-chip"
-      class:active={view === "all" && !tag}
+      class:active={view === "all" && !tag && !category}
       onclick={() => {
+        category = 0;
         tag = "";
         view = "all";
       }}>الكل</button
     >
     <details class="ds-category">
       <summary class="ds-chip"
-        >{tag || "التصنيفات"} <i class="fa-chevron-down"></i></summary
+        >{tag || $catalog?.data.categories.find(c=>c.id===category)?.name || "التصنيفات"} <i class="fa-chevron-down"></i></summary
       >
       <div class="ds-popover ds-tag-options">
+        {#each $catalog?.data.categories ?? [] as c}
+          <button class="ds-chip" class:active={category===c.id} onclick={(e)=>{
+            category=category===c.id ? 0 : c.id;
+            tag="";view="all";e.currentTarget.closest("details")!.open=false;
+          }}>{c.name}</button>
+        {/each}
         {#each $catalog?.data.tags ?? [] as t}<button
             class="ds-chip"
             class:active={t.name === tag}
             onclick={(e) => {
+              category=0;
               tag = tag === t.name ? "" : t.name;
               view = "all";
               e.currentTarget.closest("details")!.open = false;
@@ -90,6 +101,7 @@
       class:active={view === "favorites"}
       onclick={() => {
         view = "favorites";
+        category = 0;
         tag = "";
       }}>المفضلة</button
     >
