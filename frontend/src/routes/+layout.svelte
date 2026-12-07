@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
+  import { afterNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import AudioPlayer from "../lib/AudioPlayer.svelte";
   import {
@@ -14,7 +15,9 @@
   import LibraryNotice from "../lib/ui/LibraryNotice.svelte";
   import { android } from "../lib/platform";
   import { observeInstall } from "../lib/pwa";
+  import { observePopovers, closePopovers } from "../lib/popovers";
   import "./shell.css";
+  afterNavigate(() => closePopovers());
   let native = $state(false);
   let theme = $state("system");
   let systemDark = $state(false);
@@ -55,12 +58,14 @@
     updateScheme();
     scheme.addEventListener("change", updateScheme);
     const stop = observeTabs();
+    const stopPopovers = observePopovers();
     const timer = setTimeout(refresh, 50);
     window.addEventListener("online", refresh);
     const connection = (navigator as Navigator & {connection?: EventTarget}).connection;
     connection?.addEventListener?.("change", refresh);
     return () => {
       stop();
+      stopPopovers();
       stopInstall();
       window.removeEventListener("storage", storage);
       scheme.removeEventListener("change", updateScheme);

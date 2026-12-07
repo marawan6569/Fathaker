@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { verseLink } from "../reader";
+  import { digits, verseLink } from "../reader";
   import { onMount } from "svelte";
   import type { Catalog, Verse } from "../catalog";
   let {
@@ -22,7 +22,14 @@
       phrase !== undefined ? p.id === phrase : matches.has(p.id),
     ),
   );
-  onMount(() => dialog.showModal());
+  const heading = $derived(
+    verse
+      ? `متشابهات سورة ${book.surahs.get(verse.surah_id) ?? ""} · الآية ${digits(verse.number_in_surah)}`
+      : "تفاصيل المتشابهة",
+  );
+  onMount(() => {
+    dialog.showModal();
+  });
 </script>
 
 {#snippet passage(id: number, from: number, to: number, occurrence = false, aligned = true)}
@@ -40,14 +47,16 @@
           : ""}{:else}{row.verse}{/if}
     </div>
     <div class={occurrence ? "mutashabihat-occ-ref" : "mutashabihat-verse-ref"}>
-      <span>{book.surahs.get(row.surah_id)}</span> ·
-      <a href={verseLink(row)} onclick={close}
-        >آية {row.number_in_surah}</a
+      <span class="mutashabihat-occ-meta">
+        <span class="mutashabihat-surah-name">سورة {book.surahs.get(row.surah_id)}</span>
+        <span class="mutashabihat-word-range">كلمات {digits(from)}–{digits(to)}</span>
+        {#if occurrence && row.id === verse?.id}<span
+            class="mutashabihat-current-tag">الآية الحالية</span
+          >{/if}
+      </span>
+      <a class="mutashabihat-jump-link" href={verseLink(row)} onclick={close}
+        >آية {digits(row.number_in_surah)}<i class="fa-chevron-left" aria-hidden="true"></i></a
       >
-      <span class="mutashabihat-word-range">كلمات {from}-{to}</span
-      >{#if occurrence && row.id === verse?.id}<span
-          class="mutashabihat-current-tag">الآية الحالية</span
-        >{/if}
     </div>
   {/if}
 {/snippet}
@@ -61,9 +70,7 @@
   }}
 >
   <div class="mutashabihat-header">
-    <h3 id="similar-title">
-      {verse ? "متشابهات الآية " + verse.verse_pk : "تفاصيل المتشابهة"}
-    </h3>
+    <h3 id="similar-title">{heading}</h3>
     <button
       class="mutashabihat-close-btn"
       aria-label="إغلاق"
@@ -72,7 +79,7 @@
   </div>
   <div class="mutashabihat-body">
     {#if phrases.length}<p class="mutashabihat-count">
-        {phrases.length} عبارة متشابهة
+        {digits(phrases.length)} {phrases.length === 1 ? "عبارة متشابهة" : "عبارات متشابهة"}
       </p>{/if}
     {#each phrases as p (p.id)}
       {@const occurrences = book.data.occurrences.filter(
@@ -80,9 +87,8 @@
       )}
       <div class="mutashabihat-phrase">
         <div class="mutashabihat-phrase-header">
-          <span class="mutashabihat-phrase-id">عبارة #{p.phrase_id}</span><span
-            class="mutashabihat-phrase-stats"
-            >{p.occurrences_count} تكرار في {p.surahs_count} سورة</span
+          <span class="mutashabihat-phrase-stats"
+            >{digits(p.occurrences_count)} مواضع في {digits(p.surahs_count)} {p.surahs_count === 1 ? "سورة" : "سور"}</span
           >
         </div>
         <div class="mutashabihat-source">
@@ -94,7 +100,7 @@
           )}
         </div>
         <div class="mutashabihat-occurrences-label">
-          <i class="fa-clone"></i> المواضع ({occurrences.length})
+          <i class="fa-clone" aria-hidden="true"></i> المواضع ({digits(occurrences.length)})
         </div>
         <div class="mutashabihat-occurrences">
           {#each occurrences as o}

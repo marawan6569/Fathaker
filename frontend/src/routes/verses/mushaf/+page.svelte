@@ -267,6 +267,7 @@
         message = "تم حفظ الصفحة " + digits(number);
       }}>حفظ الموضع</button
     >{#if saved}<button
+        id="restore-reading"
         class="ds-button ds-secondary"
         onclick={() => move(saved!)}>العودة للموضع المحفوظ</button
       >{/if}

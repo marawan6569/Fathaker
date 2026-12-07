@@ -18,8 +18,10 @@
   --color-accent-ink: #9C401A;
   --color-accent-soft: #FCEDE4;
   --color-success: #176B46;
+  --color-success-soft: #E5F5EC;
   --color-warning: #855E00;
   --color-error: #B33A3A;
+  --color-error-soft: #FCEAEA;
   --color-info: #285F95;
   --color-reading: #FFFCF3;
   --color-reading-ink: #263D35;
@@ -53,8 +55,10 @@
   --color-accent-ink: #F1A06F;
   --color-accent-soft: #3A2A22;
   --color-success: #8DDBAA;
+  --color-success-soft: #193B2B;
   --color-warning: #F0CF76;
   --color-error: #FFAAA4;
+  --color-error-soft: #3E2020;
   --color-info: #9FCBFA;
   --color-reading: #162821;
   --color-reading-ink: #E9E4D3;
@@ -78,8 +82,10 @@
   --color-accent-ink: #F1A06F;
   --color-accent-soft: #3A2A22;
   --color-success: #8DDBAA;
+  --color-success-soft: #193B2B;
   --color-warning: #F0CF76;
   --color-error: #FFAAA4;
+  --color-error-soft: #3E2020;
   --color-info: #9FCBFA;
   --color-reading: #162821;
   --color-reading-ink: #E9E4D3;

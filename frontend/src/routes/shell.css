@@ -29,6 +29,93 @@ dialog.expanded-player {
   max-height: none;
   border: 0;
   margin: 0;
+  padding: max(12px, env(safe-area-inset-top)) 16px max(16px, env(safe-area-inset-bottom));
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+}
+dialog.expanded-player .fullscreen-content {
+  margin: auto;
+  padding: 0;
+  max-width: 520px;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.fullscreen-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+.fullscreen-heading {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--color-muted);
+}
+dialog.expanded-player .fullscreen-close {
+  position: static;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  color: var(--color-ink);
+}
+.fullscreen-layout {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+.fullscreen-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+@media (max-height: 540px) {
+  dialog.expanded-player {
+    justify-content: flex-start;
+  }
+  dialog.expanded-player .fullscreen-content {
+    max-width: 680px;
+    gap: 8px;
+  }
+  .fullscreen-layout {
+    flex-direction: row;
+    align-items: center;
+    justify-content: center;
+    gap: 20px;
+    text-align: right;
+  }
+  .fullscreen-layout .fullscreen-art {
+    width: 124px;
+    height: 124px;
+    margin-bottom: 0;
+    flex-shrink: 0;
+  }
+  .fullscreen-body {
+    align-items: flex-start;
+    flex: 1;
+    min-width: 0;
+  }
+  .fullscreen-body .fullscreen-name {
+    font-size: 18px;
+    margin-bottom: 4px;
+  }
+  .fullscreen-body .fullscreen-desc {
+    font-size: 13px;
+    margin-bottom: 8px;
+  }
+  .fullscreen-body .fullscreen-controls,
+  .fullscreen-body .fullscreen-volume {
+    margin-bottom: 8px;
+  }
+  .fullscreen-body .fullscreen-play-btn {
+    width: 52px;
+    height: 52px;
+  }
 }
 dialog.similar-sheet::backdrop {
   backdrop-filter: blur(4px);
