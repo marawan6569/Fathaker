@@ -11,14 +11,24 @@
   );
   const media = $derived(station && $catalog?.media.stations[station.id]);
   const liked = $derived(!!station && $favorites.includes(station.id));
-  onMount(() => dialog.showModal());
+  let opener: HTMLElement | null = null;
+  onMount(() => {
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialog.showModal();
+    dialog.focus({ preventScroll: true });
+  });
+  function handleClose() {
+    close();
+    opener?.focus?.({ preventScroll: true });
+  }
 </script>
 
 <dialog
   class="fullscreen-modal active expanded-player"
   bind:this={dialog}
+  tabindex="-1"
   aria-label="مشغل الصوت"
-  onclose={close}
+  onclose={handleClose}
 >
   <div class="fullscreen-content">
     <div class="fullscreen-topbar">

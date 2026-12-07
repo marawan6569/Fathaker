@@ -27,9 +27,16 @@
       ? `متشابهات سورة ${book.surahs.get(verse.surah_id) ?? ""} · الآية ${digits(verse.number_in_surah)}`
       : "تفاصيل المتشابهة",
   );
+  let opener: HTMLElement | null = null;
   onMount(() => {
+    opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     dialog.showModal();
+    dialog.focus({ preventScroll: true });
   });
+  function handleClose() {
+    close();
+    opener?.focus?.({ preventScroll: true });
+  }
 </script>
 
 {#snippet passage(id: number, from: number, to: number, occurrence = false, aligned = true)}
@@ -63,8 +70,9 @@
 <dialog
   bind:this={dialog}
   class="similar-sheet"
+  tabindex="-1"
   aria-labelledby="similar-title"
-  onclose={close}
+  onclose={handleClose}
   onclick={(e) => {
     if (e.target === dialog) dialog.close();
   }}

@@ -35,4 +35,14 @@ public class FathakerDevice extends Plugin {
             catch (Exception error) { call.reject("Share unavailable", error); }
         });
     }
+
+    @PluginMethod public void systemBars(PluginCall call) {
+        boolean dark = Boolean.TRUE.equals(call.getBoolean("dark", false));
+        if (!(getActivity() instanceof MainActivity)) { call.resolve(); return; }
+        MainActivity activity = (MainActivity) getActivity();
+        activity.runOnUiThread(() -> {
+            activity.applySystemBars(dark);
+            call.resolve();
+        });
+    }
 }

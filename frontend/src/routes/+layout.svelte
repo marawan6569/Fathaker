@@ -24,6 +24,7 @@
   let dark = $derived(theme === "dark" || (theme === "system" && systemDark));
   $effect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
+    if (native) void android()?.Plugins?.FathakerDevice?.systemBars?.({ dark });
   });
   let { children } = $props();
 
@@ -63,10 +64,15 @@
     window.addEventListener("online", refresh);
     const connection = (navigator as Navigator & {connection?: EventTarget}).connection;
     connection?.addEventListener?.("change", refresh);
+    const syncResume = () => {
+      if (!document.hidden && native) void android()?.Plugins?.FathakerDevice?.systemBars?.({ dark });
+    };
+    document.addEventListener("visibilitychange", syncResume);
     return () => {
       stop();
       stopPopovers();
       stopInstall();
+      document.removeEventListener("visibilitychange", syncResume);
       window.removeEventListener("storage", storage);
       scheme.removeEventListener("change", updateScheme);
       clearTimeout(timer);
@@ -152,9 +158,9 @@
 <LibraryNotice />
 <main id="main-content" tabindex="-1">{@render children()}</main>
 <nav class="mobile-navigation" class:native aria-label="التنقل الرئيسي للجوال">
-  {#if native}<a href="/" class="brand-nav-link" class:active={page.url.pathname === "/"}><img src="/brand/favicon-light.svg" alt="" width="24" height="24"/>الرئيسية</a>{/if}
+  {#if native}<a href="/" class="brand-nav-link" class:active={page.url.pathname === "/"} aria-current={page.url.pathname === "/" ? "page" : undefined}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 4.5 10v9.5a1 1 0 0 0 1 1h4.5v-6h4v6h4.5a1 1 0 0 0 1-1V10L12 3.5Z"/></svg><span>الرئيسية</span></a>{/if}
   <NavLinks />
-  {#if native}<a href="/المكتبة/" class="brand-nav-link" class:active={decodeURI(page.url.pathname) === "/المكتبة/"}><i class="ds-icon ds-icon-settings"></i>المزيد</a>{/if}
+  {#if native}<a href="/المكتبة/" class="brand-nav-link" class:active={decodeURI(page.url.pathname) === "/المكتبة/"} aria-current={decodeURI(page.url.pathname) === "/المكتبة/" ? "page" : undefined}><i class="ds-icon ds-icon-settings"></i><span>المزيد</span></a>{/if}
 </nav>
 {#if !native}<footer class="footer"><BrandInfo /></footer>{/if}
 <AudioPlayer />

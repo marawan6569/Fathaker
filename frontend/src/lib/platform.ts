@@ -11,6 +11,7 @@ interface NativePlatform {
     FathakerDevice: {
       library(): Promise<{revision: string}>;
       share(options: {url: string}): Promise<void>;
+      systemBars?(options: {dark: boolean}): Promise<void>;
     };
   };
 }

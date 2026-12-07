@@ -312,7 +312,7 @@ try {
   assert.equal(await page.locator("#results").getAttribute("data-seq"), "2");
   await page.locator(".extra-navigation summary").click();
   await page.locator(".extra-navigation-panel a").last().click();
-  await page.locator(".settings select").selectOption("dark");
+  await page.locator('.settings [data-theme-choice="dark"]').click();
   if (neutral) {
     for (const kind of ["corrupt", "interrupt"]) {
       fault = kind;

@@ -58,7 +58,7 @@ try {
   assert.equal(await p.getByRole("button",{name:"استئناف",exact:true}).count(),0);
   await capture(p,"web-settings-mobile");
   await p.locator(".theme-toggle").click();
-  assert.equal(await p.locator(".settings select").inputValue(),"dark");
+  assert.equal(await p.locator('.settings [data-theme-choice="dark"]').getAttribute("aria-pressed"),"true");
   const peer=await context.newPage();
   await peer.goto(origin+"/المكتبة/");await ready(peer);
   await p.getByRole("button",{name:"إيقاف التحديثات التلقائية"}).click();

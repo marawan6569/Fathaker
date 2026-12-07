@@ -130,8 +130,8 @@ try{
     await nav("/radio/");await until(()=>evaluate('!!document.querySelector(".card-like-btn")'),"directory");
     await evaluate('(()=>{const b=document.querySelector(".card-like-btn");if(b.getAttribute("aria-pressed")!=="true")b.click();})()');
     await until(()=>evaluate('document.querySelector(".card-like-btn").getAttribute("aria-pressed")==="true"'),"favorite");
-    await nav("/المكتبة/");await until(()=>evaluate('!!document.querySelector(".settings select")'),"settings");
-    await evaluate('(()=>{let s=document.querySelector(".settings select");s.value="dark";s.dispatchEvent(new Event("change",{bubbles:true}));})()');
+    await nav("/المكتبة/");await until(()=>evaluate('!!document.querySelector(\'.settings [data-theme-choice="dark"]\')'),"settings");
+    await evaluate('document.querySelector(\'.settings [data-theme-choice="dark"]\').click()');
     await until(()=>evaluate('document.documentElement.dataset.theme==="dark"'),"dark appearance");
     await delay(400);screenshot("native-settings-dark");
     shell("am","force-stop",pkg);evaluate=await attach();await ready();
