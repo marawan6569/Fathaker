@@ -65,6 +65,14 @@ const osPhase=()=>shell("dumpsys","media_session").match(/package=com\.fathaker\
 const phase=value=>until(async()=>(await audio("snapshot")).phase===value,"Media3 "+value,35000);
 const plane=value=>shell("cmd","connectivity","airplane-mode",value?"enable":"disable");
 const originalAirplane=shell("settings","get","global","airplane_mode_on")==="1";
+async function recreateWhilePlaying(){
+    const blocks=shell("am","stack","list").split(/\n\s*\n/);
+    const task=blocks.find(b=>b.includes(" "+pkg+"/"+pkg+".MainActivity bounds="));
+    assert.ok(task && (task.match(/taskId=/g)||[]).length===1);
+    const id=task.match(/RootTask id=(\d+)/)[1];shell("am","stack","remove",id);await delay(800);
+    assert.equal(osPhase(),"3");
+    evaluate=await attach();await ready();
+}
 const report={};
 async function test(name,fn){try{const details=await fn(); report[name]={status:"PASS",details};}catch(e){report[name]={status:"FAIL",reason:String(e)};}console.log(name,report[name]);}
 try{
@@ -154,15 +162,71 @@ try{
     } finally {
       shell("input","keyevent","224");shell("wm","dismiss-keyguard");
     }
-    const blocks=shell("am","stack","list").split(/\n\s*\n/);
-    const task=blocks.find(b=>b.includes(" "+pkg+"/"+pkg+".MainActivity bounds="));
-    assert.ok(task && (task.match(/taskId=/g)||[]).length===1);
-    const id=task.match(/RootTask id=(\d+)/)[1];shell("am","stack","remove",id);await delay(800);
-    assert.equal(osPhase(),"3");
-    evaluate=await attach();await ready();
+    await recreateWhilePlaying();
     await until(()=>evaluate('document.querySelector("#bottom-player")?.dataset.key==="test-local"'),"native session reattachment");checkSession();
     shell("su","0","am","broadcast","-a","android.media.AUDIO_BECOMING_NOISY","-p",pkg);await phase("paused");
     await audio("stop");await until(()=>!shell("dumpsys","activity","services",pkg).includes("/.PlaybackService}"),"service cleanup");
+  });
+  if(process.env.ARTWORK_CHECK==="1") await test("station and fallback artwork in Android media cards",async()=>{
+    const covers=[
+      ["station-4","/local-media/4-thumb.webp"],
+      ["station-8","/local-media/8-thumb.webp"],
+      ["missing-file","/local-media/999999-thumb.webp"],
+      ["failed-url","https://invalid.invalid/unavailable.webp"],
+      ["fallback",""],
+      ["restart","/local-media/4-thumb.webp"],
+      ["reattach","/local-media/4-thumb.webp"]
+    ];
+    const fingerprints = new Map();
+    for(const [key,artwork] of covers){
+      if(key==="restart"){
+        await audio("stop");
+        await until(()=>!shell("cmd","media_session","list-sessions").includes(pkg),"old session stopped");
+      }
+      if(key==="reattach") {
+        shell("input","keyevent","3");
+        await recreateWhilePlaying();
+        assert.equal((await audio("snapshot")).key,"restart");
+      } else {
+        await audio("select",{tracks:[{key,artwork,mode:"sample",title:key,url:"/tone.wav"}]});
+      }
+      const title=key==="reattach"?"restart":key;
+      await phase("playing");
+      await until(()=>shell("dumpsys","media_session").includes("description="+title+","),"OS metadata "+key);
+      shell("cmd","statusbar","expand-notifications");
+      try {
+        const bounds = await until(()=>{
+          shell("uiautomator","dump","/data/local/tmp/fathaker-shade.xml");
+          const ui=shell("cat","/data/local/tmp/fathaker-shade.xml");
+          if (!ui.includes('text="'+title+'"')) return false;
+          const node=ui.match(/<node\b[^>]*resource-id="com.android.systemui:id\/album_art"[^>]*>/);
+          return node?.[0].match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
+
+        },"System UI artwork "+key);
+        // Compare the visible card artwork, excluding the rounded mask and app badge.
+        const [x1,y1,x2,y2]=bounds.slice(1).map(Number);
+        const raw=execFileSync("adb",["-s",serial,"exec-out","screencap"],{maxBuffer:16000000});
+        const width=raw.readUInt32LE(0),height=raw.readUInt32LE(4);
+        assert.equal(raw.readUInt32LE(8),1); // RGBA_8888 on the qualification AVD.
+        const header=raw.length-width*height*4;
+        assert.ok(header===12 || header===16);
+        const colors=[];
+        for(let row=2;row<=7;row++)for(let col=2;col<=7;col++){
+          const x=x1+Math.floor((x2-x1)*col/10),y=y1+Math.floor((y2-y1)*row/10);
+          const offset=header+4*(y*width+x);
+          colors.push(raw.readUInt32LE(offset));
+        }
+        assert.ok(new Set(colors).size>1,"empty artwork");
+        fingerprints.set(key,colors.join(","));
+        screenshot("art-"+key);
+      } finally {shell("cmd","statusbar","collapse");}
+    }
+    assert.equal(fingerprints.get("station-4"),fingerprints.get("restart"));
+    assert.equal(fingerprints.get("restart"),fingerprints.get("reattach"));
+    assert.equal(new Set(fingerprints.values()).size,3);
+    assert.equal(fingerprints.get("missing-file"),fingerprints.get("fallback"));
+    assert.equal(fingerprints.get("failed-url"),fingerprints.get("fallback"));
+    await audio("stop");
   });
   if(process.env.LOCKSCREEN_CHECK==="1") await test("swipe lock-screen media controls",async()=>{
     const original = shell("locksettings","get-disabled");
