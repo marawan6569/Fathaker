@@ -18,12 +18,17 @@
 <svelte:head><title>فذكر | المصحف والبحث وإذاعات القرآن الكريم</title></svelte:head>
 <div class="brand-container home">
   <section class="home-hero">
-    <div><h1>القرآن الكريم</h1><p>اقرأ المصحف، وابحث في الآيات، وتدبّر المتشابهات.</p>
+    <div class="home-hero-copy">
+      <div class="home-hero-head">
+        <h1>القرآن الكريم</h1>
+        <img class="hero-mark hero-mark-mobile" src="/brand/favicon-light.svg" alt="" width="52" height="52" />
+      </div>
+      <p>اقرأ المصحف، وابحث في الآيات، وتدبّر المتشابهات.</p>
       <a class="reader-action" href={saved ? "/verses/mushaf/#page=" + saved : "/verses/mushaf/"}>
-        <i class="ds-icon ds-icon-book"></i>{saved ? "متابعة القراءة · صفحة " + digits(saved) : "فتح المصحف"}
+        <i class="ds-icon ds-icon-book"></i><span>{saved ? "متابعة القراءة · صفحة " + digits(saved) : "فتح المصحف"}</span>
       </a>
     </div>
-    <img class="hero-mark" src="/brand/favicon-light.svg" alt="" width="188" height="188" />
+    <img class="hero-mark hero-mark-desktop" src="/brand/favicon-light.svg" alt="" width="188" height="188" />
   </section>
   <div class="home-tools">
     <a href="/verses/search/"><i class="ds-icon ds-icon-search"></i><div><h2>البحث في القرآن</h2><p>ابحث بالكلمة أو العبارة وانتقل إلى موضع الآية.</p></div></a>
@@ -50,11 +55,14 @@
 </div>
 <style>
 .home{padding-block:clamp(16px,4vw,48px)}
-.home-hero{display:flex;align-items:center;justify-content:space-between;gap:2rem;padding:clamp(24px,5vw,70px);background:var(--color-raised);border:1px solid var(--color-border);border-radius:24px}
-.home h1{font-size:clamp(32px,4vw,54px);font-weight:750;line-height:1.5;margin:0}
+.home-hero{display:flex;align-items:center;justify-content:space-between;gap:2rem;padding:clamp(20px,5vw,64px);background:var(--color-raised);border:1px solid var(--color-border);border-radius:24px}
+.home-hero-copy{flex:1;min-width:0}
+.home-hero-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.home h1{font-size:clamp(26px,4vw,54px);font-weight:750;line-height:1.4;margin:0}
 .home-hero p,.home-tools p{color:var(--color-muted)}
 .hero-mark{width:clamp(100px,18vw,200px);height:auto;opacity:.84}
-.reader-action{display:inline-flex;align-items:center;gap:12px;background:var(--color-primary);color:var(--color-on-primary);padding:12px 22px;border-radius:12px;text-decoration:none;font-weight:650}
+.hero-mark-mobile{display:none;width:48px;height:48px;flex-shrink:0}
+.reader-action{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:48px;background:var(--color-primary);color:var(--color-on-primary);padding:10px 22px;border-radius:12px;text-decoration:none;font-weight:650;white-space:nowrap}
 .home-tools,.station-links{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-block:20px}
 .home-tools>a,.station-links>a{display:flex;align-items:center;gap:16px;padding:20px;background:var(--color-surface);border:1px solid var(--color-border);border-radius:16px;color:var(--color-ink);text-decoration:none}
 .home-tools i{color:var(--color-primary)}
@@ -67,5 +75,5 @@
 .station-icon{width:54px;height:54px;flex:none;background:var(--color-raised);border-radius:10px;display:grid;place-items:center;color:var(--color-primary)}.station-links .station-icon i{margin:0;width:24px}.station-links a{padding:12px}.station-links img{object-fit:cover;border-radius:10px}.station-links i{margin-inline-start:auto;width:16px}
 .home-library{justify-content:start;padding-block:12px;border-top:1px solid var(--color-border);color:var(--color-muted);font-size:14px}
 .home-library a{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding-inline:4px}
-@media(max-width:680px){.home-tools,.station-links{grid-template-columns:1fr;gap:8px}.home-hero{gap:8px}.hero-mark{width:70px}.home-tools>a{padding:14px}.stations-home{margin-block:20px}}
+@media(max-width:680px){.home-tools,.station-links{grid-template-columns:1fr;gap:8px}.home-hero{padding:18px;border-radius:20px;gap:0}.home-hero p{margin:8px 0 14px;font-size:14px}.hero-mark-desktop{display:none}.hero-mark-mobile{display:block}.reader-action{width:100%;font-size:14.5px;padding-inline:14px}.home-tools>a{padding:14px}.stations-home{margin-block:20px}}
 </style>
