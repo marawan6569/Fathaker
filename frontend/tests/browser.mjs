@@ -99,8 +99,11 @@ const server = http.createServer(async (req, res) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = "http://127.0.0.1:" + server.address().port;
-const start = () =>
-  chromium.launchPersistentContext(testDir, { headless: true });
+const start = async () => {
+  const context = await chromium.launchPersistentContext(testDir, { headless: true });
+  await context.addInitScript(() => sessionStorage.setItem("fathaker-audio-test","1"));
+  return context;
+};
 let ctx = await start();
 const metrics = { source: manifest.source, bytes: manifest.bytes };
 const ready = (p) =>
@@ -307,13 +310,15 @@ try {
   await page.waitForTimeout(240);
   assert.equal(await page.locator("#results").getAttribute("data-count"), "0");
   assert.equal(await page.locator("#results").getAttribute("data-seq"), "2");
-  await page.locator("footer select").selectOption("dark");
+  await page.locator(".extra-navigation summary").click();
+  await page.locator(".extra-navigation-panel a").last().click();
+  await page.locator(".settings select").selectOption("dark");
   if (neutral) {
     for (const kind of ["corrupt", "interrupt"]) {
       fault = kind;
-      await page.getByRole("button", { name: "استئناف" }).click();
+      await page.getByRole("button", { name: /^(استئناف|التحقق من التحديثات)$/ }).click();
       await page.waitForFunction(() =>
-        /Error/.test(document.querySelector("#status").textContent),
+        ["interrupted","recovery"].includes(document.querySelector("#status").dataset.phase),
       );
       assert.equal(await idb(page, "content", "revision"), manifest.sha256);
       assert.equal(await idb(page, "personal", "theme"), "dark");
@@ -324,7 +329,7 @@ try {
     }
     offered = candidate.manifest;
     fault = "slow";
-    await page.getByRole("button", { name: "استئناف" }).click();
+    await page.getByRole("button", { name: /^(استئناف|التحقق من التحديثات)$/ }).click();
     await page.waitForFunction(() =>
       /49٪|50٪/.test(document.querySelector("#status").textContent),
     );
@@ -343,22 +348,22 @@ try {
         return request;
       };
     });
-    await page.getByRole("button", { name: "استئناف" }).click();
+    await page.getByRole("button", { name: /^(استئناف|التحقق من التحديثات)$/ }).click();
     await page.waitForFunction(
       () =>
         window.activationAborted &&
-        document.querySelector("#status").textContent.includes("Error"),
+        document.querySelector("#status").dataset.phase === "recovery",
     );
     assert.equal(await idb(page, "content", "revision"), manifest.sha256);
     assert.equal(await idb(page, "personal", "theme"), "dark");
-    await page.getByRole("button", { name: "استئناف" }).click();
+    await page.getByRole("button", { name: /^(استئناف|التحقق من التحديثات)$/ }).click();
     await page.waitForFunction(
       (hash) => document.querySelector("#status").dataset.version === hash,
       offered.sha256,
     );
     assert.equal(await idb(page, "personal", "theme"), "dark");
   }
-  await page.getByRole("button", { name: "إيقاف التنزيل" }).click();
+  await page.getByRole("button", { name: "إيقاف التحديثات التلقائية" }).click();
   await page.waitForFunction(
     () => document.querySelector("#status").textContent === "التنزيل متوقف",
   );
@@ -381,7 +386,7 @@ try {
   assert.equal(failed, true);
   assert.equal(shellFetches, before);
   assert.equal(await idb(page, "personal", "paused"), true);
-  await page.getByRole("button", { name: "استئناف" }).click();
+  await page.getByRole("button", { name: /^(استئناف|التحقق من التحديثات)$/ }).click();
   await page.waitForFunction(
     async () => !!(await navigator.serviceWorker.ready).waiting,
   );

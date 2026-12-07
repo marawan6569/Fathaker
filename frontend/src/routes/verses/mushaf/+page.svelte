@@ -10,7 +10,7 @@
   let fragment = $state("");
   function syncFragment() { fragment = location.hash; }
   afterNavigate(syncFragment);
-  let max = $derived($catalog?.data.verses.at(-1)?.page ?? 604);
+  let max = $derived($catalog?.data.verses[$catalog.data.verses.length - 1]?.page ?? 604);
   let number = $derived(
     Math.max(
       1,

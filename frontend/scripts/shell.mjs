@@ -14,6 +14,7 @@ const files = fs
           "manifest.webmanifest",
           "tone.wav",
           "index.html",
+          "__data.json",
           "المكتبة/index.html",
           "radio/index.html",
           "verses/mushaf/index.html",

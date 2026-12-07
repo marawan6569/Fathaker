@@ -1,6 +1,70 @@
 <script lang="ts">
-  import RadioDirectory from "../lib/ui/RadioDirectory.svelte";
+  import { onMount } from "svelte";
+  import { read } from "../lib/db";
+  import { digits } from "../lib/reader";
+  import { catalog } from "../lib/catalog";
+  import { favorites, loadFavorites } from "../lib/stations";
+  import { state as offline } from "../lib/offline";
+  import { installApp, installPrompt } from "../lib/pwa";
+  let { data } = $props();
+  let saved = $state<number>();
+  let selected = $derived($catalog?.data.stations.filter(s => $favorites.includes(s.id)).slice(0,3) ?? []);
+  $effect(() => { if ($catalog) void loadFavorites($catalog.data.stations); });
+  onMount(() => { void read<number>("personal","reading-page").then(value => {
+    const n = value ?? Number(localStorage.getItem("fathaker-reading-page"));
+    if (Number.isInteger(n) && n >= 1 && n <= 604) saved = n;
+  }); });
 </script>
-
-<svelte:head><title>فذكر | إذاعات مباشرة</title></svelte:head>
-<RadioDirectory />
+<svelte:head><title>فذكر | المصحف والبحث وإذاعات القرآن الكريم</title></svelte:head>
+<div class="brand-container home">
+  <section class="home-hero">
+    <div><h1>القرآن الكريم</h1><p>اقرأ المصحف، وابحث في الآيات، وتدبّر المتشابهات.</p>
+      <a class="reader-action" href={saved ? "/verses/mushaf/#page=" + saved : "/verses/mushaf/"}>
+        <i class="ds-icon ds-icon-book"></i>{saved ? "متابعة القراءة · صفحة " + digits(saved) : "فتح المصحف"}
+      </a>
+    </div>
+    <img class="hero-mark" src="/brand/favicon-light.svg" alt="" width="188" height="188" />
+  </section>
+  <div class="home-tools">
+    <a href="/verses/search/"><i class="ds-icon ds-icon-search"></i><div><h2>البحث في القرآن</h2><p>ابحث بالكلمة أو العبارة وانتقل إلى موضع الآية.</p></div></a>
+    <a href="/radio/"><i class="ds-icon ds-icon-radio"></i><div><h2>إذاعات القرآن الكريم</h2><p>استمع إلى البث المباشر واختر إذاعاتك المفضلة.</p></div></a>
+  </div>
+  {#if data.featured.length}
+    <section class="stations-home"><div class="section-heading"><h2>{selected.length ? "إذاعاتك المفضلة" : "إذاعات مختارة"}</h2><a href="/radio/">جميع الإذاعات</a></div>
+      <div class="station-links">
+      {#each selected.length ? selected : data.featured as station}
+        {@const match = $catalog?.data.stations.find(s => s.slug === station.slug)}
+        <a href={"/radio/" + encodeURIComponent(station.slug) + "/"}>
+          {#if match && $catalog?.media.stations[match.id]?.thumb}
+            <img width="54" height="54" alt="" src={$catalog.media.stations[match.id].thumb}/>
+          {:else}<span class="station-icon"><i class="ds-icon ds-icon-radio"></i></span>{/if}
+          <strong>{station.name}</strong><i class="fa-chevron-left"></i>
+        </a>
+      {/each}
+      </div>
+    </section>
+  {/if}
+  <div class="home-library"><a href="/المكتبة/"><i class="fa-layer-group"></i> المكتبة دون اتصال</a><span>{$offline.message}</span>
+    {#if $installPrompt}<button onclick={() => $installPrompt && installApp($installPrompt)}>تثبيت فذكر</button>{/if}
+  </div>
+</div>
+<style>
+.home{padding-block:clamp(16px,4vw,48px)}
+.home-hero{display:flex;align-items:center;justify-content:space-between;gap:2rem;padding:clamp(24px,5vw,70px);background:var(--color-raised);border:1px solid var(--color-border);border-radius:24px}
+.home h1{font-size:clamp(32px,4vw,54px);font-weight:750;line-height:1.5;margin:0}
+.home-hero p,.home-tools p{color:var(--color-muted)}
+.hero-mark{width:clamp(100px,18vw,200px);height:auto;opacity:.84}
+.reader-action{display:inline-flex;align-items:center;gap:12px;background:var(--color-primary);color:var(--color-on-primary);padding:12px 22px;border-radius:12px;text-decoration:none;font-weight:650}
+.home-tools,.station-links{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-block:20px}
+.home-tools>a,.station-links>a{display:flex;align-items:center;gap:16px;padding:20px;background:var(--color-surface);border:1px solid var(--color-border);border-radius:16px;color:var(--color-ink);text-decoration:none}
+.home-tools i{color:var(--color-primary)}
+.home h2{font-size:clamp(18px,2vw,24px);margin:0;line-height:1.6}
+.home-tools p{margin:4px 0 0;font-size:14px}
+.stations-home{margin-block:32px}
+.section-heading,.home-library{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.station-links{grid-template-columns:repeat(3,minmax(0,1fr));margin-top:12px}
+.station-icon{width:54px;height:54px;flex:none;background:var(--color-raised);border-radius:10px;display:grid;place-items:center;color:var(--color-primary)}.station-links .station-icon i{margin:0;width:24px}.station-links a{padding:12px}.station-links img{object-fit:cover;border-radius:10px}.station-links i{margin-inline-start:auto;width:16px}
+.home-library{justify-content:start;padding-block:16px;border-top:1px solid var(--color-border);color:var(--color-muted);font-size:14px}
+.home-library a{display:flex;align-items:center;gap:8px}
+@media(max-width:680px){.home-tools,.station-links{grid-template-columns:1fr;gap:8px}.home-hero{gap:8px}.hero-mark{width:70px}.home-tools>a{padding:14px}.stations-home{margin-block:20px}}
+</style>

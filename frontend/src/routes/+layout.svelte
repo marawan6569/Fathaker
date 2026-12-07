@@ -5,14 +5,17 @@
   import {
     refresh,
     state as offline,
-    pause,
-    resume,
     observeTabs,
   } from "../lib/offline";
   import { preference, read } from "../lib/db";
-  import { catalog } from "../lib/catalog";
+  import { catalog, staticNavigation } from "../lib/catalog";
   import NavLinks from "../lib/ui/NavLinks.svelte";
+  import BrandInfo from "../lib/ui/BrandInfo.svelte";
+  import LibraryNotice from "../lib/ui/LibraryNotice.svelte";
+  import { android } from "../lib/platform";
+  import { observeInstall } from "../lib/pwa";
   import "./shell.css";
+  let native = $state(false);
   let theme = $state("system");
   let systemDark = $state(false);
   let dark = $derived(theme === "dark" || (theme === "system" && systemDark));
@@ -34,6 +37,9 @@
     }
   }
   onMount(() => {
+    native = !!android();
+    document.documentElement.classList.toggle("native-app",native);
+    const stopInstall = native ? () => {} : observeInstall();
     function storage(e: StorageEvent) {
       if (e.key === "fathaker-theme") apply(e.newValue ?? "system");
     }
@@ -52,6 +58,7 @@
     window.addEventListener("online", refresh);
     return () => {
       stop();
+      stopInstall();
       window.removeEventListener("storage", storage);
       scheme.removeEventListener("change", updateScheme);
       clearTimeout(timer);
@@ -83,7 +90,7 @@
   <meta name="description" content="مكتبة فذكر للقراءة والبحث دون اتصال" />
 </svelte:head>
 <a class="skip-link" href="#main-content">انتقل إلى المحتوى</a>
-<header class="site-header">
+<header class="site-header" class:native>
   <div class="brand-container header-inner">
     <a class="brand-logo" href="/" aria-label="فذكر — الرئيسية"
       ><img
@@ -107,10 +114,10 @@
       <details class="extra-navigation">
         <summary aria-label="روابط إضافية">⋯</summary>
         <div class="extra-navigation-panel">
-          {#each $catalog?.navigation.filter(l=>l.type==="0") ?? [] as link}
+          {#each ($catalog?.navigation ?? staticNavigation).filter(l=>l.type==="0") ?? [] as link}
             <a href={link.href}>{link.name}</a>
           {/each}
-          <a href="/المكتبة/">المكتبة</a>
+          <a href="/المكتبة/">الإعدادات والمكتبة</a>
         </div>
       </details>
       <button
@@ -133,68 +140,12 @@
     </div>
   </div>
 </header>
+<LibraryNotice />
 <main id="main-content" tabindex="-1">{@render children()}</main>
-<nav class="mobile-navigation" aria-label="التنقل الرئيسي للجوال">
+<nav class="mobile-navigation" class:native aria-label="التنقل الرئيسي للجوال">
+  {#if native}<a href="/" class="brand-nav-link" class:active={page.url.pathname === "/"}><img src="/brand/favicon-light.svg" alt="" width="24" height="24"/>الرئيسية</a>{/if}
   <NavLinks />
+  {#if native}<a href="/المكتبة/" class="brand-nav-link" class:active={decodeURI(page.url.pathname) === "/المكتبة/"}><i class="ds-icon ds-icon-settings"></i>المزيد</a>{/if}
 </nav>
-<footer class="footer">
-  <div class="container">
-    <div class="footer-logo">
-      <img
-        class="logo-light"
-        src="/brand/logo-light.svg"
-        alt="فذكر"
-        width="144"
-        height="56"
-      /><img
-        class="logo-dark"
-        src="/brand/logo-dark.svg"
-        alt="فذكر"
-        width="144"
-        height="56"
-      />
-    </div>
-    <div class="footer-text">
-      <p>
-        موقع فذكر هو موقع عربي يقدم محتوى إسلامي شامل في شتى المجالات، نسعى لنشر
-        الفائدة والمعرفة للجميع.
-      </p>
-      <p>
-        نحن نعمل على تطوير وتحسين الموقع باستمرار، لذا نشجعكم على الاتصال بنا
-        إذا كان لديك أي اقتراحات.
-      </p>
-      <p>اللهم اغفر لجدي وجدتي وارحمهما 🤲</p>
-    </div>
-    <div class="library">
-      <span
-        role="status"
-        id="status"
-        data-ready={$offline.ready}
-        data-version={$offline.version}>{$offline.message}</span
-      >
-      <button onclick={pause}>إيقاف التنزيل</button><button onclick={resume}
-        >استئناف</button
-      >
-    </div>
-    <label
-      >المظهر <select
-        value={theme}
-        onchange={(e) => {
-          choose(e.currentTarget.value);
-        }}
-        ><option value="system">النظام</option><option value="light"
-          >فاتح</option
-        ><option value="dark">داكن</option></select
-      ></label
-    >
-    <p class="footer-text">
-      جميع الحقوق محفوظة © {new Date().getFullYear()} - موقع فذكر
-    </p>
-    <div class="footer-menu">
-      {#each $catalog?.navigation.filter(l=>l.type==="1" || l.type==="2") ?? [] as link}
-        <a href={link.href} target={link.href.startsWith("https:") ? "_blank" : undefined} rel="noopener noreferrer">{link.name}</a>
-      {/each}
-    </div>
-    <AudioPlayer />
-  </div>
-</footer>
+{#if !native}<footer class="footer"><BrandInfo /></footer>{/if}
+<AudioPlayer />

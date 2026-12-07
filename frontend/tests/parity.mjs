@@ -147,7 +147,7 @@ try {
       })),
   );
   assert.equal(await p.locator(".station-card").count(), 163);
-  assert.equal(await p.locator(".footer-menu a").count(), 5);
+  assert.equal(await p.locator(".social-icons a").count(), 5);
   await p.locator(".ds-category summary").click();
   const cat = library.categories.find((c) =>
     library.station_categories.some((r) => r.category_id === c.id),

@@ -19,7 +19,7 @@ export function segments(book: Catalog, v: Verse, show: boolean) {
     const id = spans.find(
       (s) => s.word_from <= i + 1 && s.word_to >= i + 1,
     )?.phrase_id;
-    const last = groups.at(-1);
+    const last = groups[groups.length - 1];
     if (last && last.phrase === id) last.text += " " + word;
     else groups.push({ text: (i ? " " : "") + word, phrase: id });
   }

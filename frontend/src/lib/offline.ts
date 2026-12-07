@@ -1,8 +1,12 @@
+import { android } from "./platform";
 import { writable } from "svelte/store";
 import { active, preference, read } from "./db";
 import { install } from "./install";
 
+type Phase = "preparing" | "downloading" | "paused" | "waiting" | "storage" | "interrupted" | "ready" | "update" | "recovery";
 export const state = writable({
+  phase: "preparing" as Phase,
+  progress: 0,
   ready: false,
   message: "جارٍ فحص المكتبة",
   version: "",
@@ -12,13 +16,22 @@ let task: AbortController | undefined;
 let rerun = false;
 let changes: BroadcastChannel | undefined;
 export function observeTabs() {
-  if (typeof BroadcastChannel === "undefined") return () => {};
+  const progress = (event: MessageEvent) => {
+    if (event.data?.kind !== "install-progress" || !task || task.signal.aborted) return;
+    const percent = event.data.percent;
+    state.update(s => s.ready ? s : { ...s, phase:"downloading", progress:percent,
+      message:"تنزيل ملفات التطبيق " + percent + "٪" });
+  };
+  if (!android()) navigator.serviceWorker?.addEventListener("message",progress);
+  const cleanup = () => navigator.serviceWorker?.removeEventListener("message",progress);
+  if (typeof BroadcastChannel === "undefined") return cleanup;
   changes = new BroadcastChannel("fathaker-library");
   changes.onmessage = async ({ data }) => {
     if (data === "pause" && (await read("personal", "paused"))) task?.abort();
     await inspect();
   };
   return () => {
+    cleanup();
     changes?.close();
     changes = undefined;
   };
@@ -38,28 +51,34 @@ async function shell(operation: string) {
     worker.postMessage(operation, [channel.port2]);
   });
 }
-function message(text: string) {
-  state.update((s) => ({ ...s, message: text }));
+function message(phase: Phase, text: string, progress = 0) {
+  state.update((s) => ({ ...s, phase, progress, message: text }));
 }
 export async function pause() {
   task?.abort();
   await preference("paused", true);
   changes?.postMessage("pause");
-  message("التنزيل متوقف");
+  message("paused", "التنزيل متوقف");
 }
 export async function resume() {
+  message("preparing", "جارٍ فحص المكتبة");
   await preference("paused", false);
   if (task) rerun = true;
   else await refresh();
 }
 async function inspect() {
   const data = await active();
-  const ready = !!data && (await shell("check"));
+  const native = android();
+  const ready = !!data && (native
+    ? (await native.Plugins.FathakerDevice.library()).revision === data.manifest.sha256
+    : await shell("check"));
   state.set({
     ready,
+    phase: ready ? "ready" : data ? "recovery" : "preparing",
+    progress: ready ? 100 : 0,
     version: data?.manifest.sha256 ?? "",
     source: data?.manifest.source ?? "",
-    message: ready ? "جاهزة دون اتصال" : "تحتاج المكتبة إلى تنزيل أو إصلاح",
+    message: ready ? "جاهزة دون اتصال" : data ? "تحتاج المكتبة إلى إصلاح" : "جارٍ تجهيز المكتبة",
   });
   return ready;
 }
@@ -69,7 +88,7 @@ async function prepareShell(signal: AbortSignal) {
     updateViaCache: "none",
   });
   if (!navigator.serviceWorker.controller) {
-    message("جارٍ تجهيز ملفات التطبيق للاستخدام دون اتصال");
+    message("preparing", "جارٍ تجهيز ملفات التطبيق للاستخدام دون اتصال");
     await new Promise<void>((resolve, reject) => {
       const events = new AbortController();
       const options = { signal: events.signal };
@@ -103,31 +122,42 @@ export async function refresh() {
     const connection = (
       navigator as Navigator & { connection?: { saveData?: boolean } }
     ).connection;
-    if ((await read("personal", "paused")) || connection?.saveData) {
-      message(
-        usable
-          ? "التنزيل متوقف"
-          : "التنزيل متوقف · تحتاج المكتبة إلى تنزيل أو إصلاح",
-      );
+    const native = !!android();
+    if (await read("personal", "paused")) {
+      message("paused", "التنزيل متوقف");
       return;
     }
-    if (!navigator.onLine) return;
-    const registration = await prepareShell(controller.signal);
-    controller.signal.throwIfAborted();
+    if (!native && (!navigator.onLine || connection?.saveData)) {
+      if (!usable && !(await read("content","revision"))) message("waiting","بانتظار اتصال مناسب");
+      return;
+    }
+    const registration = native ? undefined : await prepareShell(controller.signal);
+    if (controller.signal.aborted) throw new DOMException("Paused","AbortError");
     const before = await read("content", "revision");
     await install(controller.signal, (n, total) =>
-      message("تنزيل المكتبة " + Math.floor((n * 100) / total) + "٪"),
+      message(n === 0 && before ? "update" : "downloading", (before ? "تحديث المكتبة " : "تنزيل المكتبة ") + Math.floor((n * 100) / total) + "٪", (n * 100) / total),
     );
     await inspect();
     if (before !== (await read("content", "revision")))
       changes?.postMessage("active");
     // Browsers may throttle update checks. Resume gives a previously paused replacement another opportunity.
-    if (!registration)
-      message("المحتوى محفوظ · فتح التطبيق دون اتصال غير متاح في هذه البيئة");
-    void registration?.update().catch(() => {});
+    if (!native && !registration)
+      message("recovery", "المحتوى محفوظ · فتح التطبيق دون اتصال غير متاح في هذه البيئة");
+    if (registration) {
+      const waiting = () => {
+        if (registration.waiting) message("update", "يتوفر تحديث للتطبيق · أغلق تبويبات فذكر ثم افتحه مجددًا");
+      };
+      waiting();
+      registration.onupdatefound = () => registration.installing?.addEventListener("statechange", waiting);
+      void registration.update().catch(() => {});
+    }
   } catch (error) {
     await inspect().catch(() => {});
-    message(controller.signal.aborted ? "التنزيل متوقف" : String(error));
+    if (controller.signal.aborted) message("paused","التنزيل متوقف");
+    else if (error instanceof DOMException && error.name === "QuotaExceededError")
+      message("storage", "المساحة غير كافية · حرّر مساحة ثم أعد المحاولة");
+    else message(error instanceof TypeError ? "interrupted" : "recovery",
+      error instanceof TypeError ? "انقطع تنزيل المكتبة" : "تعذّر إكمال التحقق · تحتاج المكتبة إلى إصلاح");
   } finally {
     task = undefined;
     if (rerun) {

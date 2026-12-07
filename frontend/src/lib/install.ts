@@ -29,6 +29,10 @@ export async function install(
       (await active())?.manifest.sha256 === expected
     )
       return;
+    const estimate = await navigator.storage?.estimate?.();
+    if (estimate?.quota !== undefined && estimate.usage !== undefined &&
+        estimate.quota - estimate.usage < manifest.bytes)
+      throw new DOMException("Insufficient storage", "QuotaExceededError");
     progress(0, manifest.bytes);
     const response = await fetchPart(manifest.sha256 + ".json", signal);
     const reader = response.body!.getReader();

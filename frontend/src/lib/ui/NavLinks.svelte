@@ -5,8 +5,7 @@
 <a
   href="/radio/"
   class="brand-nav-link"
-  class:active={page.url.pathname.startsWith("/radio/") ||
-    page.url.pathname === "/"}
+  class:active={page.url.pathname.startsWith("/radio/")}
   aria-current={page.url.pathname.startsWith("/radio/") ? "page" : undefined}
   ><svg viewBox="0 0 24 24" aria-hidden="true"
     ><circle cx="12" cy="12" r="2" /><path

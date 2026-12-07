@@ -1,6 +1,8 @@
 # Fathaker V2 handoff
 
-**Current review** — Functional Parity and Unified Audio. Use the [acceptance matrix, measurements and preview commands](functional-parity.md#review-result). The private preview runs on 127.0.0.1:4185 in the existing origin. Worktree `~/Documents/work/Fathaker-parity`, branch `feature/fathaker-v2-functional-parity`. Earlier checkpoint entries below are historical.
+Current local milestone is Product Readiness and Mobile Integration on `feature/fathaker-v2-product-readiness`, based on `f5c16c6`. Private evidence is in `~/fathaker-readiness-private/`.
+
+**Previous review** — Functional Parity and Unified Audio. Use the [acceptance matrix, measurements and preview commands](functional-parity.md#review-result). The private preview runs on 127.0.0.1:4185 in the existing origin. Worktree `~/Documents/work/Fathaker-parity`, branch `feature/fathaker-v2-functional-parity`. Earlier checkpoint entries below are historical.
 
 **Checkpoint:** Production Foundation review. Worktree `~/Documents/work/Fathaker-foundation`, local branch `feature/fathaker-v2-foundation`. Planning checkout `~/Documents/work/Fathaker` remains on `93176ce1f055f98baf94d59c24fdcfbef0a234e7`, descended from `fc5c3b3aba3b5133faa396701731f66426c08c0b`. There was one clean worktree at intake. The implementation is in the sibling worktree. No push, merge, publication or production change occurred.
 

@@ -12,6 +12,7 @@ const env = {
   ...process.env,
   FATHAKER_STATION_ENTRIES: "[]",
   FATHAKER_BUILD_DIR: "build",
+  FATHAKER_NAVIGATION: "[]",
 };
 let data, info;
 if (process.argv[2]) {
@@ -29,15 +30,22 @@ if (process.argv[2]) {
   if (!validLibrary(library) || library.verses.length !== info.verses)
     throw Error("Invalid library schema");
   env.FATHAKER_STATION_ENTRIES = JSON.stringify(
-    library.stations.map(({ slug, name }) => ({ slug, name })),
+    [...library.stations].sort((a, b) => a.rank - b.rank).map(({ slug, name }) => ({ slug, name })),
   );
+  if (process.argv[3]) {
+    const catalog = JSON.parse(fs.readFileSync(path.join(process.argv[3], "catalog.json")));
+    if (catalog.revision !== info.sha256) throw Error("Media/library mismatch");
+    env.FATHAKER_NAVIGATION = JSON.stringify(library.navigation.map(link => ({
+      name: link.display_name, type: link.link_type, href: catalog.navigation?.[link.id]
+    })).filter(link => link.href));
+  }
   // Adapter-static empties its destination. Always allocate a new private directory.
   const privateRoot = fs.mkdtempSync(
     path.join(os.tmpdir(), "fathaker-preview-"),
   );
   env.FATHAKER_BUILD_DIR = path.join(privateRoot, "site");
 }
-const identity = createHash("sha256").update(env.FATHAKER_STATION_ENTRIES);
+const identity = createHash("sha256").update(env.FATHAKER_STATION_ENTRIES).update(env.FATHAKER_NAVIGATION);
 for (const root of ["src", "scripts", "static", "../shared/contracts/v1"]) {
   for (const file of fs.readdirSync(root, { recursive: true }).sort()) {
     const name = path.join(root, file);

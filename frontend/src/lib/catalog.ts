@@ -18,6 +18,17 @@ type Media = {
 const empty: Media = { revision: null, audio: {}, stations: {} };
 export type Verse = Library["verses"][number];
 export type Station = Library["stations"][number];
+type Link = { name: string; href: string; type: string };
+declare const __NAVIGATION__: Link[];
+const hosts = new Set(["github.com","www.linkedin.com","www.facebook.com","blog.marwanfazora.com","marwanfazora.com"]);
+function validLink(link: Link) {
+  if (["/radio/","/verses/search/","/verses/mushaf/"].includes(link.href)) return true;
+  try {
+    const url = new URL(link.href);
+    return url.protocol === "https:" && hosts.has(url.host) && !url.username && !url.password;
+  } catch { return false; }
+}
+export const staticNavigation = __NAVIGATION__.filter(validLink);
 export class Catalog {
   constructor(
     readonly data: Library,
@@ -41,17 +52,9 @@ export class Catalog {
       const source=phraseText.get(o.phrase_id);
       if(source && source===this.words(o.verse_id,o.word_from,o.word_to)) this.confirmed.add(o.id);
     }
-    const hosts = new Set(["github.com","www.linkedin.com","www.facebook.com","blog.marwanfazora.com","marwanfazora.com"]);
-    for (const link of this.data.navigation) {
-      const href = this.media.navigation?.[link.id];
-      if (!href) continue;
-      if (!["/radio/","/verses/search/","/verses/mushaf/"].includes(href)) {
-        if (!URL.canParse(href)) continue;
-        const url = new URL(href);
-        if (url.protocol !== "https:" || !hosts.has(url.host) || url.username || url.password) continue;
-      }
-      this.navigation.push({name:link.display_name,href,type:link.link_type});
-    }
+    this.navigation = this.data.navigation.map(link => ({
+      name: link.display_name, href: this.media.navigation?.[link.id] ?? "", type: link.link_type
+    })).filter(validLink);
     for (const rel of this.data.station_categories) {
       const ids = this.stationCategories.get(rel.radio_id) ?? [];
       ids.push(rel.category_id);

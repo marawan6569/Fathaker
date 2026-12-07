@@ -4,18 +4,22 @@
   import { hasPlayIntent, attach, playback, toggle, testTone, phaseLabel, stop, volume, mute } from "./playback";
   let element: HTMLAudioElement;
   let expanded = $state(false);
-  onMount(() => attach(element));
+  let testing = $state(false);
+  onMount(() => {
+    testing = sessionStorage.getItem("fathaker-audio-test") === "1";
+    return attach(element);
+  });
 </script>
 
 <audio bind:this={element} preload="none"></audio>
 {#if !$playback.key || $playback.key === "tone"}
-  <div class="player">
+  {#if testing}<div class="player">
     <span>نغمة تجريبية</span><button
       aria-label={hasPlayIntent($playback) ? "إيقاف الصوت" : ["failed","interrupted"].includes($playback.phase) ? "إعادة المحاولة" : "تشغيل الصوت"}
       aria-pressed={hasPlayIntent($playback)}
       onclick={testTone}>{hasPlayIntent($playback) ? "إيقاف" : "تشغيل"}</button
     >
-  </div>
+  </div>{/if}
 {:else}
   <aside
     class="bottom-player ds-player visible"

@@ -1,0 +1,21 @@
+import type { PlayerState } from "./audio";
+
+export interface NativeAudioPlugin {
+  command(options: {action: string}): Promise<Partial<PlayerState>>;
+  addListener(event: "state", handler: (state: Partial<PlayerState>) => void): {remove(): Promise<void>};
+}
+interface NativePlatform {
+  getPlatform(): string;
+  Plugins: {
+    FathakerAudio: NativeAudioPlugin;
+    FathakerDevice: {
+      library(): Promise<{revision: string}>;
+      share(options: {url: string}): Promise<void>;
+    };
+  };
+}
+export function android() {
+  if (typeof window === "undefined") return;
+  const cap = (window as Window & { Capacitor?: NativePlatform }).Capacitor;
+  return cap?.getPlatform?.() === "android" ? cap : undefined;
+}

@@ -24,7 +24,13 @@ async function paused() {
 }
 async function stage() {
   const cache = await caches.open(cacheName);
+  let complete = 0;
+  const interval = Math.max(1, Math.ceil(shell.length / 20));
   for (const path of shell) {
+    if (++complete % interval === 0) {
+      for (const client of await clients.matchAll({includeUncontrolled:true, type:"window"}))
+        client.postMessage({kind:"install-progress", percent:Math.floor(100 * (complete - 1) / shell.length)});
+    }
     if (await paused()) throw Error("paused");
     if (await cache.match(path)) continue;
     const response = await fetch(
@@ -83,10 +89,8 @@ self.addEventListener("message", (event) => {
       try {
         if (event.data === "repair") await stage();
         const cache = await caches.open(cacheName);
-        const present = await Promise.all(
-          shell.map((path) => cache.match(path)),
-        );
-        event.ports[0].postMessage(present.every(Boolean));
+        const present = new Set((await cache.keys()).map(req => new URL(req.url).pathname));
+        event.ports[0].postMessage(shell.every(path => present.has(path)));
       } catch {
         event.ports[0].postMessage(false);
       }

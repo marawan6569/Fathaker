@@ -2,6 +2,8 @@ import { sveltekit } from "@sveltejs/kit/vite";
 import adapter from "@sveltejs/adapter-static";
 
 export default {
+  build: { cssTarget: "chrome91" },
+  define: { __STATIONS__: process.env.FATHAKER_STATION_ENTRIES || "[]", __NAVIGATION__: process.env.FATHAKER_NAVIGATION || "[]" },
   plugins: [
     sveltekit({
       adapter: adapter({ pages: process.env.FATHAKER_BUILD_DIR ?? "build" }),
