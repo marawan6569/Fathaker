@@ -164,6 +164,25 @@ try{
     shell("su","0","am","broadcast","-a","android.media.AUDIO_BECOMING_NOISY","-p",pkg);await phase("paused");
     await audio("stop");await until(()=>!shell("dumpsys","activity","services",pkg).includes("/.PlaybackService}"),"service cleanup");
   });
+  if(process.env.LOCKSCREEN_CHECK==="1") await test("swipe lock-screen media controls",async()=>{
+    const original = shell("locksettings","get-disabled");
+    assert.ok(["true","false"].includes(original));
+    try {
+      await audio("select",{tracks:[{key:"lock-test",mode:"sample",title:"اختبار الصوت",url:"/tone.wav"}]});
+      await phase("playing");
+      shell("locksettings","set-disabled","false");
+      shell("input","keyevent","223");await delay(2000);
+      shell("input","keyevent","224");
+      await until(()=>/\bshowing=true\b/.test(shell("dumpsys","window","policy")),"visible keyguard");
+      await tapSystemMediaAction("Pause");await until(()=>osPhase()==="2","lock-screen pause");
+      await tapSystemMediaAction("Play");await until(()=>osPhase()==="3","lock-screen resume");
+      screenshot("native-lock-screen");
+    } finally {
+      shell("input","keyevent","224");shell("wm","dismiss-keyguard");
+      shell("locksettings","set-disabled",original);
+      await audio("stop");
+    }
+  });
   if(process.env.FOCUS_PROBE==="1") await test("competing app audio focus",async()=>{
     await audio("select",{tracks:[{key:"focus",mode:"sample",title:"اختبار الصوت",url:"/tone.wav"}]});await phase("playing");
     const probe=await attach("org.example.fathakerprobe");
