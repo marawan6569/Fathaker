@@ -6,9 +6,11 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
     @Override public void onCreate(Bundle state) {
+        androidx.core.splashscreen.SplashScreen.installSplashScreen(this);
         registerPlugin(FathakerDevice.class);
         registerPlugin(FathakerAudio.class);
         super.onCreate(state);
+        if (bridge != null) bridge.getWebView().setBackgroundColor(getColor(R.color.launch_surface));
         getWindow().setStatusBarColor(0xff173f39);
         getWindow().setNavigationBarColor(0xff173f39);
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {

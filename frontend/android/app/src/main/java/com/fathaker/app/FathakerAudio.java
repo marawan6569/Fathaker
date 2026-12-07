@@ -90,7 +90,9 @@ public class FathakerAudio extends Plugin {
                     Bundle extras = new Bundle();
                     extras.putString("mode",mode);
                     extras.putString("artwork",track.optString("artwork"));
-                    MediaMetadata meta = new MediaMetadata.Builder().setTitle(track.getString("title")).setExtras(extras).build();
+                    MediaMetadata.Builder builder = new MediaMetadata.Builder().setTitle(track.getString("title")).setExtras(extras);
+                    PlaybackArtwork.apply(getContext(), builder, track.optString("artwork"));
+                    MediaMetadata meta = builder.build();
                     items.add(new MediaItem.Builder().setMediaId(track.getString("key")).setUri(uri).setMediaMetadata(meta).build());
                 }
                 player.setMediaItems(items);

@@ -1,0 +1,5 @@
+<resources>
+    <color name="launch_surface">#16332F</color>
+    <color name="brand_ink">#FFFFFF</color>
+    <color name="brand_accent">#C45627</color>
+</resources>
