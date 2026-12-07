@@ -124,7 +124,8 @@ try{
     await until(()=>evaluate('document.querySelector(".card-like-btn").getAttribute("aria-pressed")==="true"'),"favorite");
     await nav("/المكتبة/");await until(()=>evaluate('!!document.querySelector(".settings select")'),"settings");
     await evaluate('(()=>{let s=document.querySelector(".settings select");s.value="dark";s.dispatchEvent(new Event("change",{bubbles:true}));})()');
-    screenshot("native-settings-dark");await delay(300);
+    await until(()=>evaluate('document.documentElement.dataset.theme==="dark"'),"dark appearance");
+    await delay(400);screenshot("native-settings-dark");
     shell("am","force-stop",pkg);evaluate=await attach();await ready();
     await until(()=>evaluate('document.documentElement.dataset.theme==="dark" && document.querySelector(".reader-action")?.href.endsWith("#page=604")'),"saved settings and reading position");
     screenshot("native-home-dark");
