@@ -8,10 +8,30 @@ import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
 import java.util.Scanner;
 
 @CapacitorPlugin(name = "FathakerDevice")
 public class FathakerDevice extends Plugin {
+    private static volatile WeakReference<FathakerDevice> active = new WeakReference<>(null);
+
+    @Override public void load() {
+        active = new WeakReference<>(this);
+    }
+
+    @Override protected void handleOnDestroy() {
+        if (active.get() == this) active = new WeakReference<>(null);
+        super.handleOnDestroy();
+    }
+
+    public static void notifyKeyboard(boolean visible) {
+        FathakerDevice plugin = active.get();
+        if (plugin == null) return;
+        JSObject payload = new JSObject();
+        payload.put("visible", visible);
+        plugin.notifyListeners("keyboard", payload);
+    }
+
     // Android verifies the installed APK. Web initialization separately verifies the
     // core object's digest, schema and references before the IndexedDB transaction.
     @PluginMethod public void library(PluginCall call) {
@@ -44,5 +64,13 @@ public class FathakerDevice extends Plugin {
             activity.applySystemBars(dark);
             call.resolve();
         });
+    }
+
+    @PluginMethod public void keyboard(PluginCall call) {
+        boolean visible = (getActivity() instanceof MainActivity)
+            && ((MainActivity) getActivity()).isImeVisible();
+        JSObject result = new JSObject();
+        result.put("visible", visible);
+        call.resolve(result);
     }
 }

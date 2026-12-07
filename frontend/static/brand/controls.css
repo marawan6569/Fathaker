@@ -62,41 +62,58 @@ summary::-webkit-details-marker { display:none; }
 .ds-player .ds-popover { top:auto; bottom:60px; inset-inline-start:auto; inset-inline-end:0; }
 .ds-volume-panel { position:absolute; bottom:60px; inset-inline-end:0; width:240px; padding:12px; display:flex; align-items:center; background:var(--color-surface); border:1px solid var(--color-border); border-radius:16px; }
 .ds-volume-panel input { min-width:0; width:100%; accent-color:var(--color-primary); }
-.ds-search-row { display:flex; gap:12px; align-items:center; }
-.ds-search-row .ds-button { min-width:132px; }
-.ds-advanced { margin-block:24px 32px; }
-.ds-advanced summary { display:flex; align-items:center; gap:12px; color:var(--color-primary); cursor:pointer; min-height:48px; font-size:14px; }
-.ds-advanced summary span { color:var(--color-muted); }
-.ds-advanced-panel { background:var(--color-surface); border:1px solid var(--color-border); border-radius:16px; padding:24px; margin-top:8px; display:grid; gap:16px; }
+.ds-search-row { display:flex; gap:10px; align-items:center; }
+.ds-search-row .ds-field { min-height:48px; padding:4px 14px; }
+.ds-search-row .ds-button { min-width:116px; min-height:48px; }
+.ds-search-modes { margin-top:12px; max-width:480px; }
+.ds-advanced { margin-block:16px 20px; }
+.ds-advanced summary { display:flex; align-items:center; gap:10px; color:var(--color-primary); cursor:pointer; min-height:44px; font-size:14px; font-weight:600; }
+.ds-advanced summary span { color:var(--color-muted); font-weight:400; }
+.ds-advanced-panel { background:var(--color-surface); border:1px solid var(--color-border); border-radius:14px; padding:18px; margin-top:8px; display:grid; gap:14px; }
 .ds-advanced-panel .ds-filter-row { margin:0; }
 .ds-advanced-panel>.ds-button { justify-self:start; }
-.ds-label { display:block; font-size:14px; margin-block:8px; color:var(--color-muted); }
-.ds-input,.ds-select { min-height:48px; width:100%; border:1px solid var(--color-control); border-radius:12px; padding:8px 16px; color:var(--color-ink); background:var(--color-surface); }
-.ds-range { display:flex; gap:16px; }
+.ds-label { display:block; font-size:14px; margin-block:6px; color:var(--color-muted); }
+.ds-input,.ds-select { min-height:46px; width:100%; border:1px solid var(--color-control); border-radius:12px; padding:8px 14px; color:var(--color-ink); background:var(--color-surface); }
+.ds-range { display:flex; gap:14px; }
 .ds-range label { flex:1; min-width:0; }
-.search-page .result-count { display:flex!important; align-items:center; justify-content:space-between; border:0; background:none; padding:0; margin:32px 0 24px; }
+.search-page .result-count { display:flex!important; align-items:center; justify-content:space-between; border:0; background:none; padding:0; margin:20px 0 14px; }
 .search-page .result-count[style*="none"] { display:none!important; }
-.result-count h2 { font-size:24px; line-height:36px; font-weight:600; color:var(--color-ink); margin:0; }
-.result-count>span { font-size:12px; font-weight:400; }
-.verse-card.ds-result { padding:24px; border:1px solid var(--color-border); border-radius:16px; margin-bottom:24px; }
-.ds-result-header { display:flex; align-items:center; justify-content:space-between; gap:12px; color:var(--color-primary); font-size:14px; line-height:24px; }
-.ds-result-header .verse-audio-btn { border:0; margin:0; background:transparent; color:var(--color-muted); }
-.ds-result-header .verse-audio-btn:hover { background:var(--color-raised); }
-.ds-result .verse-text { font:400 32px/2.25 var(--font-quran); padding:0; margin:16px 0; text-align:right; }
-.ds-result-meta { font:400 12px/20px var(--font-ui); color:var(--color-muted); margin:16px 0; }
-.ds-result-actions { display:flex; justify-content:flex-end; gap:12px; }
-.ds-result-actions .ds-button { min-width:154px; border-radius:12px; font-size:14px; padding:11px 24px; }
-.ds-reader-toolbar { display:flex; align-items:center; gap:8px; margin-bottom:32px; flex-wrap:wrap; }
-.ds-reader-toolbar .ds-chip { margin:0; }
-.ds-page-field input { border:0; border-radius:0; width:42px; min-width:0; background:transparent; color:inherit; text-align:center; appearance:textfield; }
+.result-count h2 { font-size:20px; line-height:30px; font-weight:700; color:var(--color-ink); margin:0; }
+.result-count>span { font-size:13px; font-weight:600; color:var(--color-muted); }
+.verse-card.ds-result { padding:18px 20px; border:1px solid var(--color-border); border-radius:14px; margin-bottom:16px; }
+.ds-result-header { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.ds-result-heading { display:flex; flex-direction:column; gap:2px; min-width:0; }
+.ds-result-surah { color:var(--color-primary); font-size:14px; font-weight:700; line-height:22px; }
+.ds-result-meta { font:400 12px/18px var(--font-ui); color:var(--color-muted); margin:0; }
+.ds-result-header .verse-audio-btn { border:1px solid var(--color-border); margin:0; background:var(--color-raised); color:var(--color-primary); width:44px; height:44px; min-width:44px; min-height:44px; }
+.ds-result-header .verse-audio-btn:hover { background:var(--color-primary); color:var(--color-on-primary); }
+.ds-result .verse-text { font:400 32px/2.25 var(--font-quran); padding:0; margin:12px 0; text-align:right; }
+.ds-result-actions { display:flex; justify-content:flex-end; gap:10px; padding-top:12px; border-top:1px solid var(--color-border); }
+.ds-result-actions .ds-button { min-width:136px; min-height:44px; border-radius:10px; font-size:13.5px; padding:8px 18px; }
+.ds-result-actions .ds-result-open { background:var(--color-raised); border-color:var(--color-primary); color:var(--color-primary); }
+.ds-result-actions .ds-result-open:hover { background:var(--color-primary); color:var(--color-on-primary); }
+.ds-reader-toolbar { display:flex; align-items:center; gap:8px; max-width:var(--reader-max); margin-bottom:16px; flex-wrap:nowrap; position:relative; }
+.ds-reader-toolbar .ds-chip { margin:0; min-width:0; min-height:44px; padding:6px 14px; border-radius:12px; }
+.ds-reader-surah { min-width:0; }
+.ds-reader-surah summary { max-width:100%; overflow:hidden; }
+.ds-reader-surah summary span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ds-reader-surah summary i { width:16px; height:16px; flex-basis:16px; mask-size:16px; -webkit-mask-size:16px; }
+.ds-reader-surah .ds-popover { inset-inline-start:0; inset-inline-end:auto; width:min(280px, calc(100vw - 32px)); min-width:0; }
+.ds-page-field { white-space:nowrap; }
+.ds-page-field input { border:0; border-radius:0; width:40px; min-width:0; min-height:32px; background:transparent; color:var(--color-ink); font-weight:700; text-align:center; appearance:textfield; }
 .ds-page-field input::-webkit-inner-spin-button { appearance:none; }
-.ds-reader-settings { margin-inline-start:auto; }
-.ds-reader-settings .ds-popover { inset-inline-start:auto; inset-inline-end:0; }
-.ds-reader-actions { display:flex; justify-content:center; flex-wrap:wrap; gap:12px; margin-top:24px; }
-.ds-reader-actions>.ds-button { min-width:200px; }
-.ds-reading-message { min-height:24px; text-align:center; color:var(--color-primary); font-size:14px; margin:12px 16px; }
-.ds-page-navigation { display:flex; align-items:center; justify-content:center; gap:32px; padding-bottom:24px; color:var(--color-muted); font-size:12px; }
-.ds-page-navigation .ds-button { font-size:12px; }
+.ds-reader-juz { font-size:13px; font-weight:600; color:var(--color-muted); white-space:nowrap; padding-inline:4px; }
+.ds-reader-settings { margin-inline-start:auto; flex:0 0 auto; }
+.ds-reader-settings>summary { width:44px; height:44px; min-width:44px; min-height:44px; padding:10px; border:1px solid var(--color-border); background:var(--color-surface); color:var(--color-primary); border-radius:12px; }
+.ds-reader-settings .ds-popover { inset-inline-start:auto; inset-inline-end:0; width:min(260px, calc(100vw - 32px)); min-width:0; }
+.ds-reader-actions { display:flex; justify-content:center; flex-wrap:wrap; gap:10px; max-width:var(--reader-max); margin-top:18px; }
+.ds-reader-actions>.ds-button { min-width:180px; min-height:44px; padding:8px 20px; border-radius:10px; white-space:nowrap; }
+.ds-reader-actions #restore-reading { background:var(--color-raised); border-color:var(--color-border); color:var(--color-primary); }
+.ds-reading-message { min-height:22px; text-align:center; color:var(--color-primary); font-size:13.5px; font-weight:600; margin:10px 16px; }
+.ds-page-navigation { display:flex; align-items:center; justify-content:space-between; gap:12px; max-width:var(--reader-max); padding-bottom:20px; color:var(--color-muted); font-size:13px; }
+.ds-page-nav-btn { min-height:44px; min-width:112px; padding:8px 16px; border-radius:10px; font-size:14px; font-weight:600; gap:6px; white-space:nowrap; }
+.ds-page-nav-btn i { width:16px; height:16px; flex-basis:16px; mask-size:16px; -webkit-mask-size:16px; }
+.ds-page-counter { font-size:13.5px; font-weight:700; color:var(--color-primary); background:var(--color-raised); padding:6px 14px; border-radius:999px; white-space:nowrap; }
 .mushaf-shortcut-hint { display:none; }
 .mushaf-audio-bar { position:fixed; border-radius:24px; bottom:24px; width:max-content; max-width:calc(100% - 32px); margin-inline:auto; padding:12px 24px; }
 .mushaf-audio-bar.hidden { display:none; }
@@ -118,26 +135,37 @@ summary::-webkit-details-marker { display:none; }
  .ds-player-live,.ds-player .ds-volume { display:none; }
  .ds-player-options .ds-icon-button { width:32px; min-width:32px; padding:4px; }
  .ds-player-label .ds-live { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
- .ds-search-row .ds-button { min-width:72px; padding-inline:12px; }
- .ds-field { min-width:0; padding-inline:16px; }
+ .ds-search-row .ds-button { min-width:68px; padding-inline:12px; }
+ .ds-field { min-width:0; padding-inline:12px; }
+ .ds-search-modes { max-width:none; }
+ .ds-advanced { margin-block:10px 14px; }
  .ds-advanced summary { flex-wrap:wrap; gap:6px; }
  .ds-advanced summary span { font-size:12px; }
- .ds-advanced-panel { padding:16px; }
- .ds-result .verse-text { font-size:28px; }
- .verse-card.ds-result { padding:20px; }
- .ds-result-actions .ds-button { flex:1; min-width:0; padding-inline:16px; }
- .ds-result-actions { gap:12px; }
- .result-count h2 { font-size:22px; }
- .ds-reader-toolbar { gap:8px; }
- .ds-reader-toolbar .ds-chip { min-width:0; padding-inline:12px; font-size:12px; }
- .ds-reader-surah { max-width:calc(100% - 180px); }
- .ds-reader-surah summary { overflow:hidden; }
- .ds-reader-surah summary span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
- .ds-reader-settings { margin:0; }
- .ds-reader-settings>summary { width:32px; min-width:32px; padding:4px; }
- .ds-reader-actions>.ds-button { min-width:0; flex:1; padding-inline:12px; }
- .ds-reader-actions #restore-reading { flex-basis:100%; }
- .ds-page-navigation { gap:12px; }
- .ds-page-navigation .ds-button { gap:4px; }
+ .ds-advanced-panel { padding:14px; gap:10px; }
+ .search-page .result-count { margin:14px 0 10px; }
+ .ds-result .verse-text { font-size:28px; margin:10px 0; }
+ .verse-card.ds-result { padding:14px 16px; margin-bottom:12px; }
+ .ds-result-actions .ds-button { flex:1; min-width:0; padding-inline:12px; }
+ .ds-result-actions { gap:8px; padding-top:10px; }
+ .result-count h2 { font-size:18px; line-height:26px; }
+ .ds-reader-toolbar { gap:6px; margin-bottom:12px; }
+ .ds-reader-toolbar .ds-chip { min-width:0; padding:6px 10px; font-size:12.5px; }
+ .ds-reader-surah { flex:1 1 auto; min-width:0; max-width:none; }
+ .ds-page-field { flex:0 0 auto; gap:4px; }
+ .ds-page-field input { width:34px; }
+ .ds-reader-juz { font-size:12px; }
+ .ds-reader-settings { margin-inline-start:0; }
+ .ds-reader-settings>summary { width:44px; min-width:44px; height:44px; min-height:44px; padding:10px; }
+ .ds-reader-actions { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:14px; }
+ .ds-reader-actions>.ds-button { min-width:0; width:100%; padding-inline:10px; font-size:13.5px; }
+ .ds-reader-actions #restore-reading { grid-column:1 / -1; }
+ .ds-page-navigation { gap:8px; }
+ .ds-page-nav-btn { min-width:96px; padding:8px 12px; font-size:13.5px; }
  .mushaf-audio-bar { bottom:calc(92px + env(safe-area-inset-bottom)); }
+}
+@media(max-width:359px) {
+ .ds-page-label { display:none; }
+ .ds-page-field::before { content:"ص"; font-size:12px; color:var(--color-muted); }
+ .ds-reader-juz { font-size:11.5px; padding-inline:2px; }
+ .ds-segmented-btn { font-size:12.5px; padding-inline:6px; }
 }

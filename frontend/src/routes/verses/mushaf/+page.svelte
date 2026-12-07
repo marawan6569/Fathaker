@@ -110,7 +110,7 @@
 <svelte:head><title>فذكر | المصحف الشريف</title></svelte:head>
 <svelte:window onkeydown={key} onhashchange={syncFragment} onpopstate={syncFragment} />
 <div class="mushaf-wrapper" class:mutashabihat-enabled={show}>
-  <div class="container">
+  <div class="container mushaf-intro-wrap">
     <Intro
       eyebrow="وردك اليومي، في مساحة هادئة"
       title="المصحف الشريف"
@@ -120,8 +120,8 @@
   <div class="container ds-reader-toolbar">
     <details class="ds-reader-surah">
       <summary class="ds-chip"
-        >{(first && $catalog?.surahs.get(first.surah_id)) || "السورة"}
-        <i class="fa-chevron-down"></i></summary
+        ><span>{(first && $catalog?.surahs.get(first.surah_id)) || "السورة"}</span>
+        <i class="fa-chevron-down" aria-hidden="true"></i></summary
       >
       <div class="ds-popover">
         <label for="surah-jump" class="ds-label">انتقل إلى سورة</label><select
@@ -142,7 +142,7 @@
       </div>
     </details>
     <label class="ds-chip ds-page-field"
-      >الصفحة <input
+      ><span class="ds-page-label">الصفحة</span> <input
         id="page-input"
         aria-label="رقم صفحة المصحف"
         type="number"
@@ -156,7 +156,7 @@
         }}
       /></label
     >
-    <span class="ds-chip">الجزء {first ? digits(first.juz) : "—"}</span>
+    <span class="ds-reader-juz">الجزء {first ? digits(first.juz) : "—"}</span>
     <details class="ds-reader-settings">
       <summary class="ds-icon-button" aria-label="إعدادات القراءة"
         ><i class="ds-icon ds-icon-settings"></i></summary
@@ -269,19 +269,21 @@
     >{#if saved}<button
         id="restore-reading"
         class="ds-button ds-secondary"
-        onclick={() => move(saved!)}>العودة للموضع المحفوظ</button
+        onclick={() => move(saved!)}>العودة للموضع المحفوظ · صفحة {digits(saved)}</button
       >{/if}
   </div>
   <p role="status" class="ds-reading-message">{message}</p>
   <div class="container ds-page-navigation">
     <button
-      class="ds-button ds-quiet"
+      class="ds-button ds-secondary ds-page-nav-btn"
+      aria-label="الصفحة السابقة"
       disabled={number <= 1}
-      onclick={() => move(number - 1)}>السابقة</button
-    ><span>{digits(number)} / {digits(max)}</span><button
-      class="ds-button ds-quiet"
+      onclick={() => move(number - 1)}><i class="fa-chevron-right" aria-hidden="true"></i>السابقة</button
+    ><span class="ds-page-counter">{digits(number)} / {digits(max)}</span><button
+      class="ds-button ds-secondary ds-page-nav-btn"
+      aria-label="الصفحة التالية"
       disabled={number >= max}
-      onclick={() => move(number + 1)}>الصفحة التالية</button
+      onclick={() => move(number + 1)}>التالية<i class="fa-chevron-left" aria-hidden="true"></i></button
     >
   </div>
   <div class="mushaf-shortcut-hint">

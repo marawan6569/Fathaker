@@ -65,13 +65,40 @@
     const connection = (navigator as Navigator & {connection?: EventTarget}).connection;
     connection?.addEventListener?.("change", refresh);
     const syncResume = () => {
-      if (!document.hidden && native) void android()?.Plugins?.FathakerDevice?.systemBars?.({ dark });
+      if (!document.hidden && native) {
+        void android()?.Plugins?.FathakerDevice?.systemBars?.({ dark });
+        void android()?.Plugins?.FathakerDevice?.keyboard?.().then((k) => {
+          document.documentElement.classList.toggle("ime-open", !!k?.visible);
+        }).catch(() => {});
+      }
     };
+    const device = android()?.Plugins?.FathakerDevice;
+    let keyboardHandle: { remove(): Promise<void> } | undefined;
+    if (native && device) {
+      const setIme = (visible: boolean) => document.documentElement.classList.toggle("ime-open", !!visible);
+      void device.keyboard?.().then((k) => setIme(!!k?.visible)).catch(() => {});
+      void Promise.resolve(device.addListener?.("keyboard", (k) => setIme(!!k?.visible)))
+        .then((h) => { keyboardHandle = h; })
+        .catch(() => {});
+    }
+    const syncImeResize = () => {
+      if (native) {
+        void device?.keyboard?.().then((k) => {
+          document.documentElement.classList.toggle("ime-open", !!k?.visible);
+        }).catch(() => {});
+      }
+    };
+    window.addEventListener("resize", syncImeResize);
+    window.addEventListener("orientationchange", syncImeResize);
     document.addEventListener("visibilitychange", syncResume);
     return () => {
       stop();
       stopPopovers();
       stopInstall();
+      void keyboardHandle?.remove?.();
+      document.documentElement.classList.remove("ime-open");
+      window.removeEventListener("resize", syncImeResize);
+      window.removeEventListener("orientationchange", syncImeResize);
       document.removeEventListener("visibilitychange", syncResume);
       window.removeEventListener("storage", storage);
       scheme.removeEventListener("change", updateScheme);

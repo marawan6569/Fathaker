@@ -235,6 +235,16 @@ html.native-app .theme-toggle { width:48px; height:48px; min-width:48px; min-hei
 .site-header.native .primary-navigation,.site-header.native .extra-navigation { display:none; }
 html.native-app body {padding-bottom:calc(64px + env(safe-area-inset-bottom));}
 html.native-app body .bottom-player {bottom:calc(70px + env(safe-area-inset-bottom));}
+html.native-app.ime-open .mobile-navigation.native,
+html.native-app.ime-open #bottom-player {
+  display: none !important;
+}
+html.native-app.ime-open body {
+  padding-bottom: 12px;
+}
+html.native-app.ime-open body:has(#bottom-player) main {
+  padding-bottom: 12px;
+}
 
 .library-notice,.settings-card { background:var(--color-surface); border:1px solid var(--color-border); border-radius:var(--radius-card); color:var(--color-ink); }
 .library-notice { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:.5rem 1rem; max-width:76rem; margin:12px auto; padding:12px 20px; border-inline-start:4px solid var(--color-primary); }

@@ -5,7 +5,7 @@
   import { state as library } from "../../../lib/offline";
   import type { Mode, Query } from "../../../lib/search";
   import { highlights } from "../../../lib/highlight";
-  import { verseLink, listen } from "../../../lib/reader";
+  import { digits, verseLink, listen } from "../../../lib/reader";
   import { playback } from "../../../lib/playback";
   import Similar from "../../../lib/ui/Similar.svelte";
   import Intro from "../../../lib/ui/Intro.svelte";
@@ -109,9 +109,10 @@
       disabled={!$library.version}>بحث</button
     >
   </form>
-  <div class="ds-filter-row" aria-label="طريقة مطابقة النص">
+  <div class="ds-segmented ds-search-modes" role="group" aria-label="طريقة مطابقة النص">
     {#each modes as [value, label]}<button
-        class="ds-chip"
+        type="button"
+        class="ds-segmented-btn"
         class:active={mode === value}
         aria-pressed={mode === value}
         onclick={() => (mode = value)}>{label}</button
@@ -130,10 +131,10 @@
         advanced();
       }}
     >
-      <div class="ds-filter-row">
+      <div class="ds-segmented" role="group" aria-label="نطاق البحث المتقدم">
         {#each [["surah", "في سورة"], ["page", "صفحة"], ["range", "نطاق الآيات"]] as [value, label]}<button
             type="button"
-            class="ds-chip"
+            class="ds-segmented-btn"
             class:active={filter === value}
             aria-pressed={filter === value}
             onclick={() => (filter = value)}>{label}</button
@@ -194,7 +195,7 @@
         class="result-count"
       >
         <h2>{term ? "نتائج البحث عن «" + term + "»" : "نتائج البحث"}</h2>
-        <span>{ids.length} نتائج</span>
+        <span>{digits(ids.length)} نتائج</span>
       </div>{:else if finished}<div class="empty-state">
         لم يتم العثور على نتائج
       </div>{/if}
@@ -204,9 +205,14 @@
       {@const v = $catalog?.verses.get(id)}
       {#if v && $catalog}<article class="verse-card ds-result" data-id={id}>
           <div class="ds-result-header">
-            <span
-              >سورة {$catalog.surahs.get(v.surah_id)} · الآية {v.number_in_surah}</span
-            >
+            <div class="ds-result-heading">
+              <span class="ds-result-surah"
+                >سورة {$catalog.surahs.get(v.surah_id)} · الآية {digits(v.number_in_surah)}</span
+              >
+              <span class="ds-result-meta">
+                الجزء {digits(v.juz)} · الصفحة {digits(v.page)}{v.is_sajda ? " · سجدة" : ""}
+              </span>
+            </div>
             {#if $catalog.firstAudio.has(id)}<button
                 class="verse-audio-btn ds-icon-button"
                 aria-label="استماع للآية"
@@ -221,15 +227,12 @@
           <p class="verse-text">
             {#each highlights(v.verse,v.verse_without_tashkeel,term) as part}{#if part.kind}<mark data-match={part.kind}>{part.text}</mark>{:else}{part.text}{/if}{/each}
           </p>
-          <p class="ds-result-meta">
-            الجزء {v.juz} · الصفحة {v.page}{v.is_sajda ? " · سجدة" : ""}
-          </p>
           <div class="ds-result-actions">
             <button
               class="verse-mutashabihat-btn ds-button ds-secondary"
               onclick={() => (selected = v)}>متشابهات</button
             ><a
-              class="ds-button ds-secondary"
+              class="ds-button ds-secondary ds-result-open"
               href={verseLink(v)}>في المصحف</a
             >
           </div>

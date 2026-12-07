@@ -190,11 +190,14 @@ button:disabled { opacity:.55; cursor:not-allowed; }
  .primary-navigation { display:none; }
  .mobile-navigation { position:fixed; bottom:0; inset-inline:0; display:flex; justify-content:space-around; padding:4px 12px calc(4px + env(safe-area-inset-bottom)); border-top:1px solid var(--color-border); background:var(--color-surface); z-index:25; }
  .mobile-navigation .brand-nav-link { flex:1; flex-direction:column; padding:4px 6px; gap:2px; font-size:12px; min-height:52px; }
- .brand-page,.mushaf-wrapper { padding-block:24px 40px; }
- .page-intro { margin-bottom:24px; }
- .page-intro h1 { font-size:28px; line-height:1.5; }
- .page-description { font-size:14px; }
- .page-intro .eyebrow { font-size:12px; }
+ .brand-page { padding-block:12px 32px; }
+ .mushaf-wrapper { padding-block:10px 28px; }
+ .page-intro { margin-bottom:12px; }
+ .page-intro h1 { font-size:22px; line-height:1.35; margin:0; }
+ .page-intro .eyebrow,.page-description { display:none; }
+ .mushaf-intro-wrap { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+ .ds-filter-row { margin-block:12px; }
+ .ds-section-header { margin-block:14px 10px; }
  .tags-filter { flex-wrap:nowrap; overflow:auto; justify-content:flex-start; }
  .tag-pill,.sort-pill,.mode-pill { padding:8px 14px; }
  .sort-controls { gap:8px; }
@@ -223,12 +226,23 @@ button:disabled { opacity:.55; cursor:not-allowed; }
  .mushaf-jump { flex:1; }
  .mushaf-toggle-btn { order:4; margin:0; }
  .mushaf-surah-select { width:100%; max-width:none; }
- .mushaf-book { padding-inline:16px; margin-top:24px; }
- .mushaf-page-frame { padding:24px 20px; }
+ .mushaf-book { padding-inline:16px; margin-top:10px; }
+ .mushaf-page-frame { padding:18px 16px; }
  .mushaf-bismillah,.mushaf-verse-text,.mushaf-verse-end { font-size:28px; }
  .mushaf-audio-bar { bottom:calc(92px + env(safe-area-inset-bottom)); max-width:calc(100% - 32px); }
  .mushaf-shortcut-hint { padding-inline:20px; }
  .share-toast { bottom:calc(180px + env(safe-area-inset-bottom)); }
- .footer { padding-bottom:32px; }
+ .footer { padding-bottom:24px; }
+}
+@media (max-height:520px) {
+ .mushaf-wrapper { padding-block:8px 20px; }
+ .mushaf-intro-wrap { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+ .mushaf-book { margin-top:8px; }
+ .mushaf-page-frame { padding:14px 18px; min-height:240px; }
+ .header-inner { min-height:48px; padding-block:4px; }
+ .brand-logo img { height:28px; width:auto; }
+ .page-intro { margin-bottom:8px; }
+ .page-intro .eyebrow,.page-description { display:none; }
+ .page-intro h1 { font-size:20px; margin:0; }
 }
 @media (prefers-reduced-motion:reduce) { *,*::before,*::after { animation-duration:.01ms!important; animation-iteration-count:1!important; transition-duration:.01ms!important; scroll-behavior:auto!important; } }
