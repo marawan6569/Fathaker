@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { AudioController } from "../src/lib/audio.ts";
+import { AndroidAudioController, NATIVE_QUEUE_WINDOW } from "../src/lib/nativeAudio.ts";
 
 class Media extends EventTarget {
   src = "";
@@ -131,4 +132,138 @@ test("finite queue stops visibly at a missing association", (t) => {
   media.ended = true;
   media.emit("ended");
   assert.equal(state().phase, "ended");
+});
+
+function setupNative(t, { windowSize = NATIVE_QUEUE_WINDOW, refillThreshold = 10 } = {}) {
+  const calls = [];
+  const history = [];
+  let online = true;
+  let listener;
+  let deferred = null;
+  const plugin = {
+    command(options) {
+      calls.push(options);
+      if (deferred) {
+        return new Promise((resolve, reject) => deferred.push({ options, resolve, reject }));
+      }
+      if (options.action === "select") {
+        const first = options.tracks[0];
+        return Promise.resolve({ key: first.key, title: first.title, mode: first.mode, phase: "playing" });
+      }
+      if (options.action === "append") {
+        const current = history.at(-1);
+        return Promise.resolve(current?.key ? { key: current.key, title: current.title, mode: current.mode, phase: "playing" } : {});
+      }
+      if (options.action === "stop" || options.action === "snapshot") return Promise.resolve({});
+      if (options.action === "pause") return Promise.resolve({ ...history.at(-1), phase: "paused" });
+      if (options.action === "play") return Promise.resolve({ ...history.at(-1), phase: "playing" });
+      return Promise.resolve({});
+    },
+    addListener(_event, handler) {
+      listener = handler;
+      return { remove: async () => {} };
+    },
+  };
+  const controller = new AndroidAudioController(
+    plugin,
+    (s) => history.push(s),
+    () => online,
+    windowSize,
+    refillThreshold,
+  );
+  t.after(() => controller.dispose());
+  return {
+    controller,
+    calls,
+    history,
+    state: () => history.at(-1),
+    emit: (data) => listener(data),
+    setOnline: (value) => { online = value; },
+    defer: (queue) => { deferred = queue; },
+  };
+}
+
+test("native controller windows full-Quran verse queues and refills as playback advances", async (t) => {
+  const { controller, calls, state, emit } = setupNative(t, { windowSize: 32, refillThreshold: 10 });
+  await Promise.resolve();
+  const fullQuran = Array.from({ length: 6236 }, (_, i) => ({
+    key: "verse-" + (i + 1),
+    title: "آية " + (i + 1),
+    mode: "recording",
+    url: "https://cdn.alquran.cloud/media/audio/ayah/ar.alafasy/" + (i + 1),
+  }));
+  controller.select(fullQuran);
+  await Promise.resolve();
+  const selectCall = calls.find((c) => c.action === "select");
+  assert.ok(selectCall);
+  assert.equal(selectCall.tracks.length, 32);
+  assert.equal(selectCall.tracks[0].key, "verse-1");
+  assert.equal(selectCall.tracks[31].key, "verse-32");
+  assert.equal(state().key, "verse-1");
+  assert.equal(state().phase, "playing");
+
+  // Advancing before refill threshold does not append yet.
+  emit({ key: "verse-10", title: "آية 10", mode: "recording", phase: "playing" });
+  await Promise.resolve();
+  assert.equal(calls.filter((c) => c.action === "append").length, 0);
+
+  // Advancing into the refill window appends the next 32 verses seamlessly.
+  emit({ key: "verse-23", title: "آية 23", mode: "recording", phase: "playing" });
+  await Promise.resolve();
+  const appends = calls.filter((c) => c.action === "append");
+  assert.equal(appends.length, 1);
+  assert.equal(appends[0].tracks.length, 32);
+  assert.equal(appends[0].tracks[0].key, "verse-33");
+  assert.equal(appends[0].tracks[31].key, "verse-64");
+});
+
+test("native controller ignores superseded rapid ayah selections", async (t) => {
+  const { controller, state, defer } = setupNative(t);
+  await Promise.resolve();
+  const pending = [];
+  defer(pending);
+  const track = (n) => ({
+    key: "verse-" + n,
+    title: "آية " + n,
+    mode: "recording",
+    url: "https://cdn.alquran.cloud/media/audio/ayah/ar.alafasy/" + n,
+  });
+  controller.select([track(1), track(2), track(3)]);
+  controller.select([track(2), track(3)]);
+  controller.select([track(3)]);
+  assert.equal(pending.length, 3);
+  // Resolve the latest call first, then the stale calls out of order.
+  pending[2].resolve({ key: "verse-3", title: "آية 3", mode: "recording", phase: "playing" });
+  await Promise.resolve();
+  assert.equal(state().key, "verse-3");
+  pending[0].resolve({ key: "verse-1", title: "آية 1", mode: "recording", phase: "playing" });
+  pending[1].resolve({ key: "verse-2", title: "آية 2", mode: "recording", phase: "playing" });
+  await Promise.resolve();
+  assert.equal(state().key, "verse-3");
+});
+
+test("native controller handles offline ayah selection without native select and retries on reconnect", async (t) => {
+  const { controller, calls, state, setOnline } = setupNative(t);
+  await Promise.resolve();
+  setOnline(false);
+  const verses = [
+    { key: "verse-1", title: "الفَاتِحَة · آية ١", mode: "recording", url: "https://cdn.alquran.cloud/media/audio/ayah/ar.alafasy/1" },
+    { key: "verse-2", title: "الفَاتِحَة · آية ٢", mode: "recording", url: "https://cdn.alquran.cloud/media/audio/ayah/ar.alafasy/2" },
+  ];
+  controller.select(verses);
+  await Promise.resolve();
+  assert.equal(calls.filter((c) => c.action === "select").length, 0);
+  assert.equal(state().key, "verse-1");
+  assert.equal(state().phase, "interrupted");
+  assert.equal(state().availability, "offline");
+
+  // Reconnecting and tapping toggle/retry starts playback cleanly.
+  setOnline(true);
+  controller.toggle();
+  await Promise.resolve();
+  const selectCalls = calls.filter((c) => c.action === "select");
+  assert.equal(selectCalls.length, 1);
+  assert.equal(selectCalls[0].tracks.length, 2);
+  assert.equal(state().key, "verse-1");
+  assert.equal(state().phase, "playing");
 });

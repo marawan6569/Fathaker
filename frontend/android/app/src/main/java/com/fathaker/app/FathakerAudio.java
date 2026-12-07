@@ -13,6 +13,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.google.common.util.concurrent.ListenableFuture;
 import java.util.ArrayList;
 import java.util.concurrent.Executor;
+import java.util.concurrent.atomic.AtomicLong;
 import org.json.JSONObject;
 
 @CapacitorPlugin(name = "FathakerAudio")
@@ -20,6 +21,7 @@ public class FathakerAudio extends Plugin {
     private ListenableFuture<MediaController> connection;
     private MediaController player;
     private boolean destroyed;
+    private final AtomicLong selectSequence = new AtomicLong();
     private final Player.Listener events = new Player.Listener() {
         @Override public void onEvents(Player p, Player.Events events) {
             notifyListeners("state", snapshot(p));
@@ -46,11 +48,72 @@ public class FathakerAudio extends Plugin {
         return result;
     }
 
+    private ArrayList<MediaItem> buildMediaItems(JSArray tracks, long expectedSeq) throws Exception {
+        if (tracks == null || tracks.length() == 0) {
+            throw new IllegalArgumentException("Missing tracks");
+        }
+        ArrayList<MediaItem> items = new ArrayList<>(tracks.length());
+        for (int i = 0; i < tracks.length(); i++) {
+            if (expectedSeq != selectSequence.get()) return null;
+            JSONObject track = tracks.getJSONObject(i);
+            Uri uri = Uri.parse(track.getString("url"));
+            String mode = track.getString("mode");
+            if (mode.equals("sample") && "/tone.wav".equals(uri.toString()))
+                uri = Uri.parse("asset:///public/tone.wav");
+            else if (!"https".equals(uri.getScheme()) || uri.getHost() == null)
+                throw new IllegalArgumentException("Unsupported media URL");
+            Bundle extras = new Bundle();
+            extras.putString("mode",mode);
+            extras.putString("artwork",track.optString("artwork"));
+            MediaMetadata.Builder builder = new MediaMetadata.Builder().setTitle(track.getString("title")).setExtras(extras);
+            PlaybackArtwork.apply(getContext(), builder, track.optString("artwork"));
+            MediaMetadata meta = builder.build();
+            items.add(new MediaItem.Builder().setMediaId(track.getString("key")).setUri(uri).setMediaMetadata(meta).build());
+        }
+        return items;
+    }
+
     @PluginMethod public void command(PluginCall call) {
+        String action = call.getString("action", "snapshot");
+        final long expectedSeq;
+        final ArrayList<MediaItem> preparedItems;
+        final int repeatMode;
+        if ("select".equals(action)) {
+            expectedSeq = selectSequence.incrementAndGet();
+            try {
+                JSArray tracks = call.getArray("tracks");
+                if (tracks == null || tracks.length() == 0)
+                    throw new IllegalArgumentException("Missing tracks");
+                repeatMode = "sample".equals(tracks.getJSONObject(0).getString("mode"))
+                    ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF;
+                preparedItems = buildMediaItems(tracks, expectedSeq);
+            } catch (Exception error) {
+                call.reject("Native playback unavailable", error);
+                return;
+            }
+        } else if ("append".equals(action)) {
+            expectedSeq = selectSequence.get();
+            repeatMode = Player.REPEAT_MODE_OFF;
+            try {
+                preparedItems = buildMediaItems(call.getArray("tracks"), expectedSeq);
+            } catch (Exception error) {
+                call.reject("Native playback unavailable", error);
+                return;
+            }
+        } else {
+            if ("stop".equals(action)) selectSequence.incrementAndGet();
+            expectedSeq = -1L;
+            preparedItems = null;
+            repeatMode = Player.REPEAT_MODE_OFF;
+        }
         Executor main = ContextCompat.getMainExecutor(getContext());
         main.execute(() -> {
-            String action = call.getString("action", "snapshot");
             if (destroyed) { call.reject("Activity closed"); return; }
+            if (("select".equals(action) || "append".equals(action)) &&
+                (preparedItems == null || expectedSeq != selectSequence.get())) {
+                call.resolve(snapshot(player));
+                return;
+            }
             if (player != null && !player.isConnected()) disconnect();
             if (connection == null) {
                 if (!PlaybackService.running && !action.equals("select")) { call.resolve(new JSObject()); return; }
@@ -65,7 +128,7 @@ public class FathakerAudio extends Plugin {
                         player = pending.get();
                         player.addListener(events);
                     }
-                    apply(action, call);
+                    apply(action, call, preparedItems, repeatMode, expectedSeq);
                 } catch (Exception error) {
                     if (player == null) disconnect();
                     call.reject("Native playback unavailable", error);
@@ -74,30 +137,20 @@ public class FathakerAudio extends Plugin {
         });
     }
 
-    private void apply(String action, PluginCall call) throws Exception {
+    private void apply(String action, PluginCall call, ArrayList<MediaItem> items, int repeatMode, long expectedSeq) {
         switch (action) {
             case "select":
-                JSArray tracks = call.getArray("tracks");
-                ArrayList<MediaItem> items = new ArrayList<>();
-                for (int i = 0; i < tracks.length(); i++) {
-                    JSONObject track = tracks.getJSONObject(i);
-                    Uri uri = Uri.parse(track.getString("url"));
-                    String mode = track.getString("mode");
-                    if (mode.equals("sample") && "/tone.wav".equals(uri.toString()))
-                        uri = Uri.parse("asset:///public/tone.wav");
-                    else if (!"https".equals(uri.getScheme()) || uri.getHost() == null)
-                        throw new IllegalArgumentException("Unsupported media URL");
-                    Bundle extras = new Bundle();
-                    extras.putString("mode",mode);
-                    extras.putString("artwork",track.optString("artwork"));
-                    MediaMetadata.Builder builder = new MediaMetadata.Builder().setTitle(track.getString("title")).setExtras(extras);
-                    PlaybackArtwork.apply(getContext(), builder, track.optString("artwork"));
-                    MediaMetadata meta = builder.build();
-                    items.add(new MediaItem.Builder().setMediaId(track.getString("key")).setUri(uri).setMediaMetadata(meta).build());
+                if (items != null && expectedSeq == selectSequence.get()) {
+                    player.setMediaItems(items);
+                    player.setRepeatMode(repeatMode);
+                    player.prepare(); player.play();
                 }
-                player.setMediaItems(items);
-                player.setRepeatMode("sample".equals(tracks.getJSONObject(0).getString("mode")) ? Player.REPEAT_MODE_ONE : Player.REPEAT_MODE_OFF);
-                player.prepare(); player.play(); break;
+                break;
+            case "append":
+                if (items != null && expectedSeq == selectSequence.get() && player.getMediaItemCount() > 0) {
+                    player.addMediaItems(items);
+                }
+                break;
             case "play":
                 if (player.getPlaybackState() == Player.STATE_IDLE) player.prepare();
                 if (player.getPlaybackState() == Player.STATE_ENDED) player.seekToDefaultPosition();

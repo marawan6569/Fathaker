@@ -140,6 +140,100 @@ try{
     await nav("/radio/");await until(()=>evaluate('document.querySelector(".card-like-btn")?.getAttribute("aria-pressed")==="true"'),"persisted favorite");
     shell("input","keyevent","4");await until(()=>evaluate('location.pathname==="/"'),"Android Back");
   });
+  await test("Quran reader ayah selection responsiveness, dialogs, offline, playback switch, Back and lifecycle",async()=>{
+    const pidBefore=shell("pidof",pkg);
+    // 1. Offline ayah selection on multiple pages + rapid taps + reader actions + Mutashabihat + Android Back
+    plane(true);await until(()=>evaluate("!navigator.onLine"),"offline for reader");
+    await nav("/verses/mushaf/");await until(()=>evaluate('!!document.querySelector("#S1V1 .verse-segment")'),"mushaf page 1");
+    const tOffline=Date.now();
+    await click("#S1V1 .verse-segment");
+    await until(()=>evaluate('document.querySelector("#bottom-player")?.dataset.key==="verse-1" && document.querySelector("#bottom-player")?.dataset.phase==="interrupted"'),"offline ayah 1");
+    const offlineFirstMs=Date.now()-tOffline;
+    assert.ok(offlineFirstMs<2500,"offline ayah selection slow: "+offlineFirstMs);
+    for(const pk of ["S1V2","S1V3","S1V4","S1V5","S1V6","S1V7"]) await click("#"+pk+" .verse-segment");
+    await until(()=>evaluate('document.querySelector("#bottom-player")?.dataset.key==="verse-7"'),"rapid offline ayah");
+    await evaluate('(()=>{const e=document.querySelector("#page-input");e.value="2";e.dispatchEvent(new Event("change",{bubbles:true}));})()');
+    await until(()=>evaluate('!!document.querySelector("#S2V1 .verse-segment")'),"page 2");
+    await click("#S2V1 .verse-segment");
+    await until(()=>evaluate('document.querySelector("#bottom-player")?.dataset.key==="verse-8"'),"page 2 ayah");
+    await evaluate('(()=>{const e=document.querySelector("#page-input");e.value="604";e.dispatchEvent(new Event("change",{bubbles:true}));})()');
+    await until(()=>evaluate('!!document.querySelector("#S114V6 .verse-segment")'),"page 604");
+    await click("#S114V6 .verse-segment");
+    await until(()=>evaluate('document.querySelector("#bottom-player")?.dataset.key==="verse-6236"'),"page 604 ayah");
+    // Open reader settings, toggle Mutashabihat, dismiss popover with Android Back
+    await click('.ds-reader-settings summary');
+    await until(()=>evaluate('document.querySelector(".ds-reader-settings")?.open===true'),"reader settings open");
+    await evaluate('(()=>{const b=[...document.querySelectorAll(".ds-reader-settings button")].find(x=>x.textContent.includes("المتشابهات"));if(b.getAttribute("aria-pressed")!=="true")b.click();})()');
+    shell("input","keyevent","4");
+    await until(()=>evaluate('document.querySelector(".ds-reader-settings")?.open===false'),"Back closes reader settings");
+    // Navigate to a verse with Mutashabihat, open dialog, dismiss with Back, reopen and navigate to related ayah
+    const occInfo=await evaluate(`(async()=>{
+      const m=await (await fetch("/content/manifest.json")).json();
+      const b=await (await fetch("/content/"+m.sha256+".json")).json();
+      const occ=b.occurrences[0];
+      const v=b.verses.find(x=>x.id===occ.verse_id);
+      location.hash="#page="+v.page+"&ayah="+v.verse_pk;
+      return {page:v.page,pk:v.verse_pk};
+    })()`);
+    await until(()=>evaluate('!!document.querySelector(\'button[aria-label="متشابهات '+occInfo.pk+'"]\')'),"mutashabihat button");
+    await click('button[aria-label="متشابهات '+occInfo.pk+'"]');
+    await until(()=>evaluate('!!document.querySelector("dialog[open] .mutashabihat-occ")'),"mutashabihat dialog");
+    shell("input","keyevent","4");
+    await until(()=>evaluate('!document.querySelector("dialog[open]")'),"Back closes mutashabihat dialog");
+    await click('button[aria-label="متشابهات '+occInfo.pk+'"]');
+    await until(()=>evaluate('!!document.querySelector("dialog[open] .mutashabihat-occ:not(.current) a")'),"mutashabihat link");
+    const relatedHref=await evaluate('document.querySelector("dialog[open] .mutashabihat-occ:not(.current) a").getAttribute("href")');
+    await click("dialog[open] .mutashabihat-occ:not(.current) a");
+    const targetPk=relatedHref.slice(relatedHref.lastIndexOf("=")+1);
+    await until(()=>evaluate('!!document.getElementById('+JSON.stringify(targetPk)+')'),"mutashabihat navigation");
+    // Dismiss bottom player via player options
+    await click(".ds-player-options summary");
+    await evaluate('[...document.querySelectorAll(".ds-player-options button")].find(b=>b.textContent.includes("إغلاق المشغل")).click()');
+    await until(()=>evaluate('!document.querySelector("#bottom-player")'),"dismissed offline player");
+
+    // 2. Online UI ayah selection (full 6,236-verse reader path), switching from active playback, rapid taps, surah listen, background/resume
+    plane(false);await until(()=>evaluate("navigator.onLine"),"online for reader",30000);
+    await audio("select",{tracks:[{key:"reader-bg-test",mode:"sample",title:"اختبار قبل الآية",url:"/tone.wav"}]});
+    await phase("playing");
+    await evaluate('location.hash="#page=1"');
+    await until(()=>evaluate('!!document.querySelector("#S1V1 .verse-segment")'),"back on page 1");
+    const tOnline=Date.now();
+    await click("#S1V1 .verse-segment");
+    await until(()=>evaluate('document.querySelector("#bottom-player")?.dataset.key==="verse-1"'),"online ayah 1 replaces playback",10000);
+    const onlineFirstMs=Date.now()-tOnline;
+    assert.ok(onlineFirstMs<3000,"online ayah 1 selection froze/slow: "+onlineFirstMs);
+    const tRapid=Date.now();
+    for(const pk of ["S1V2","S1V3","S1V4","S1V5"]) await click("#"+pk+" .verse-segment");
+    await until(()=>evaluate('document.querySelector("#bottom-player")?.dataset.key==="verse-5"'),"rapid online ayah selection",10000);
+    const rapidMs=Date.now()-tRapid;
+    assert.ok(rapidMs<4000,"rapid online ayah selection slow: "+rapidMs);
+    // Surah Al-Baqarah (286 verses) via "استماع للسورة"
+    await evaluate('location.hash="#page=2"');
+    await until(()=>evaluate('!!document.querySelector("#S2V1 .verse-segment")'),"page 2 online");
+    const tSurah=Date.now();
+    await evaluate('[...document.querySelectorAll(".ds-reader-actions button")].find(b=>b.textContent.includes("استماع للسورة")).click()');
+    await until(()=>evaluate('document.querySelector("#bottom-player")?.dataset.key==="verse-8"'),"surah listen",10000);
+    const surahMs=Date.now()-tSurah;
+    assert.ok(surahMs<3000,"surah listen slow: "+surahMs);
+    // Background and resume application, verify responsiveness & same process
+    shell("input","keyevent","3");
+    await delay(1500);
+    shell("am","start","-W","-n",pkg+"/.MainActivity");
+    await delay(500);
+    assert.equal(shell("pidof",pkg),pidBefore,"app process restarted or crashed");
+    const tResume=Date.now();
+    await click("#S2V2 .verse-segment");
+    await until(()=>evaluate('document.querySelector("#bottom-player")?.dataset.key==="verse-9"'),"post-resume ayah selection",10000);
+    const resumeMs=Date.now()-tResume;
+    assert.ok(resumeMs<3000,"post-resume ayah selection slow: "+resumeMs);
+    // Android Back navigates back to previous Mushaf page
+    shell("input","keyevent","4");
+    await until(()=>evaluate('!!document.querySelector("#S1V1 .verse-segment")'),"Back to page 1");
+    await audio("stop");
+    await until(()=>!shell("dumpsys","activity","services",pkg).includes("/.PlaybackService}"),"reader service cleanup");
+    plane(true);await until(()=>evaluate("!navigator.onLine"),"restore offline before next check",15000);
+    return {offlineFirstMs,onlineFirstMs,rapidMs,surahMs,resumeMs};
+  });
   await test("foreground service, system media controls, noisy broadcast and activity recreation",async()=>{
     await audio("select",{tracks:[{key:"test-local",mode:"sample",title:"اختبار الصوت",url:"/tone.wav"}]});await phase("playing");
     assert.equal(await evaluate('document.querySelector("audio").paused'),true);
@@ -266,7 +360,15 @@ try{
     await nav("/verses/search/");await phase("playing");screenshot("native-compact-player");
     plane(true);await until(async()=>["paused","failed","interrupted"].includes((await audio("snapshot")).phase),"network interruption",45000);
     plane(false);await until(()=>evaluate("navigator.onLine"),"reconnected",30000);
-    await click("#bottom-player .ds-primary");await phase("playing");await audio("stop");return observations;
+    await click("#bottom-player .ds-primary");await phase("playing");
+    // Select an ayah on page 1 while live radio playback is active
+    await nav("/verses/mushaf/");await until(()=>evaluate('!!document.querySelector("#S1V1 .verse-segment")'),"mushaf during radio");
+    const tRadioToAyah=Date.now();
+    await click("#S1V1 .verse-segment");
+    await until(()=>evaluate('document.querySelector("#bottom-player")?.dataset.key==="verse-1"'),"ayah replaces live radio",10000);
+    const radioToAyahMs=Date.now()-tRadioToAyah;
+    assert.ok(radioToAyahMs<3000,"ayah selection while radio playing slow: "+radioToAyahMs);
+    await audio("stop");return {observations,radioToAyahMs};
   });
 }finally{
   plane(originalAirplane);shell("input","keyevent","224");shell("wm","dismiss-keyguard");

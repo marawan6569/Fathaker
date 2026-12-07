@@ -1,7 +1,7 @@
-import type { PlayerState } from "./audio";
+import type { PlayerState, Track } from "./audio";
 
 export interface NativeAudioPlugin {
-  command(options: {action: string}): Promise<Partial<PlayerState>>;
+  command(options: {action: string; tracks?: Track[]; value?: number}): Promise<Partial<PlayerState>>;
   addListener(event: "state", handler: (state: Partial<PlayerState>) => void): {remove(): Promise<void>};
 }
 interface NativePlatform {
