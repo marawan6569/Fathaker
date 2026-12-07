@@ -1,3 +1,4 @@
+import { verifyPages, verifyQueries } from "./corpus-checks.mjs";
 // Opt in with ANDROID_SERIAL pointing to a disposable emulator containing the debug APK.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -18,6 +19,20 @@ async function until(fn,label,timeout=15000){
 function screenshot(name) {
   if(out) fs.writeFileSync(path.join(out,name+".png"),execFileSync("adb",["-s",serial,"exec-out","screencap","-p"],{maxBuffer:8388608}));
 }
+async function tapSystemMediaAction(label) {
+  // Android System UI exposes these controls through its accessibility tree.
+  // The dedicated QA AVD uses the English locale.
+  const id = await until(() => {
+    shell("uiautomator", "dump", "/data/local/tmp/fathaker-shade.xml");
+    const xml = shell("cat", "/data/local/tmp/fathaker-shade.xml");
+    const node = xml.match(/<node\b[^>]+>/g)?.find(tag =>
+      tag.includes('resource-id="com.android.systemui:id/action') &&
+      tag.includes('content-desc="' + label + '"'));
+    return node?.match(/bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/);
+  }, "system media " + label);
+  const [left, top, right, bottom] = id.slice(1).map(Number);
+  shell("input", "tap", String(Math.floor((left + right) / 2)), String(Math.floor((top + bottom) / 2)));
+}
 async function attach(name=pkg){
   shell("am","start","-W","-n",name+"/.MainActivity");
   const pid=shell("pidof",name);
@@ -30,7 +45,7 @@ async function attach(name=pkg){
   await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});
   let seq=0;
   return expression=>new Promise((resolve,reject)=>{
-    const id=++seq, timer=setTimeout(()=>{socket.removeEventListener("message",listener);reject(Error("WebView evaluation timeout"));},90000);
+    const id=++seq, timer=setTimeout(()=>{socket.removeEventListener("message",listener);reject(Error("WebView evaluation timeout"));},240000);
     function listener(event){
       const msg=JSON.parse(event.data);if(msg.id!==id)return;
       socket.removeEventListener("message",listener);clearTimeout(timer);
@@ -46,6 +61,7 @@ const ready=()=>until(()=>evaluate('document.querySelector("#status")?.dataset.r
 const click=selector=>evaluate('document.querySelector('+JSON.stringify(selector)+').click()');
 const nav=href=>click('.mobile-navigation a[href="'+href+'"]');
 const audio=(action,extra={})=>evaluate("Capacitor.Plugins.FathakerAudio.command("+JSON.stringify({action,...extra})+")");
+const osPhase=()=>shell("dumpsys","media_session").match(/package=com\.fathaker\.app\s[\s\S]*?state=PlaybackState \{state=(\d+)/)?.[1];
 const phase=value=>until(async()=>(await audio("snapshot")).phase===value,"Media3 "+value,35000);
 const plane=value=>shell("cmd","connectivity","airplane-mode",value?"enable":"disable");
 const originalAirplane=shell("settings","get","global","airplane_mode_on")==="1";
@@ -83,6 +99,25 @@ try{
     await until(()=>evaluate('!!document.getElementById("S114V6")'),"last page");await evaluate('[...document.querySelectorAll("button")].find(b=>b.textContent.includes("حفظ الموضع")).click()');
     return {hits,last:"S114V6"};
   });
+  if(process.env.ORACLE_FILE && process.env.BUILD_DIR) await test("all packaged pages and ordered search oracles offline",async()=>{
+    const build=process.env.BUILD_DIR;
+    const manifest=JSON.parse(fs.readFileSync(path.join(build,"content/manifest.json")));
+    const verses=JSON.parse(fs.readFileSync(path.join(build,"content",manifest.sha256+".json"))).verses;
+    assert.equal(verses[0].page,1);
+    assert.equal(verses[verses.length-1].page,604);
+    const counts={pages:0,verses:0,surahHeadings:0};
+    for(let start=1;start<=604;start+=25){
+      const chunk=verses.filter(v=>v.page>=start && v.page<start+25);
+      const result=await evaluate("("+verifyPages.toString()+")("+JSON.stringify(chunk)+",130)");
+      for(const key of Object.keys(counts))counts[key]+=result[key];
+    }
+    assert.deepEqual(counts,{pages:604,verses:6236,surahHeadings:114});
+    const worker=fs.readdirSync(path.join(build,"_app/immutable/workers"),{recursive:true}).find(name=>name.endsWith(".js"));
+    assert.ok(worker);
+    const cases=JSON.parse(fs.readFileSync(process.env.ORACLE_FILE));
+    const queries=await evaluate("("+verifyQueries.toString()+")("+JSON.stringify({url:"/_app/immutable/workers/"+worker,cases})+")");
+    return {...counts,queries};
+  });
   await test("favorites, theme, settings and personal records after termination",async()=>{
     await nav("/radio/");await until(()=>evaluate('!!document.querySelector(".card-like-btn")'),"directory");
     await evaluate('(()=>{const b=document.querySelector(".card-like-btn");if(b.getAttribute("aria-pressed")!=="true")b.click();})()');
@@ -102,16 +137,27 @@ try{
     const checkSession=()=>assert.equal((shell("cmd","media_session","list-sessions").match(/com\.fathaker\.app/g)||[]).length,1);
     checkSession();
     assert.match(shell("dumpsys","activity","services",pkg),/isForeground=true/);
-    shell("cmd","statusbar","expand-notifications");await delay(600);screenshot("native-media-notification");shell("cmd","statusbar","collapse");
-    shell("input","keyevent","3");shell("input","keyevent","223");await delay(2500);
-    shell("input","keyevent","127");await until(()=>/state=PlaybackState \{state=2/.test(shell("dumpsys","media_session")),"screen-off pause");
-    shell("input","keyevent","126");await until(()=>/state=PlaybackState \{state=3/.test(shell("dumpsys","media_session")),"screen-off resume");
-    shell("input","keyevent","224");shell("wm","dismiss-keyguard");
+    shell("cmd","statusbar","expand-notifications");
+    try {
+      await tapSystemMediaAction("Pause");await until(()=>osPhase()==="2","system shade pause");
+      await tapSystemMediaAction("Play");await until(()=>osPhase()==="3","system shade resume");
+      await delay(450);screenshot("native-media-notification");
+    } finally {
+      shell("cmd","statusbar","collapse");
+    }
+    shell("input","keyevent","3");shell("input","keyevent","223");
+    try {
+      await delay(2500);
+      assert.match(shell("dumpsys","power"),/mWakefulness=Asleep/);
+      assert.equal(osPhase(),"3");
+    } finally {
+      shell("input","keyevent","224");shell("wm","dismiss-keyguard");
+    }
     const blocks=shell("am","stack","list").split(/\n\s*\n/);
     const task=blocks.find(b=>b.includes(" "+pkg+"/"+pkg+".MainActivity bounds="));
     assert.ok(task && (task.match(/taskId=/g)||[]).length===1);
     const id=task.match(/RootTask id=(\d+)/)[1];shell("am","stack","remove",id);await delay(800);
-    assert.match(shell("dumpsys","media_session"),/state=PlaybackState \{state=3/);
+    assert.equal(osPhase(),"3");
     evaluate=await attach();await ready();
     await until(()=>evaluate('document.querySelector("#bottom-player")?.dataset.key==="test-local"'),"native session reattachment");checkSession();
     shell("su","0","am","broadcast","-a","android.media.AUDIO_BECOMING_NOISY","-p",pkg);await phase("paused");
