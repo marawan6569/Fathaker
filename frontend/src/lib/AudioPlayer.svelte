@@ -3,7 +3,12 @@
   import { onMount } from "svelte";
   import { hasPlayIntent, attach, playback, toggle, testTone, phaseLabel, stop, volume, mute } from "./playback";
   let element: HTMLAudioElement;
-  let expanded = $state(false);
+  let modalSeq = 0;
+  let expanded = $state<{ id: number; close: () => void }>();
+  function openExpanded() {
+    const id = ++modalSeq;
+    expanded = { id, close: () => { if (expanded?.id === id) expanded = undefined; } };
+  }
   let testing = $state(false);
   onMount(() => {
     testing = sessionStorage.getItem("fathaker-audio-test") === "1";
@@ -66,17 +71,17 @@
           class="ds-button ds-secondary"
           onclick={(e) => {
             e.currentTarget.closest("details")!.open = false;
-            expanded = true;
+            openExpanded();
           }}>توسيع المشغل</button
         ><button
           class="ds-button ds-secondary"
           onclick={() => {
             stop();
-            expanded = false;
+            expanded = undefined;
           }}>إغلاق المشغل</button
         >
       </div>
     </details>
   </aside>
-  {#if expanded}<ExpandedPlayer close={() => (expanded = false)} />{/if}
+  {#if expanded}{#key expanded.id}<ExpandedPlayer close={expanded.close} />{/key}{/if}
 {/if}

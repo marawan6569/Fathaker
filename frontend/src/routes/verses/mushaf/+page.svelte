@@ -26,7 +26,6 @@
   let first = $derived(rows[0]);
   let show = $state(false),
     saved = $state<number>(),
-    phrase = $state<number>(),
     message = $state("");
   let fontSize=$state(100);
   const target=$derived(fragment.match(/&ayah=(S\d+V\d+)$/)?.[1]);
@@ -34,7 +33,17 @@
     const el=document.getElementById(target);
     el?.scrollIntoView({block:"center"});el?.focus({preventScroll:true});
   }});
-  let related=$state<Verse>();
+  let modalSeq = 0;
+  let phrase = $state<{ id: number; phrase: number; close: () => void }>();
+  let related = $state<{ id: number; verse: Verse; close: () => void }>();
+  function openPhrase(value: number) {
+    const id = ++modalSeq;
+    phrase = { id, phrase: value, close: () => { if (phrase?.id === id) phrase = undefined; } };
+  }
+  function openRelated(verse: Verse) {
+    const id = ++modalSeq;
+    related = { id, verse, close: () => { if (related?.id === id) related = undefined; } };
+  }
   let touchX = 0,
     touchY = 0;
   onMount(() => {
@@ -66,7 +75,7 @@
   });
   function activateVerse(v: Verse, id?: number) {
     if (id !== undefined) {
-      phrase = id;
+      openPhrase(id);
       return;
     }
     if (!$catalog) return;
@@ -238,7 +247,7 @@
                     <span class="mushaf-ayah-marker"
                       ><span>{digits(v.number_in_surah)}</span></span
                     >
-                    {#if show && $catalog.phraseVerses.has(v.id)}<button class="ds-icon-button" aria-label={"متشابهات "+v.verse_pk} onclick={()=>related=v}><i class="fa-clone"></i></button>{/if}
+                    {#if show && $catalog.phraseVerses.has(v.id)}<button class="ds-icon-button" aria-label={"متشابهات "+v.verse_pk} onclick={()=>openRelated(v)}><i class="fa-clone"></i></button>{/if}
                   {/each}
                 </div>
               {/each}
@@ -290,10 +299,10 @@
     استخدم ← → للتنقل بين الصفحات | اضغط على الآية لسماعها
   </div>
 </div>
-{#if phrase !== undefined && $catalog}<Similar
+{#if phrase && $catalog}{#key phrase.id}<Similar
     book={$catalog}
-    {phrase}
-    close={() => (phrase = undefined)}
-  />{/if}
+    phrase={phrase.phrase}
+    close={phrase.close}
+  />{/key}{/if}
 
-{#if related && $catalog}<Similar book={$catalog} verse={related} close={()=>related=undefined}/>{/if}
+{#if related && $catalog}{#key related.id}<Similar book={$catalog} verse={related.verse} close={related.close}/>{/key}{/if}

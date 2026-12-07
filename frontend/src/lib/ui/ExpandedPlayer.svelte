@@ -19,7 +19,9 @@
   });
   function handleClose() {
     close();
-    opener?.focus?.({ preventScroll: true });
+    if (!document.querySelector("dialog[open]") && opener?.isConnected) {
+      opener.focus({ preventScroll: true });
+    }
   }
 </script>
 

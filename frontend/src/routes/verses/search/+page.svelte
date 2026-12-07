@@ -21,8 +21,13 @@
     limit = $state(6),
     finished = $state(0),
     error = $state(""),
-    term = $state(""),
-    selected = $state<Verse>();
+    term = $state("");
+  let modalSeq = 0;
+  let selected = $state<{ id: number; verse: Verse; close: () => void }>();
+  function openSelected(verse: Verse) {
+    const id = ++modalSeq;
+    selected = { id, verse, close: () => { if (selected?.id === id) selected = undefined; } };
+  }
   let worker: Worker | undefined,
     version = "",
     seq = 0;
@@ -230,7 +235,7 @@
           <div class="ds-result-actions">
             <button
               class="verse-mutashabihat-btn ds-button ds-secondary"
-              onclick={() => (selected = v)}>متشابهات</button
+              onclick={() => openSelected(v)}>متشابهات</button
             ><a
               class="ds-button ds-secondary ds-result-open"
               href={verseLink(v)}>في المصحف</a
@@ -243,8 +248,8 @@
       onclick={() => (limit += 6)}>المزيد من النتائج</button
     >{/if}
 </div>
-{#if selected && $catalog}<Similar
+{#if selected && $catalog}{#key selected.id}<Similar
     book={$catalog}
-    verse={selected}
-    close={() => (selected = undefined)}
-  />{/if}
+    verse={selected.verse}
+    close={selected.close}
+  />{/key}{/if}
