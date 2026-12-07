@@ -1,6 +1,6 @@
 # Fathaker V2 · architecture review
 
-The latest local implementation is covered by the [functional parity review](functional-parity.md#review-result) and [agent handoff](HANDOFF.md). The [foundation report](foundation.md) records the earlier infrastructure and data verification.
+The current local milestone is [Product Readiness and Mobile Integration](product-readiness.md). The [handoff](HANDOFF.md) records the implementation branch, evidence and review boundary. The [functional parity review](functional-parity.md#review-result) and [foundation report](foundation.md) cover earlier checkpoints. The architecture and future product direction below are historical planning material.
 
 **Review outcome.** The owner provisionally accepts Django/DRF, the monorepo split, SvelteKit/TypeScript with Nuxt fallback, Firebase Hosting, a local search worker and Capacitor with platform-owned audio. Web, installed PWA and Android lead delivery. iOS keeps the same content and playback contracts and has its own build, device and release gate. Existing URLs, APIs, migrations and visual identity are compatibility requirements. The next authorization requested is for disposable Phase 0 research and experiments.
 

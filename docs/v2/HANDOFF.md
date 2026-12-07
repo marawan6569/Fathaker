@@ -1,6 +1,23 @@
 # Fathaker V2 handoff
 
-Current local milestone is Product Readiness and Mobile Integration on `feature/fathaker-v2-product-readiness`, based on `f5c16c6`. Private evidence is in `~/fathaker-readiness-private/`.
+## Product Readiness and Mobile Integration
+
+The dedicated review worktree is `~/Documents/work/Fathaker-readiness` on `feature/fathaker-v2-product-readiness`. Its base is `f5c16c6827c2065781eb3be0e0d2553c2e9c483f`. The older worktrees are preserved. Stop here for owner visual review and physical-device qualification. The scope freeze covers reciter and riwayat expansion, Azkar, Tasbeeh, accounts and cloud sync.
+
+Open the [local preview](http://127.0.0.1:4185/), [comparison gallery](http://127.0.0.1:4189/), [product and verification report](product-readiness.md) and [APK installation, physical checklist and restart commands](android-acceptance.md). Private logs, snapshots of rendered interfaces and the debug APK are under `~/fathaker-readiness-private/`. The APK is `Fathaker-qualified-debug.apk`, 18,112,850 bytes, SHA-256 `12e01e014f5b91a97c96f4f4fb31f02edf805040b178ef63076e206f7230baf2`.
+
+All 604 pages and 340 ordered search comparisons passed offline on web and Android API 31. Django passed 55 tests on each of SQLite and PostgreSQL. The original database SHA-256 is `2e2eb2d1392b9d3ac7b7b3cf889c0c22afd02865d06f6255fcf5b42f0a962523`. The Android release variant remains blocked by the build dependency audit. Physical locked-screen audio, TalkBack, modern device behavior, the provisional package identity and redistribution rights need review. The local build uses a dedicated debug signature.
+
+| Local commit | Reviewed change |
+|---|---|
+| `485471c` | Arabic UI font delivery with preserved glyphs and shaping |
+| `b673b46` | Homepage, restored Django footer, library notices, PWA installation and settings |
+| `88dfd7c` | Isolated debug builder, Capacitor shell, private bundled storage and Media3 playback |
+| `d6c23d7` | Cross-tab installation, theme synchronization and credits |
+| `e353b19` | Shared exhaustive corpus checks and actual Android System UI playback controls |
+| `580f33b` | Verified dark-mode settings screenshot timing |
+| `98d5918` | Repeatable emulator swipe lock-screen play and pause with OS-session assertions |
+| Closing review commit | Device guide, screenshots and evidence index, checksums, handoff and review disposition. Resolve with `git rev-parse feature/fathaker-v2-product-readiness`. |
 
 **Previous review** — Functional Parity and Unified Audio. Use the [acceptance matrix, measurements and preview commands](functional-parity.md#review-result). The private preview runs on 127.0.0.1:4185 in the existing origin. Worktree `~/Documents/work/Fathaker-parity`, branch `feature/fathaker-v2-functional-parity`. Earlier checkpoint entries below are historical.
 
