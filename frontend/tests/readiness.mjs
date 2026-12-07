@@ -57,6 +57,15 @@ try {
   await ready(p);
   assert.equal(await p.getByRole("button",{name:"استئناف",exact:true}).count(),0);
   await capture(p,"web-settings-mobile");
+  await p.locator(".theme-toggle").click();
+  assert.equal(await p.locator(".settings select").inputValue(),"dark");
+  const peer=await context.newPage();
+  await peer.goto(origin+"/المكتبة/");await ready(peer);
+  await p.getByRole("button",{name:"إيقاف التحديثات التلقائية"}).click();
+  await peer.locator('#status[data-phase="paused"]').waitFor({state:"attached"});
+  await peer.getByRole("button",{name:"استئناف"}).click();
+  await p.locator('#status[data-phase="ready"]').waitFor({state:"attached"});
+  await peer.close();
   await p.goto(origin+"/");
   await ready(p);
   assert.equal(await p.locator(".library-notice").count(),0);

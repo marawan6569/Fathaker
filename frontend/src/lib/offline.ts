@@ -27,8 +27,13 @@ export function observeTabs() {
   if (typeof BroadcastChannel === "undefined") return cleanup;
   changes = new BroadcastChannel("fathaker-library");
   changes.onmessage = async ({ data }) => {
-    if (data === "pause" && (await read("personal", "paused"))) task?.abort();
-    await inspect();
+    if (data === "pause" && (await read("personal", "paused"))) {
+      task?.abort();
+      await inspect();
+      message("paused", "التنزيل متوقف");
+    } else if (data === "resume") {
+      if (!task) void refresh();
+    } else await inspect();
   };
   return () => {
     cleanup();
@@ -63,6 +68,7 @@ export async function pause() {
 export async function resume() {
   message("preparing", "جارٍ فحص المكتبة");
   await preference("paused", false);
+  changes?.postMessage("resume");
   if (task) rerun = true;
   else await refresh();
 }

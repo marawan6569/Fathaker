@@ -11,7 +11,12 @@
   onMount(() => {
     native = !!android();
     theme = localStorage.getItem("fathaker-theme") ?? "system";
+    const syncTheme = (event: StorageEvent) => {
+      if (event.key === "fathaker-theme") theme = event.newValue ?? "system";
+    };
+    window.addEventListener("storage",syncTheme);
     void navigator.storage?.estimate().then(s => used = Math.round((s.usage ?? 0) / 1048576));
+    return () => window.removeEventListener("storage",syncTheme);
   });
   function changeTheme(value: string) {
     theme = value;
@@ -35,5 +40,6 @@
 {#if $installPrompt || $iosInstructions}<section><h2>تثبيت التطبيق</h2>
 {#if $installPrompt}<button onclick={() => $installPrompt && installApp($installPrompt)}>تثبيت فذكر</button>
 {:else}<p>من قائمة المشاركة في سفاري اختر «إضافة إلى الشاشة الرئيسية».</p>{/if}</section>{/if}
-{#if native}<section><h2>عن فذكر</h2><BrandInfo /></section>{/if}
+{#if native}<section><h2>عن فذكر</h2><BrandInfo />
+<p><a href="/brand/fonts/notosansarabic-OFL.txt">ترخيص خط الواجهة</a> · <a href="/brand/fonts/amiriquran-OFL.txt">ترخيص خط المصحف</a> · <a href="/brand/social/LICENSE.txt">تراخيص أيقونات التواصل</a></p></section>{/if}
 </div>

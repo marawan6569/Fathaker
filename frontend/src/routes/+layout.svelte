@@ -32,6 +32,7 @@
     void preference("theme", value);
     try {
       localStorage.setItem("fathaker-theme", value);
+      window.dispatchEvent(new StorageEvent("storage",{key:"fathaker-theme",newValue:value}));
     } catch {
       /* IndexedDB also stores this preference. */
     }
@@ -56,6 +57,8 @@
     const stop = observeTabs();
     const timer = setTimeout(refresh, 50);
     window.addEventListener("online", refresh);
+    const connection = (navigator as Navigator & {connection?: EventTarget}).connection;
+    connection?.addEventListener?.("change", refresh);
     return () => {
       stop();
       stopInstall();
@@ -63,6 +66,7 @@
       scheme.removeEventListener("change", updateScheme);
       clearTimeout(timer);
       window.removeEventListener("online", refresh);
+      connection?.removeEventListener?.("change", refresh);
     };
   });
 </script>
