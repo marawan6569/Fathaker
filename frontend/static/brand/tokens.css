@@ -1,5 +1,5 @@
 /* Fathaker foundations. Shared with design-tokens.json. */
-@font-face { font-family: 'Noto Sans Arabic'; src: url('./fonts/NotoSansArabic.ttf') format('truetype'); font-style: normal; font-weight: 100 900; font-display: swap; }
+@font-face { font-family: 'Noto Sans Arabic'; src: url('./fonts/NotoSansArabic.woff2') format('woff2'); font-style: normal; font-weight: 100 900; font-display: swap; }
 @font-face { font-family: 'Amiri Quran'; src: url('./fonts/AmiriQuran-Regular.ttf') format('truetype'); font-style: normal; font-weight: 400; font-display: swap; }
 :root {
   --color-canvas: #F7F8F5;
