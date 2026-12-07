@@ -1,3 +1,4 @@
+import { android } from "./platform";
 import { writable } from "svelte/store";
 import { openLibrary } from "./db";
 import { play } from "./playback";
@@ -52,9 +53,11 @@ export async function favorite(id: number) {
 export const stationPath = (s: Station) =>
   "/radio/" + encodeURIComponent(s.slug) + "/";
 export async function shareStation(s: Station) {
-  const url = new URL(stationPath(s), location.origin).href;
+  const native = android();
+  const url = new URL(stationPath(s), native ? "https://fathaker.com" : location.origin).href;
   try {
-    if (navigator.share) await navigator.share({ title: s.name, url });
+    if (native) await native.Plugins.FathakerDevice.share({url});
+    else if (navigator.share) await navigator.share({ title: s.name, url });
     else {
       await navigator.clipboard.writeText(url);
       return "تم نسخ الرابط";

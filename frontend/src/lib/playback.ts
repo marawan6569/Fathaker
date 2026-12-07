@@ -1,9 +1,18 @@
+import { android } from "./platform";
+import { AndroidAudioController } from "./nativeAudio";
 import {readable,writable} from "svelte/store";
 import { AudioController,idle,type PlayerState,type Track } from "./audio";
 export const playback=writable<PlayerState>({...idle});
-let engine:AudioController | undefined;
+type Controller = Pick<AudioController, "select" | "toggle" | "stop" | "volume" | "mute" | "dispose">;
+let engine: Controller | undefined;
 export const phaseLabel: Record<PlayerState["phase"],string>={idle:"",loading:"جارٍ الاتصال",playing:"قيد التشغيل",paused:"متوقف مؤقتاً",buffering:"جارٍ تحميل الصوت",interrupted:"انقطع التشغيل",failed:"تعذر التشغيل",ended:"انتهى التسجيل"};
 export function attach(element:HTMLAudioElement){
+  const native = android();
+  if (native) {
+    const controller = new AndroidAudioController(native.Plugins.FathakerAudio, playback.set);
+    engine = controller;
+    return () => { controller.dispose(); engine = undefined; };
+  }
   const session=navigator.mediaSession;
   const actions:MediaSessionAction[]=[];
   let previousKey:string|undefined;
@@ -16,7 +25,7 @@ export function attach(element:HTMLAudioElement){
     if(s.key!==previousKey){
       previousKey=s.key;
       if(typeof MediaMetadata!=="undefined")session.metadata=s.key?new MediaMetadata({title:s.title,album:"فذكر",artwork:[{src:s.artwork||"/brand/apple-touch-icon.png"}]}):null;
-      handle("seekto",s.mode==="recording"?(e)=>engine?.seek(e.seekTime??0):null);
+      handle("seekto",s.mode==="recording"?(e)=>web.seek(e.seekTime??0):null);
       try{session.setPositionState?.();}catch{/* Optional API. */}
     }
     session.playbackState=!s.key?"none":s.playing?"playing":"paused";
@@ -24,9 +33,10 @@ export function attach(element:HTMLAudioElement){
       try{session.setPositionState?.({duration:s.duration,position:s.position,playbackRate:1});}catch{/* A changing duration may invalidate a position sample. */}
     }
   };
-  engine=new AudioController(element,update,()=>navigator.onLine,location.origin);
-  handle("play",()=>engine?.resume());handle("pause",()=>engine?.pause());handle("stop",()=>engine?.stop());
-  const changed=()=>engine?.connectivity();
+  const web=new AudioController(element,update,()=>navigator.onLine,location.origin);
+  engine=web;
+  handle("play",()=>web.resume());handle("pause",()=>web.pause());handle("stop",()=>engine?.stop());
+  const changed=()=>web.connectivity();
   window.addEventListener("online",changed);window.addEventListener("offline",changed);
   return ()=>{window.removeEventListener("online",changed);window.removeEventListener("offline",changed);
     engine?.dispose();engine=undefined;for(const action of actions)handle(action,null);};

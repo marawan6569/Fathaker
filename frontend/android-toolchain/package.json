@@ -1,0 +1,12 @@
+{
+  "name": "fathaker-android-builder",
+  "version": "0.0.1",
+  "private": true,
+  "dependencies": {
+    "@capacitor/core": "7.6.11",
+    "@capacitor/android": "7.6.11"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "7.6.11"
+  }
+}
