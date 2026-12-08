@@ -258,13 +258,15 @@ dialog.category-sheet .ds-tag-options .ds-chip {
   font-family: var(--font-ui);
 }
 .mushaf-verse-end-group .mushaf-ayah-marker::before {
-  content: "۝";
+  content: "";
   position: absolute;
-  font-family: var(--font-quran);
-  font-size: 32px;
-  line-height: 1;
-  color: var(--color-primary);
-  opacity: 0.85;
+  inset: 0;
+  background: var(--color-primary);
+  opacity: 0.88;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36' fill='none' stroke='%23000' stroke-width='1.55' stroke-linejoin='round'%3E%3Ccircle cx='18' cy='18' r='11.2'/%3E%3Cpath d='M34 18L29.8 13.1L29.3 6.7L22.9 6.2L18 2L13.1 6.2L6.7 6.7L6.2 13.1L2 18L6.2 22.9L6.7 29.3L13.1 29.8L18 34L22.9 29.8L29.3 29.3L29.8 22.9Z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36' fill='none' stroke='%23000' stroke-width='1.55' stroke-linejoin='round'%3E%3Ccircle cx='18' cy='18' r='11.2'/%3E%3Cpath d='M34 18L29.8 13.1L29.3 6.7L22.9 6.2L18 2L13.1 6.2L6.7 6.7L6.2 13.1L2 18L6.2 22.9L6.7 29.3L13.1 29.8L18 34L22.9 29.8L29.3 29.3L29.8 22.9Z'/%3E%3C/svg%3E")
+    center / contain no-repeat;
 }
 .mushaf-verse-end-group .mushaf-ayah-marker > span {
   position: relative;
@@ -272,7 +274,7 @@ dialog.category-sheet .ds-tag-options .ds-chip {
   font-size: 11.5px;
   font-weight: 700;
   line-height: 1;
-  margin-top: 0;
+  transform: translateY(0.5px);
   color: var(--color-reading-ink);
 }
 .mushaf-verse-end-group .mushaf-ayah-marker.three-digits > span {
