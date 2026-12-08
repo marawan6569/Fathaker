@@ -98,12 +98,10 @@ try {
         !window.initialAudio.paused,
     ),
   );
-  await p.getByLabel("خيارات المشغل").click();
-  await p.getByRole("button", { name: "توسيع المشغل" }).click();
+  await p.getByRole("button", { name: "توسيع المشغل", exact: true }).click();
   await p.getByRole("dialog").waitFor();
   await p.keyboard.press("Escape");
-  await p.getByLabel("خيارات المشغل").click();
-  await p.getByRole("button", { name: "إغلاق المشغل" }).click();
+  await p.getByRole("button", { name: "إغلاق المشغل", exact: true }).click();
   await p.locator("#search-text").fill("الرحمن");
   await p.locator("#search-btn").click();
   await p.locator(".ds-result").first().waitFor();

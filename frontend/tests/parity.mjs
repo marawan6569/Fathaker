@@ -179,8 +179,7 @@ try {
   await card(first).getByRole("link",{name:first.name,exact:true}).click();
   await p.locator(".detail-stats").waitFor();
   await p.screenshot({animations:"disabled",path:path.join(out,"station-playing-desktop.png")});
-  await p.getByLabel("خيارات المشغل").click();
-  await p.getByRole("button",{name:"توسيع المشغل"}).click();
+  await p.getByRole("button",{name:"توسيع المشغل",exact:true}).click();
   await p.getByRole("dialog").waitFor();
   await p.screenshot({animations:"disabled",path:path.join(out,"expanded-player-desktop.png")});
   await p.keyboard.press("Escape");

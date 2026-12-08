@@ -186,9 +186,8 @@ try{
     await click("dialog[open] .mutashabihat-occ:not(.current) a");
     const targetPk=relatedHref.slice(relatedHref.lastIndexOf("=")+1);
     await until(()=>evaluate('!!document.getElementById('+JSON.stringify(targetPk)+')'),"mutashabihat navigation");
-    // Dismiss bottom player via player options
-    await click(".ds-player-options summary");
-    await evaluate('[...document.querySelectorAll(".ds-player-options button")].find(b=>b.textContent.includes("إغلاق المشغل")).click()');
+    // Dismiss bottom player via direct close button
+    await click('#bottom-player button[aria-label="إغلاق المشغل"]');
     await until(()=>evaluate('!document.querySelector("#bottom-player")'),"dismissed offline player");
 
     // 2. Online UI ayah selection (full 6,236-verse reader path), switching from active playback, rapid taps, surah listen, background/resume
