@@ -244,10 +244,25 @@
                     >{#if v.is_sajda}<span class="mushaf-sajda-marker"
                         >سجدة</span
                       >{/if}
-                    <span class="mushaf-ayah-marker"
-                      ><span>{digits(v.number_in_surah)}</span></span
+                    <span class="mushaf-verse-end-group"
+                      ><span
+                        class="mushaf-ayah-marker"
+                        class:three-digits={v.number_in_surah >= 100}
+                        ><span>{digits(v.number_in_surah)}</span></span
+                      >{#if show && $catalog.phraseVerses.has(v.id)}<button
+                          type="button"
+                          class="mushaf-similar-btn"
+                          aria-label={"متشابهات " + v.verse_pk}
+                          title="متشابهات الآية"
+                          onclick={(e) => {
+                            e.stopPropagation();
+                            openRelated(v);
+                          }}
+                          ><span class="mushaf-similar-pill" aria-hidden="true"
+                            ><i class="fa-clone"></i></span
+                          ></button
+                        >{/if}</span
                     >
-                    {#if show && $catalog.phraseVerses.has(v.id)}<button class="ds-icon-button" aria-label={"متشابهات "+v.verse_pk} onclick={()=>openRelated(v)}><i class="fa-clone"></i></button>{/if}
                   {/each}
                 </div>
               {/each}
