@@ -126,6 +126,100 @@ dialog.similar-sheet[open] {
   flex-direction: column;
   overflow: hidden;
 }
+dialog.category-sheet {
+  position: fixed;
+  inset: auto 0 0 0;
+  margin: auto 0 0 0;
+  width: 100%;
+  max-width: none;
+  max-height: min(82dvh, 620px);
+  padding: 0;
+  border: 0;
+  border-top: 1px solid var(--color-border);
+  border-radius: 20px 20px 0 0;
+  background: var(--color-surface);
+  color: var(--color-ink);
+  box-shadow: 0 -10px 32px rgb(0 0 0 / 0.22);
+}
+dialog.category-sheet::backdrop {
+  background: rgb(0 0 0 / 0.5);
+  backdrop-filter: blur(3px);
+}
+dialog.category-sheet[open] {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.category-sheet-handle {
+  width: 40px;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--color-border);
+  margin: 10px auto 2px;
+  flex: 0 0 auto;
+}
+.category-sheet-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px 12px;
+  border-bottom: 1px solid var(--color-border);
+  flex: 0 0 auto;
+}
+.category-sheet-header h2 {
+  font-size: 16px;
+  font-weight: 700;
+  margin: 0;
+  color: var(--color-ink);
+}
+.category-sheet-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.category-sheet-clear {
+  min-height: 44px;
+  padding: 6px 10px;
+  font-size: 13px;
+  color: var(--color-primary);
+}
+.category-sheet-close {
+  width: 44px;
+  height: 44px;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 10px;
+  color: var(--color-ink);
+}
+.category-sheet-body {
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 16px 16px max(20px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+dialog.category-sheet .ds-tag-options .ds-chip {
+  min-height: 44px;
+  padding: 8px 14px;
+  font-size: 13.5px;
+}
+@media (max-height: 480px) {
+  dialog.category-sheet {
+    max-height: 92dvh;
+  }
+  .category-sheet-handle {
+    display: none;
+  }
+  .category-sheet-header {
+    padding: 6px 14px 8px;
+  }
+  .category-sheet-body {
+    padding: 12px 14px max(14px, env(safe-area-inset-bottom));
+    gap: 12px;
+  }
+}
 @media (max-width: 767.98px) {
   dialog.similar-sheet {
     max-width: 98vw;
