@@ -27,11 +27,11 @@ Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fa
 - **Physical Android acceptance (owner confirmed):** The owner physically tested the reader-fix debug APK (`df6e3ea3294cc00cc44945225b3c91a50b15ef6669d8c8c84862556447fd685d`) and confirmed the application no longer freezes when selecting an ayah. The remaining legacy audio-provider availability issue is known and deferred until the future Quran audio redesign.
 - **Previously accepted items:** The improved Android splash screen and Android notification/lock-screen media artwork remain approved (re-verified on API 31 with `ARTWORK_CHECK=1`).
 
-## Priority 2 · Approved UI/UX Implementation & Live Audit Tracker (awaiting owner review — NOT pushed)
+## Priority 2 · Approved UI/UX Implementation & Live Audit Tracker (COMPLETE — checkpointed on `origin/v2`)
 
-**Scope:** Implemented all 18 owner-approved UI/UX audit findings (`UI-001`, `UI-002`, `UI-003`, `UI-005`, `UI-007`, `UI-008`, `UI-009`, `UI-010`, `UI-011`, `UI-013`, `UI-014`, `UI-016`, `UI-017`, `UI-018`, `UI-019`, `UI-020`, `UI-021`, `UI-022`) and all 4 authorized functional defects (`BUG-001`, `BUG-002`, `BUG-003`, `BUG-004`) from audit baseline `30ca6f50db753296bcc7c672ea04603df5febd76`. Four deferred proposals (`UI-004`, `UI-006`, `UI-012`, `UI-015`) remain intentionally unimplemented for further owner discussion.
+**Scope:** Implemented the initial 18 owner-approved UI/UX audit findings (`UI-001`, `UI-002`, `UI-003`, `UI-005`, `UI-007`, `UI-008`, `UI-009`, `UI-010`, `UI-011`, `UI-013`, `UI-014`, `UI-016`, `UI-017`, `UI-018`, `UI-019`, `UI-020`, `UI-021`, `UI-022`) and all 4 authorized functional defects (`BUG-001`, `BUG-002`, `BUG-003`, `BUG-004`) from audit baseline `30ca6f50db753296bcc7c672ea04603df5febd76`. The remaining four proposals (`UI-004`, `UI-006`, `UI-012`, `UI-015`) were subsequently approved with revised specifications and completed under Priority 3 below.
 
-**Local commit ledger on `v2` (unpushed, ahead of `origin/v2`):**
+**Commit ledger on `v2` (Batches A–D+):**
 - `41c0b2ad93bf21b9f7454bf39d7b698319b14d13` — Batch A: centralized popover dismissal (`BUG-001`), `#restore-reading` ID (`BUG-002`), legacy hardcoded CSS neutralization (`BUG-003`), Expanded Player favorite sync (`BUG-004`), Mutashabihat dark/light theme & Arabic heading (`UI-001`), Expanded Player contrast/sliders/landscape layout (`UI-002`).
 - `f7c205ac27601e713599a5c61d8c4b9c55bdb3c2` — Batch B: compact flexible headers (`UI-010`), unified Settings & 3-option segmented theme selector (`UI-013`), `>=44px` web / `>=48dp` native touch targets (`UI-014`), Android status/navigation bar theme sync & high-contrast `currentColor` Home icon (`UI-017`), balanced footer omitting empty column (`UI-018`), dialog-level focus + opener restoration & rounded circular focus rings (`UI-021`).
 - `6f754a9b349c105f995efa1c3a27ac89424da788` — Batch C: reduced mobile/landscape chrome (`UI-003`), centered 760px single-row Mushaf toolbar with viewport-bounded popovers (`UI-005`), 2+1 Mushaf saved-reading action grid (`UI-007`), OS `WindowInsetsCompat.Type.ime()` Android soft-keyboard hiding of bottom nav & compact player without interrupting playback (`UI-008`), uniform 44px Search segmented controls (`UI-009`), symmetrical RTL pagination & Arabic-Indic digits (`UI-016`), compact Search result cards (`UI-022`).
@@ -41,17 +41,23 @@ Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fa
 **Verification (commit `05735fc51b0e1bc47b272a0bb74867f98c1a381b`):**
 - Frontend neutral & unit: `npm run check` (0 errors/warnings), `npm test` (9/9 PASS), `npm run build`, `npm run test:pwa`, `WEB_LOCKS=1 npm run test:pwa` — all PASS.
 - Private real-content web: `WEB_LOCKS=1 ORACLE_FILE=... npm run test:pwa` (340 oracles, 163 station routes), `tests/parity.mjs`, `tests/readiness.mjs`, `tests/private-ui.mjs` (0 overflows, 0 browser errors), and `tests/corpus-pages.mjs` (604 pages, 6,236 verses, 114 surah headings, 340 offline ordered comparisons) — all PASS.
-- 10-viewport × 6-route × 2-theme steady-state web audit (120 runs) + interactive modal checks: 0 horizontal overflows, 0 genuine steady-state WCAG contrast failures, 0 undersized (`<44px`) touch targets on Home, Mushaf, Search, Radio Detail, Settings, and Mutashabihat; `BUG-001`..`BUG-004` all verified PASS; deferred `UI-004`, `UI-006`, `UI-012`, `UI-015` verified untouched.
+- 10-viewport × 6-route × 2-theme steady-state web audit (120 runs) + interactive modal checks: 0 horizontal overflows, 0 genuine steady-state WCAG contrast failures, 0 undersized (`<44px`) touch targets on Home, Mushaf, Search, Radio Detail, Settings, and Mutashabihat; `BUG-001`..`BUG-004` all verified PASS.
 - Private debug APK (built via isolated `frontend/android-toolchain/build-debug.sh`, APK signature v1/v2 verified): 18,067,749 bytes, SHA-256 `cfb4c06e06013c8645c7d1169700b616ebb482bd34b78ce445eb8c12a641098a` (path and preview/report URLs in gitignored `HANDOFF.local.md`).
 - API 31 emulator (`emulator-5594`, WebView 91) full suite (`--fresh`, `ARTWORK_CHECK=1`, `CHECK_PUBLIC_MEDIA=1`, `FOCUS_PROBE=1`, `LOCKSCREEN_CHECK=1`, 604 pages + 340 oracles): **9/9 PASS** (`offlineFirstMs: 67`, `onlineFirstMs: 322`, `rapidMs: 384`, `surahMs: 199`, `resumeMs: 174`, `radioToAyahMs: 202`). Android UI audit verified Gboard IME hiding/restoring nav & player while playback stays active, synced light/dark status bars, high-contrast dark Home icon, +188dp Mushaf portrait reading space, and landscape Mushaf visibility.
 - Backend tests UNRUN (no backend files modified). Original database SHA-256 unchanged (`2e2eb2d1392b9d3ac7b7b3cf889c0c22afd02865d06f6255fcf5b42f0a962523`).
-- **Open gates before push / physical rollout:** Owner visual & functional review of the live tracker and preview, physical Android device acceptance (including IME across OEM/hardware keyboards, system bars/notches, touch ergonomics, splash, artwork, reader responsiveness), iOS Safari verification, and live screen-reader (TalkBack/VoiceOver/NVDA) review. Do NOT push `v2` or install on a physical phone without explicit owner approval.
 
-## Priority 3 · Final Responsive UI/UX Polish (`UI-006`, `UI-012`, `UI-004`, `UI-015` — awaiting owner review, NOT pushed)
+## Priority 3 · Final Responsive UI/UX Polish (`UI-006`, `UI-012`, `UI-004`, `UI-015` — COMPLETE & Closed)
 
-**Scope:** Implemented all four remaining previously deferred findings according to the owner's revised approved specifications (superseding the original audit mockups where revised), preserving all 18 prior UI/UX improvements and 4 functional bug fixes. All 22 findings and 4 bugs are now implemented locally on `v2` with zero remaining deferred UI/UX items.
+**Milestone closure status:**
+- **UI/UX implementation milestone:** **COMPLETE** (all 22/22 audit findings implemented and all 4/4 authorized functional bugs resolved).
+- **Owner approval:** **Accepted for milestone closure and continued development** (explicitly authorized for GitHub checkpoint push to `origin/v2` only).
+- **Automated verification:** Preserved as recorded below (web/PWA + Android API 31 emulator PASS; backend tests UNRUN since no backend files changed).
+- **Outstanding physical-device and accessibility qualification:** **OPEN** (physical Android OEM keyboards/notches/edge-to-edge/touch ergonomics, physical iOS Safari/PWA, and live TalkBack/VoiceOver/NVDA screen-reader audits remain untested).
+- **Public-release qualification:** **NOT APPROVED** (do not merge into `main`, deploy, or create a production release).
 
-**Additional local commits on `v2` (unpushed, ahead of `origin/v2`):**
+**Scope:** Implemented all four remaining previously deferred findings according to the owner's revised approved specifications (superseding the original audit mockups where revised), preserving all 18 prior UI/UX improvements and 4 functional bug fixes.
+
+**Additional commits on `v2` (Batches E–G+):**
 - `db14ada04d7af99ef4a9fe08bf2fde94315f1e20` — Batch E (`UI-006`): compact persistent audio player (62px mobile/Android, 68px desktop, 58px landscape), station artwork / Quran book icon / theme-adaptive Fathaker brand fallback, clickable artwork+title expand area with chevron cue, direct 44×44px Play/Pause and Close/Stop buttons (removing 2-tap options popover), distinct live radio vs recorded recitation status with semantic error styling, desktop Volume & Expand buttons, `body:has(#bottom-player)` layout clearance for main content and footer/social links, visible on Radio Detail, and hidden during Android IME while playback continues.
 - `e22fec60d9e3bd0a0929cf38120f5a16597bfcc5` — Batch F (`UI-012`, `UI-004`): natural-height denser radio station cards (172px desktop / 153px mobile web / 152dp Android, 52/48px artwork, full untruncated titles on desktop/tablet, 3-line readable wrap on constrained mobile including the 92-char longest station, 44×44px Share/Like/Play action row); responsive Radio Categories & Tags filter switching between a viewport-bounded scrollable desktop/tablet popover (`480×480px`) and native `<dialog class="category-sheet">` modal bottom sheet on mobile/PWA/landscape/Android with separated `التصنيفات` (9) & `الوسوم` (21), 44px chips, non-overlapping trigger chip, single-tap filtering, safe-area padding, and Escape/backdrop/Android Back dismissal with focus restoration.
 - `e59ab79267dcddf17ae2ee22c1f25fc92428200e` — Batch G (`UI-015`): byte-faithful Quran text preserved untouched; post-verse `.mushaf-ayah-marker` and separate compact `.mushaf-similar-btn` grouped inside nowrap `.mushaf-verse-end-group` (preventing orphan line breaks); bulky 48×48px gray Mutashabihat button replaced with subtle 24×24px warm-terracotta badge inside a 34×34px non-overlapping inline hit area with `stopPropagation()` interaction isolation.
@@ -63,9 +69,20 @@ Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fa
 - 10-viewport × 6-route × 2-theme web audit (`web_after.json`, 120 runs) + interactive modal/sheet/player/Mushaf checks: **0 horizontal overflows**, **0 steady-state WCAG contrast failures**, **0 undersized (`<44px`) touch targets across ALL 6 routes** (`home`, `mushaf`, `search`, `radio`, `radio-detail`, `settings`); footer & all 5 social links clear both fixed mobile nav and active 62px compact player (`footerBottom=656 <= playerTop=670`); `UI-015` 0 overlaps on Page 2 & Page 604 with verified tap isolation (`similarDidNotTriggerAudio=true`, `verseDidNotOpenDialog=true`, `immediateReopenOk=true`).
 - Private debug APK (built via isolated `frontend/android-toolchain/build-debug.sh`, APK signature v1/v2 verified): `18,073,564` bytes, SHA-256 `edaf69ce88c935d73b007942fe17b333f250b8d32cdbefac8ae111a4222501b0` (path and loopback preview/tracker URLs in gitignored `HANDOFF.local.md`; prior `polish/`, `reader-fix/`, and `ui-impl/` APKs preserved intact).
 - API 31 emulator (`emulator-5594`, WebView 91) full suite (`--fresh`, `ARTWORK_CHECK=1`, `CHECK_PUBLIC_MEDIA=1`, `FOCUS_PROBE=1`, `LOCKSCREEN_CHECK=1`, 340 oracles): **9/9 PASS** (`offlineFirstMs: 222`, `onlineFirstMs: 350`, `rapidMs: 223`, `surahMs: 201`, `resumeMs: 190`, `radioToAyahMs: 444`). Android UI audit (`android_after.json`) verified 62dp compact player, 152dp compact cards, 360×578dp CategorySheet with Android Back dismissal + focus restoration, 34dp centered geometric ayah rosette + 24dp Mutashabihat pill with 0 overlaps, and Gboard IME hiding/restoring nav & compact player without interrupting Media3 playback.
-- Live interactive implementation tracker updated to all 22/22 Three-Way Visual Comparisons (explicitly distinguishing Original Audit Mockup vs Revised Approved Spec vs Implemented result for `UI-004`, `UI-006`, `UI-012`, `UI-015`; all 22 Owner Acceptance states remain `Awaiting owner review`).
+- Live interactive implementation tracker updated for milestone closure (all 22/22 Three-Way Visual Comparisons preserved with Revised Approved Specs for `UI-004`, `UI-006`, `UI-012`, `UI-015`; automated partial verification and open physical/accessibility/public-release gates preserved accurately).
 - Backend tests UNRUN (no backend files modified). Original database SHA-256 unchanged (`2e2eb2d1392b9d3ac7b7b3cf889c0c22afd02865d06f6255fcf5b42f0a962523`).
-- **Owner review & push gate:** Do NOT push `v2`, merge, deploy, or install on a physical phone until owner visual/functional acceptance is explicitly given.
+
+## Next Planned Milestone · Quran Core Engine — Resource Discovery, Data Integrity & Architecture Research
+
+**Status:** Planned (not started; research and prototyping only, pending separate instructions and architecture approval). QUL resources have **not** been extracted, imported, or committed in this checkpoint.
+
+**Intended scope:**
+- Analysis of the downloaded QUL resource bundle.
+- Investigation of missing Mutashabihat relationships and shifted highlighting ranges.
+- Independent proposal for redesigned Quran-related Django models.
+- Investigation of word-level identity and script alignment.
+- Isolated QPC V2 and Digital Khatt Mushaf rendering experiments.
+- Offline content architecture and migration research.
 
 ## Architecture and verification
 
@@ -82,4 +99,4 @@ Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fa
 
 ## Release gates
 
-Capacitor CLI archive-extraction dependency audit, remaining physical Android qualification, iOS qualification, legacy recitation provider failures, unresolved Mutashabihat alignment conventions, and applicable media and font redistribution rights. Use the existing isolated Android debug builder. Production main remains the production line.
+Public-release qualification remains **NOT APPROVED**. Preserved release gates: Capacitor CLI archive-extraction dependency audit, remaining physical Android qualification, live accessibility testing (TalkBack/VoiceOver/NVDA), iOS qualification, legacy Quran recitation provider availability, native queue independence from WebView lifecycle, Mutashabihat data integrity & alignment issues (missing relationships and shifted highlighting ranges), and applicable media and font redistribution rights. Use the existing isolated Android debug builder. Production `main` remains the production line.
