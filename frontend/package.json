@@ -10,7 +10,7 @@
     "dev": "node scripts/prepare.mjs && vite dev",
     "check": "node scripts/prepare.mjs && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "build": "node scripts/build.mjs",
-    "test": "node --test tests/search.mjs tests/audio.mjs",
+    "test": "node --test tests/search.mjs tests/audio.mjs tests/mushaf.mjs",
     "test:pwa": "node tests/browser.mjs",
     "preview": "python3 -m http.server 4173 --bind 127.0.0.1 --directory build"
   },
