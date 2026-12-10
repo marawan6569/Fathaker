@@ -1,4 +1,4 @@
-"""Domain exceptions for Fathaker V2 Quran Core Phase 1."""
+"""Domain exceptions for Fathaker V2 Quran Core."""
 
 
 class QuranCoreError(Exception):
@@ -27,3 +27,19 @@ class SourceVersionConflictError(QuranCoreError):
 
 class FoundationImportError(QuranCoreError):
     """Raised when staging, parsing, or importing QUL foundation data fails."""
+
+
+class ScriptImportError(QuranCoreError):
+    """Raised when staging, parsing, or importing Quran script representations fails."""
+
+
+class ScriptIntegrityError(QuranCoreError):
+    """Raised when imported Quran script representations fail exhaustive integrity checks."""
+
+
+class FontCompatibilityError(QuranCoreError):
+    """Raised when script/font compatibility verification fails or detects missing glyphs."""
+
+
+class SearchProfileError(QuranCoreError):
+    """Raised when building, querying, or verifying Quran search profiles fails."""

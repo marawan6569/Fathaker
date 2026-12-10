@@ -1,4 +1,4 @@
-"""Phase 1 foundational models for Fathaker V2 Quran Core (Option C architecture)."""
+"""Foundational and Phase 2 script/search models for Fathaker V2 Quran Core."""
 
 from __future__ import annotations
 
@@ -1116,6 +1116,18 @@ class ContentRelease(models.Model):
         related_name="releases",
         blank=True,
     )
+    pinned_script_variants = models.ManyToManyField(
+        "ScriptVariant",
+        through="ContentReleaseScriptVariant",
+        related_name="releases",
+        blank=True,
+    )
+    pinned_search_profiles = models.ManyToManyField(
+        "SearchProfileVersion",
+        through="ContentReleaseSearchProfile",
+        related_name="releases",
+        blank=True,
+    )
     input_manifest_json = models.JSONField(default=dict, blank=True)
     manifest_sha256 = models.CharField(max_length=64, blank=True, default="")
     validation_report_json = models.JSONField(default=dict, blank=True)
@@ -1193,12 +1205,37 @@ class ContentRelease(models.Model):
             }
             for pin in self.asset_pack_pins.order_by("pack_code", "asset_pack_id")
         ]
+        script_variants = [
+            {
+                "script_code": pin.script_code,
+                "script_variant_id": pin.script_variant_id,
+                "version": pin.pinned_script_version,
+                "content_sha256": pin.pinned_content_sha256,
+                "source_archive_sha256": pin.pinned_source_archive_sha256,
+                "distribution_eligible": pin.pinned_distribution_eligible,
+                "compatible_fonts": pin.pinned_compatible_fonts_json,
+            }
+            for pin in self.script_variant_pins.order_by("script_code", "script_variant_id")
+        ]
+        search_profiles = [
+            {
+                "profile_code": pin.profile_code,
+                "search_profile_version_id": pin.search_profile_version_id,
+                "version": pin.pinned_version,
+                "algorithm_version": pin.pinned_algorithm_version,
+                "profile_sha256": pin.pinned_profile_sha256,
+                "script_content_sha256": pin.pinned_script_content_sha256,
+            }
+            for pin in self.search_profile_pins.order_by("profile_code", "search_profile_version_id")
+        ]
         return {
             "schema_version": self.schema_version,
             "corpus_code": self.corpus.code,
             "sources": sources,
             "corrections": corrections,
             "asset_packs": asset_packs,
+            "script_variants": script_variants,
+            "search_profiles": search_profiles,
         }
 
     def save(self, *args, **kwargs):
@@ -1435,3 +1472,948 @@ class ReleaseChannel(models.Model):
     def __str__(self) -> str:
         active = self.active_release.release_id if self.active_release_id else "unset"
         return f"{self.code} -> {active}"
+
+
+# =====================================================================
+# D. PHASE 2 — QURAN SCRIPTS, FONT COMPATIBILITY & DERIVED SEARCH PROFILES
+# =====================================================================
+
+
+class ScriptVariantQuerySet(models.QuerySet):
+    """Blocks bulk updates to immutable fields and bulk deletes on validated/pinned ScriptVariants."""
+
+    IMMUTABLE_KEYS = frozenset({
+        "corpus",
+        "corpus_id",
+        "code",
+        "version",
+        "source_version",
+        "source_version_id",
+        "import_batch",
+        "import_batch_id",
+        "encoding_kind",
+        "unicode_policy",
+        "token_join_separator",
+        "end_marker_has_ornament",
+        "token_count",
+        "content_sha256",
+    })
+
+    def _has_locked_or_validated(self) -> bool:
+        return self.filter(
+            Q(validation_status="validated")
+            | Q(release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+        ).exists()
+
+    def update(self, **kwargs):
+        if self.IMMUTABLE_KEYS.intersection(kwargs.keys()) and self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot bulk-update immutable fields on a validated or release-pinned ScriptVariant."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        if self.IMMUTABLE_KEYS.intersection(fields):
+            pks = [obj.pk for obj in objs if obj.pk is not None]
+            if pks and ScriptVariant.objects.filter(pk__in=pks)._has_locked_or_validated():
+                raise ImmutableRecordError(
+                    "Cannot bulk-update immutable fields on a validated or release-pinned ScriptVariant."
+                )
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        if self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot delete a validated or release-pinned ScriptVariant."
+            )
+        return super().delete()
+
+
+class ScriptFontCompatibilityQuerySet(models.QuerySet):
+    """Blocks bulk mutations/deletes when ScriptVariant or AssetPack is pinned in a locked release."""
+
+    def _has_locked(self) -> bool:
+        return self.filter(
+            Q(script_variant__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+            | Q(font_pack__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+        ).exists()
+
+    def update(self, **kwargs):
+        if self._has_locked():
+            raise ImmutableRecordError(
+                "Cannot bulk-update ScriptFontCompatibility entries pinned by a locked ContentRelease."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        pks = [obj.pk for obj in objs if obj.pk is not None]
+        if pks and ScriptFontCompatibility.objects.filter(pk__in=pks)._has_locked():
+            raise ImmutableRecordError(
+                "Cannot bulk-update ScriptFontCompatibility entries pinned by a locked ContentRelease."
+            )
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        if self._has_locked():
+            raise ImmutableRecordError(
+                "Cannot delete ScriptFontCompatibility entries pinned by a locked ContentRelease."
+            )
+        return super().delete()
+
+
+class TokenScriptTextQuerySet(models.QuerySet):
+    """Blocks bulk mutations/deletes against TokenScriptText rows of validated/pinned scripts."""
+
+    def _has_locked_or_validated(self) -> bool:
+        return self.filter(
+            Q(script_variant__validation_status="validated")
+            | Q(script_variant__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+        ).exists()
+
+    def update(self, **kwargs):
+        if self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot bulk-update TokenScriptText rows belonging to a validated or pinned ScriptVariant."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        pks = [obj.pk for obj in objs if obj.pk is not None]
+        if pks and TokenScriptText.objects.filter(pk__in=pks)._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot bulk-update TokenScriptText rows belonging to a validated or pinned ScriptVariant."
+            )
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        if self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot delete TokenScriptText rows belonging to a validated or pinned ScriptVariant."
+            )
+        return super().delete()
+
+
+class SearchProfileVersionQuerySet(models.QuerySet):
+    """Blocks bulk updates/deletes on validated or release-pinned SearchProfileVersions."""
+
+    IMMUTABLE_KEYS = frozenset({
+        "corpus",
+        "corpus_id",
+        "code",
+        "version",
+        "algorithm_version",
+        "source_script_variant",
+        "source_script_variant_id",
+        "includes_legacy_compat",
+        "legacy_source_sha256",
+        "normalization_config_json",
+        "ayah_count",
+        "profile_sha256",
+    })
+
+    def _has_locked_or_validated(self) -> bool:
+        return self.filter(
+            Q(validation_status="validated")
+            | Q(release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+        ).exists()
+
+    def update(self, **kwargs):
+        if self.IMMUTABLE_KEYS.intersection(kwargs.keys()) and self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot bulk-update immutable fields on a validated or pinned SearchProfileVersion."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        if self.IMMUTABLE_KEYS.intersection(fields):
+            pks = [obj.pk for obj in objs if obj.pk is not None]
+            if pks and SearchProfileVersion.objects.filter(pk__in=pks)._has_locked_or_validated():
+                raise ImmutableRecordError(
+                    "Cannot bulk-update immutable fields on a validated or pinned SearchProfileVersion."
+                )
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        if self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot delete a validated or pinned SearchProfileVersion."
+            )
+        return super().delete()
+
+
+class AyahSearchProfileQuerySet(models.QuerySet):
+    """Blocks bulk mutations/deletes on AyahSearchProfile rows of validated/pinned versions."""
+
+    def _has_locked_or_validated(self) -> bool:
+        return self.filter(
+            Q(profile_version__validation_status="validated")
+            | Q(profile_version__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+        ).exists()
+
+    def update(self, **kwargs):
+        if self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot bulk-update AyahSearchProfile rows on a validated or pinned SearchProfileVersion."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        pks = [obj.pk for obj in objs if obj.pk is not None]
+        if pks and AyahSearchProfile.objects.filter(pk__in=pks)._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot bulk-update AyahSearchProfile rows on a validated or pinned SearchProfileVersion."
+            )
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        if self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot delete AyahSearchProfile rows on a validated or pinned SearchProfileVersion."
+            )
+        return super().delete()
+
+
+class ScriptVariant(models.Model):
+    """Logical Quran script and its immutable version bound to a QuranCorpus and SourceVersion.
+
+    Logical identity is `(corpus, code)`; immutable version identity is `(corpus, code, version)`
+    plus `(corpus, code, source_version)` so multiple immutable versions of the same logical script
+    can coexist indefinitely without overwriting earlier versions.
+    """
+
+    ENCODING_KINDS = [
+        ("unicode", "Unicode Arabic"),
+        ("pua_glyph", "PUA Glyph"),
+    ]
+    UNICODE_POLICIES = [
+        ("preserve_raw", "Preserve Raw Unicode (No NFC/NFKC)"),
+        ("preserve_raw_dk_nfd", "Preserve Raw Digital Khatt NFD Hamza"),
+        ("pua_page_bound", "Page-Bound PUA Glyph Codes"),
+    ]
+    VALIDATION_STATES = [
+        ("staged", "Staged"),
+        ("validated", "Validated"),
+        ("failed", "Failed"),
+    ]
+    IMMUTABLE_WHEN_VALIDATED_FIELDS = (
+        "corpus_id",
+        "code",
+        "version",
+        "source_version_id",
+        "import_batch_id",
+        "encoding_kind",
+        "unicode_policy",
+        "token_join_separator",
+        "end_marker_has_ornament",
+        "token_count",
+        "content_sha256",
+    )
+
+    id = models.BigAutoField(primary_key=True)
+    corpus = models.ForeignKey(QuranCorpus, on_delete=models.PROTECT, related_name="script_variants")
+    code = models.SlugField(max_length=48, db_index=True)
+    version = models.CharField(max_length=64)
+    source_version = models.ForeignKey(SourceVersion, on_delete=models.PROTECT, related_name="script_variants")
+    import_batch = models.ForeignKey(
+        SourceImportBatch,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="script_variants",
+    )
+    display_name = models.CharField(max_length=120)
+    encoding_kind = models.CharField(max_length=16, choices=ENCODING_KINDS, db_index=True)
+    unicode_policy = models.CharField(max_length=32, choices=UNICODE_POLICIES)
+    token_join_separator = models.CharField(max_length=4, default=" ")
+    end_marker_has_ornament = models.BooleanField(default=False)
+    is_canonical_copy_text = models.BooleanField(default=False)
+    is_searchable_text = models.BooleanField(default=False)
+    validation_status = models.CharField(
+        max_length=16,
+        choices=VALIDATION_STATES,
+        default="staged",
+        db_index=True,
+    )
+    distribution_eligible = models.BooleanField(default=False, db_index=True)
+    is_active = models.BooleanField(default=False, db_index=True)
+    token_count = models.PositiveIntegerField(default=0)
+    content_sha256 = models.CharField(max_length=64, blank=True, default="")
+    validation_report_json = models.JSONField(default=dict, blank=True)
+    compatible_font_packs = models.ManyToManyField(
+        AssetPack,
+        through="ScriptFontCompatibility",
+        related_name="compatible_script_variants",
+        blank=True,
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = ScriptVariantQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["corpus_id", "code", "-created_at", "id"]
+        verbose_name = "Script Variant"
+        verbose_name_plural = "Script Variants"
+        constraints = [
+            UniqueConstraint(
+                fields=["corpus", "code", "version"],
+                name="uq_script_variant_corpus_code_version",
+            ),
+            UniqueConstraint(
+                fields=["corpus", "code", "source_version"],
+                name="uq_script_variant_corpus_code_source",
+            ),
+            UniqueConstraint(
+                fields=["corpus", "code"],
+                condition=Q(is_active=True),
+                name="uq_script_variant_single_active",
+            ),
+            CheckConstraint(condition=~Q(version=""), name="ck_script_variant_version_nonempty"),
+            CheckConstraint(
+                condition=Q(encoding_kind__in=["unicode", "pua_glyph"]),
+                name="ck_script_variant_encoding_valid",
+            ),
+            CheckConstraint(
+                condition=Q(validation_status__in=["staged", "validated", "failed"]),
+                name="ck_script_variant_validation_valid",
+            ),
+            CheckConstraint(
+                condition=(
+                    ~Q(encoding_kind="pua_glyph")
+                    | (Q(is_canonical_copy_text=False) & Q(is_searchable_text=False))
+                ),
+                name="ck_script_variant_pua_not_copy_or_search",
+            ),
+            CheckConstraint(
+                condition=~Q(validation_status="validated") | (~Q(content_sha256="") & Q(token_count__gte=1)),
+                name="ck_script_variant_validated_has_digest",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.code}@{self.version} ({self.corpus.code})"
+
+    def is_pinned_in_locked_release(self) -> bool:
+        if self.pk is None:
+            return False
+        return self.release_pins.filter(release__status__in=ContentRelease.LOCKED_STATUSES).exists()
+
+    def is_immutable(self) -> bool:
+        return self.validation_status == "validated" or self.is_pinned_in_locked_release()
+
+    def snapshot_compatible_fonts(self) -> list[dict]:
+        """Return deterministic snapshot of compatible font packs for release pinning."""
+        return [
+            {
+                "pack_code": c.font_pack.code,
+                "font_pack_id": c.font_pack_id,
+                "version": c.font_pack.version,
+                "manifest_sha256": c.font_pack.manifest_sha256,
+                "compatibility_status": c.compatibility_status,
+                "cmap_coverage_passed": c.cmap_coverage_passed,
+                "missing_codepoints_count": c.missing_codepoints_count,
+                "distribution_eligible": c.distribution_eligible,
+            }
+            for c in self.font_compatibilities.select_related("font_pack")
+            .filter(compatibility_status="compatible")
+            .order_by("font_pack__code", "font_pack__version", "font_pack_id")
+        ]
+
+    def clean(self) -> None:
+        super().clean()
+        if self.encoding_kind == "pua_glyph":
+            if self.is_canonical_copy_text or self.is_searchable_text:
+                raise ValidationError(
+                    {"encoding_kind": "PUA glyph scripts cannot be marked as canonical copy text or searchable text."}
+                )
+        if self.distribution_eligible and self.source_version_id:
+            if not self.source_version.rights_cleared:
+                raise ValidationError(
+                    {
+                        "distribution_eligible": (
+                            "Cannot mark ScriptVariant distribution_eligible=True while its "
+                            "SourceVersion has rights_cleared=False."
+                        )
+                    }
+                )
+        if self.import_batch_id and self.source_version_id:
+            if self.import_batch.source_version_id != self.source_version_id:
+                raise ValidationError(
+                    {"import_batch": "import_batch must reference the same SourceVersion."}
+                )
+
+    def save(self, *args, **kwargs):
+        if self.encoding_kind == "pua_glyph" and (self.is_canonical_copy_text or self.is_searchable_text):
+            raise ValidationError(
+                {"encoding_kind": "PUA glyph scripts cannot be copyable or searchable."}
+            )
+        if self.distribution_eligible and self.source_version_id and not self.source_version.rights_cleared:
+            raise ValidationError(
+                {"distribution_eligible": "SourceVersion must have rights_cleared=True before distribution eligibility."}
+            )
+        if not self._state.adding and self.pk is not None:
+            existing = type(self).objects.filter(pk=self.pk).first()
+            if existing is not None and existing.is_immutable():
+                for field_name in self.IMMUTABLE_WHEN_VALIDATED_FIELDS:
+                    if getattr(existing, field_name) != getattr(self, field_name):
+                        raise ImmutableRecordError(
+                            f"ScriptVariant.{field_name} is immutable once validated or pinned "
+                            f"(attempted change on '{existing}')."
+                        )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        if self.is_immutable():
+            raise ImmutableRecordError(
+                f"Cannot delete validated or release-pinned ScriptVariant '{self}'."
+            )
+        return super().delete(*args, **kwargs)
+
+
+class ScriptFontCompatibility(models.Model):
+    """Exact versioned compatibility record between a ScriptVariant and an AssetPack font binary.
+
+    Explicitly separates font cmap coverage, Arabic shaping verification, rendering quality notes,
+    script/font compatibility, and redistribution eligibility.
+    """
+
+    STATUSES = [
+        ("compatible", "Compatible (0 Missing Cmap Codepoints)"),
+        ("incompatible", "Incompatible (Missing Codepoints)"),
+        ("unchecked", "Unchecked"),
+    ]
+    RENDERING_STATUSES = [
+        ("unverified", "Unverified (Cmap Only — Shaping Not Proven)"),
+        ("prototype_verified", "Prototype Verified (Research Milestone)"),
+        ("not_applicable", "Not Applicable"),
+    ]
+
+    id = models.BigAutoField(primary_key=True)
+    script_variant = models.ForeignKey(
+        ScriptVariant,
+        on_delete=models.PROTECT,
+        related_name="font_compatibilities",
+    )
+    font_pack = models.ForeignKey(
+        AssetPack,
+        on_delete=models.PROTECT,
+        related_name="script_compatibilities",
+    )
+    compatibility_status = models.CharField(
+        max_length=16,
+        choices=STATUSES,
+        default="unchecked",
+        db_index=True,
+    )
+    cmap_coverage_passed = models.BooleanField(default=False)
+    unique_codepoints_checked = models.PositiveIntegerField(default=0)
+    missing_codepoints_count = models.PositiveIntegerField(default=0)
+    missing_codepoints_json = models.JSONField(default=list, blank=True)
+    pages_checked = models.PositiveSmallIntegerField(default=0)
+    layout_source_version = models.ForeignKey(
+        SourceVersion,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="font_compatibility_checks",
+    )
+    shaping_verified = models.BooleanField(
+        default=False,
+        help_text="Explicitly distinct from cmap coverage; zero missing codepoints does not prove Arabic shaping.",
+    )
+    rendering_quality_status = models.CharField(
+        max_length=24,
+        choices=RENDERING_STATUSES,
+        default="unverified",
+    )
+    rendering_notes = models.TextField(blank=True, default="")
+    distribution_eligible = models.BooleanField(default=False, db_index=True)
+    verified_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = ScriptFontCompatibilityQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["script_variant_id", "font_pack_id"]
+        verbose_name = "Script-Font Compatibility"
+        verbose_name_plural = "Script-Font Compatibilities"
+        constraints = [
+            UniqueConstraint(fields=["script_variant", "font_pack"], name="uq_script_font_compat"),
+            CheckConstraint(
+                condition=(
+                    ~Q(compatibility_status="compatible")
+                    | (Q(cmap_coverage_passed=True) & Q(missing_codepoints_count=0))
+                ),
+                name="ck_script_font_compat_zero_missing",
+            ),
+            CheckConstraint(
+                condition=Q(distribution_eligible=False) | Q(compatibility_status="compatible"),
+                name="ck_script_font_dist_requires_compat",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.script_variant} <-> {self.font_pack} [{self.compatibility_status}]"
+
+    def _assert_not_pinned_locked(self, operation: str) -> None:
+        if self.pk is not None and ScriptFontCompatibility.objects.filter(pk=self.pk)._has_locked():
+            raise ImmutableRecordError(
+                f"Cannot {operation} ScriptFontCompatibility '{self}' pinned by a locked ContentRelease."
+            )
+
+    def clean(self) -> None:
+        super().clean()
+        if self.font_pack_id and self.font_pack.asset_kind != "font_binary":
+            raise ValidationError({"font_pack": "Compatible AssetPack must have asset_kind='font_binary'."})
+        if self.distribution_eligible:
+            if self.compatibility_status != "compatible":
+                raise ValidationError(
+                    {"distribution_eligible": "distribution_eligible requires compatibility_status='compatible'."}
+                )
+            if self.script_variant_id and not self.script_variant.distribution_eligible:
+                raise ValidationError(
+                    {"distribution_eligible": "ScriptVariant is not eligible for public distribution."}
+                )
+            if self.font_pack_id and not self.font_pack.distribution_approved:
+                raise ValidationError(
+                    {"distribution_eligible": "Font AssetPack is not approved for public distribution."}
+                )
+
+    def save(self, *args, **kwargs):
+        self._assert_not_pinned_locked("modify")
+        self.clean()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self._assert_not_pinned_locked("delete")
+        return super().delete(*args, **kwargs)
+
+
+class TokenScriptText(models.Model):
+    """Exact source-backed script string per canonical QuranToken and ScriptVariant version.
+
+    Never auto-normalized (NFC/NFKC forbidden) and never truncated.
+    Measured maximum length across all four QUL WBW scripts is 22 characters (43 UTF-8 bytes);
+    max_length=64 provides nearly 3x headroom while remaining compact and index-friendly.
+    """
+
+    MAX_TEXT_LENGTH = 64
+
+    id = models.BigAutoField(primary_key=True)
+    script_variant = models.ForeignKey(
+        ScriptVariant,
+        on_delete=models.PROTECT,
+        related_name="token_texts",
+    )
+    token = models.ForeignKey(
+        QuranToken,
+        on_delete=models.PROTECT,
+        related_name="script_texts",
+    )
+    text_raw = models.CharField(max_length=MAX_TEXT_LENGTH)
+
+    objects = TokenScriptTextQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["script_variant_id", "token_id"]
+        verbose_name = "Token Script Text"
+        verbose_name_plural = "Token Script Texts"
+        constraints = [
+            UniqueConstraint(
+                fields=["script_variant", "token"],
+                name="uq_token_script_variant_token",
+            ),
+            CheckConstraint(condition=~Q(text_raw=""), name="ck_token_script_text_nonempty"),
+        ]
+        indexes = [
+            Index(fields=["script_variant", "token"], name="idx_tst_script_token"),
+            Index(fields=["token", "script_variant"], name="idx_tst_token_script"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.script_variant.code}@{self.script_variant.version} [{self.token.location}]"
+
+    def clean(self) -> None:
+        super().clean()
+        if not self.text_raw:
+            raise ValidationError({"text_raw": "TokenScriptText.text_raw cannot be empty."})
+        if len(self.text_raw) > self.MAX_TEXT_LENGTH:
+            raise ValidationError(
+                {"text_raw": f"text_raw length ({len(self.text_raw)}) exceeds {self.MAX_TEXT_LENGTH}."}
+            )
+        if self.token_id and self.script_variant_id:
+            if self.token.corpus_id != self.script_variant.corpus_id:
+                raise ValidationError(
+                    {"token": "QuranToken and ScriptVariant must belong to the same QuranCorpus."}
+                )
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        if not self._state.adding and self.pk is not None:
+            if self.script_variant.is_immutable():
+                raise ImmutableRecordError(
+                    f"Cannot modify TokenScriptText pk={self.pk} on immutable ScriptVariant '{self.script_variant}'."
+                )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        if self.script_variant_id and self.script_variant.is_immutable():
+            raise ImmutableRecordError(
+                f"Cannot delete TokenScriptText pk={self.pk} on immutable ScriptVariant '{self.script_variant}'."
+            )
+        return super().delete(*args, **kwargs)
+
+
+class SearchProfileVersion(models.Model):
+    """Immutable versioned build of derived Ayah search representations.
+
+    Binds an explicit normalization algorithm version and input ScriptVariant (plus optional
+    legacy compatibility fingerprint) so search algorithm updates or script upgrades create
+    coexisting, reproducible profile versions without overwriting prior versions.
+    """
+
+    VALIDATION_STATES = [
+        ("staged", "Staged"),
+        ("validated", "Validated"),
+        ("failed", "Failed"),
+    ]
+    IMMUTABLE_WHEN_VALIDATED_FIELDS = (
+        "corpus_id",
+        "code",
+        "version",
+        "algorithm_version",
+        "source_script_variant_id",
+        "includes_legacy_compat",
+        "legacy_source_sha256",
+        "normalization_config_json",
+        "ayah_count",
+        "profile_sha256",
+    )
+
+    id = models.BigAutoField(primary_key=True)
+    corpus = models.ForeignKey(QuranCorpus, on_delete=models.PROTECT, related_name="search_profile_versions")
+    code = models.SlugField(max_length=48, db_index=True)
+    version = models.CharField(max_length=64)
+    algorithm_version = models.CharField(max_length=32, default="norm-v1")
+    source_script_variant = models.ForeignKey(
+        ScriptVariant,
+        on_delete=models.PROTECT,
+        related_name="search_profile_versions",
+    )
+    includes_legacy_compat = models.BooleanField(default=False)
+    legacy_source_sha256 = models.CharField(max_length=64, blank=True, default="")
+    normalization_config_json = models.JSONField(default=dict, blank=True)
+    ayah_count = models.PositiveIntegerField(default=0)
+    profile_sha256 = models.CharField(max_length=64, blank=True, default="")
+    validation_status = models.CharField(
+        max_length=16,
+        choices=VALIDATION_STATES,
+        default="staged",
+        db_index=True,
+    )
+    is_active = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = SearchProfileVersionQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["corpus_id", "code", "-created_at", "id"]
+        verbose_name = "Search Profile Version"
+        verbose_name_plural = "Search Profile Versions"
+        constraints = [
+            UniqueConstraint(
+                fields=["corpus", "code", "version"],
+                name="uq_search_profile_ver_corpus_code_ver",
+            ),
+            UniqueConstraint(
+                fields=["corpus", "code"],
+                condition=Q(is_active=True),
+                name="uq_search_profile_single_active",
+            ),
+            CheckConstraint(
+                condition=~Q(version="") & ~Q(algorithm_version=""),
+                name="ck_search_profile_ver_nonempty",
+            ),
+            CheckConstraint(
+                condition=~Q(validation_status="validated") | (~Q(profile_sha256="") & Q(ayah_count__gte=1)),
+                name="ck_search_profile_validated_has_digest",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.code}@{self.version} [{self.algorithm_version}]"
+
+    def is_pinned_in_locked_release(self) -> bool:
+        if self.pk is None:
+            return False
+        return self.release_pins.filter(release__status__in=ContentRelease.LOCKED_STATUSES).exists()
+
+    def is_immutable(self) -> bool:
+        return self.validation_status == "validated" or self.is_pinned_in_locked_release()
+
+    def clean(self) -> None:
+        super().clean()
+        if self.source_script_variant_id and self.corpus_id:
+            if self.source_script_variant.corpus_id != self.corpus_id:
+                raise ValidationError(
+                    {"source_script_variant": "source_script_variant must belong to the same QuranCorpus."}
+                )
+            if not self.source_script_variant.is_searchable_text:
+                raise ValidationError(
+                    {"source_script_variant": "Non-searchable (e.g. PUA glyph) scripts cannot power search profiles."}
+                )
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        if not self._state.adding and self.pk is not None:
+            existing = type(self).objects.filter(pk=self.pk).first()
+            if existing is not None and existing.is_immutable():
+                for field_name in self.IMMUTABLE_WHEN_VALIDATED_FIELDS:
+                    if getattr(existing, field_name) != getattr(self, field_name):
+                        raise ImmutableRecordError(
+                            f"SearchProfileVersion.{field_name} is immutable once validated or pinned "
+                            f"(attempted change on '{existing}')."
+                        )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        if self.is_immutable():
+            raise ImmutableRecordError(
+                f"Cannot delete validated or release-pinned SearchProfileVersion '{self}'."
+            )
+        return super().delete(*args, **kwargs)
+
+
+class AyahSearchProfile(models.Model):
+    """Derived search-only representations per canonical Ayah and SearchProfileVersion.
+
+    NEVER authoritative for Quran display text. Legacy compatibility fields exist strictly to
+    preserve 340/340 parity with existing Fathaker Django/client search during migration.
+    """
+
+    id = models.BigAutoField(primary_key=True)
+    profile_version = models.ForeignKey(
+        SearchProfileVersion,
+        on_delete=models.PROTECT,
+        related_name="ayah_profiles",
+    )
+    ayah = models.ForeignKey(
+        Ayah,
+        on_delete=models.PROTECT,
+        related_name="search_profiles",
+    )
+    # Legacy-compatible search strings (Imlaei; search compatibility ONLY)
+    legacy_display_text = models.TextField(blank=True, default="")
+    legacy_plain_text = models.TextField(blank=True, default="")
+    # Canonical Uthmani-derived search strings (derived from SearchProfileVersion.source_script_variant)
+    uthmani_words_text = models.TextField()
+    uthmani_no_tashkeel = models.TextField()
+    uthmani_folded = models.TextField()
+    derived_sha256 = models.CharField(max_length=64)
+
+    objects = AyahSearchProfileQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["profile_version_id", "ayah_id"]
+        verbose_name = "Ayah Search Profile"
+        verbose_name_plural = "Ayah Search Profiles"
+        constraints = [
+            UniqueConstraint(
+                fields=["profile_version", "ayah"],
+                name="uq_ayah_search_profile_ver_ayah",
+            ),
+            CheckConstraint(
+                condition=(
+                    ~Q(uthmani_words_text="")
+                    & ~Q(uthmani_no_tashkeel="")
+                    & ~Q(uthmani_folded="")
+                    & ~Q(derived_sha256="")
+                ),
+                name="ck_ayah_search_profile_nonempty",
+            ),
+        ]
+        indexes = [
+            Index(fields=["profile_version", "ayah"], name="idx_asp_ver_ayah"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.ayah.verse_key} [{self.profile_version}]"
+
+    def clean(self) -> None:
+        super().clean()
+        if self.ayah_id and self.profile_version_id:
+            if self.ayah.corpus_id != self.profile_version.corpus_id:
+                raise ValidationError(
+                    {"ayah": "Ayah and SearchProfileVersion must belong to the same QuranCorpus."}
+                )
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        if not self._state.adding and self.pk is not None and self.profile_version.is_immutable():
+            raise ImmutableRecordError(
+                f"Cannot modify AyahSearchProfile pk={self.pk} on immutable '{self.profile_version}'."
+            )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        if self.profile_version_id and self.profile_version.is_immutable():
+            raise ImmutableRecordError(
+                f"Cannot delete AyahSearchProfile pk={self.pk} on immutable '{self.profile_version}'."
+            )
+        return super().delete(*args, **kwargs)
+
+
+class ContentReleaseScriptVariant(_LockedReleasePinMixin, models.Model):
+    """Explicit frozen ScriptVariant pin (with compatible-font snapshot) for a ContentRelease."""
+
+    id = models.BigAutoField(primary_key=True)
+    release = models.ForeignKey(
+        ContentRelease,
+        on_delete=models.PROTECT,
+        related_name="script_variant_pins",
+    )
+    script_variant = models.ForeignKey(
+        ScriptVariant,
+        on_delete=models.PROTECT,
+        related_name="release_pins",
+    )
+    script_code = models.SlugField(max_length=48, blank=True, default="")
+    pinned_script_version = models.CharField(max_length=64, blank=True, default="")
+    pinned_content_sha256 = models.CharField(max_length=64, blank=True, default="")
+    pinned_source_archive_sha256 = models.CharField(max_length=64, blank=True, default="")
+    pinned_distribution_eligible = models.BooleanField(default=False)
+    pinned_compatible_fonts_json = models.JSONField(default=list, blank=True)
+    pinned_at = models.DateTimeField(auto_now_add=True)
+
+    objects = LockedReleasePinQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["release_id", "script_code"]
+        verbose_name = "Release Script Variant Pin"
+        verbose_name_plural = "Release Script Variant Pins"
+        constraints = [
+            UniqueConstraint(
+                fields=["release", "script_code"],
+                name="uq_release_one_version_per_script",
+            ),
+            UniqueConstraint(
+                fields=["release", "script_variant"],
+                name="uq_release_script_variant_pin",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.release.release_id} -> {self.script_variant}"
+
+    def clean(self) -> None:
+        super().clean()
+        if self.release_id and self.script_variant_id:
+            if self.release.corpus_id != self.script_variant.corpus_id:
+                raise ValidationError(
+                    {"script_variant": "ScriptVariant corpus must match ContentRelease corpus."}
+                )
+        if self.script_variant_id and self.script_code and self.script_code != self.script_variant.code:
+            raise ValidationError({"script_code": "script_code must match script_variant.code."})
+
+    def save(self, *args, **kwargs):
+        self._assert_release_mutable("modify")
+        if self.script_variant_id:
+            if not self.script_code:
+                self.script_code = self.script_variant.code
+            self.clean()
+            if self._state.adding:
+                if not self.pinned_script_version:
+                    self.pinned_script_version = self.script_variant.version
+                if not self.pinned_content_sha256:
+                    self.pinned_content_sha256 = self.script_variant.content_sha256
+                if not self.pinned_source_archive_sha256:
+                    self.pinned_source_archive_sha256 = self.script_variant.source_version.archive_sha256
+                if "pinned_distribution_eligible" not in kwargs.get("update_fields", ()):
+                    self.pinned_distribution_eligible = (
+                        self.pinned_distribution_eligible or self.script_variant.distribution_eligible
+                    )
+                if not self.pinned_compatible_fonts_json:
+                    self.pinned_compatible_fonts_json = self.script_variant.snapshot_compatible_fonts()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self._assert_release_mutable("delete")
+        return super().delete(*args, **kwargs)
+
+
+class ContentReleaseSearchProfile(_LockedReleasePinMixin, models.Model):
+    """Explicit frozen SearchProfileVersion pin for a ContentRelease."""
+
+    id = models.BigAutoField(primary_key=True)
+    release = models.ForeignKey(
+        ContentRelease,
+        on_delete=models.PROTECT,
+        related_name="search_profile_pins",
+    )
+    search_profile_version = models.ForeignKey(
+        SearchProfileVersion,
+        on_delete=models.PROTECT,
+        related_name="release_pins",
+    )
+    profile_code = models.SlugField(max_length=48, blank=True, default="")
+    pinned_version = models.CharField(max_length=64, blank=True, default="")
+    pinned_algorithm_version = models.CharField(max_length=32, blank=True, default="")
+    pinned_profile_sha256 = models.CharField(max_length=64, blank=True, default="")
+    pinned_script_content_sha256 = models.CharField(max_length=64, blank=True, default="")
+    pinned_at = models.DateTimeField(auto_now_add=True)
+
+    objects = LockedReleasePinQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["release_id", "profile_code"]
+        verbose_name = "Release Search Profile Pin"
+        verbose_name_plural = "Release Search Profile Pins"
+        constraints = [
+            UniqueConstraint(
+                fields=["release", "profile_code"],
+                name="uq_release_one_version_per_search_profile",
+            ),
+            UniqueConstraint(
+                fields=["release", "search_profile_version"],
+                name="uq_release_search_profile_pin",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.release.release_id} -> {self.search_profile_version}"
+
+    def clean(self) -> None:
+        super().clean()
+        if self.release_id and self.search_profile_version_id:
+            if self.release.corpus_id != self.search_profile_version.corpus_id:
+                raise ValidationError(
+                    {"search_profile_version": "SearchProfileVersion corpus must match ContentRelease corpus."}
+                )
+        if (
+            self.search_profile_version_id
+            and self.profile_code
+            and self.profile_code != self.search_profile_version.code
+        ):
+            raise ValidationError({"profile_code": "profile_code must match search_profile_version.code."})
+
+    def save(self, *args, **kwargs):
+        self._assert_release_mutable("modify")
+        if self.search_profile_version_id:
+            if not self.profile_code:
+                self.profile_code = self.search_profile_version.code
+            self.clean()
+            if self._state.adding:
+                if not self.pinned_version:
+                    self.pinned_version = self.search_profile_version.version
+                if not self.pinned_algorithm_version:
+                    self.pinned_algorithm_version = self.search_profile_version.algorithm_version
+                if not self.pinned_profile_sha256:
+                    self.pinned_profile_sha256 = self.search_profile_version.profile_sha256
+                if not self.pinned_script_content_sha256:
+                    self.pinned_script_content_sha256 = (
+                        self.search_profile_version.source_script_variant.content_sha256
+                    )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self._assert_release_mutable("delete")
+        return super().delete(*args, **kwargs)
