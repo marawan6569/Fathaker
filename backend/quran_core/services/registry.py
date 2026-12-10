@@ -276,6 +276,216 @@ PHASE1_FOUNDATION_RESOURCES: tuple[ResourceSpec, ...] = (
 
 PHASE1_RESOURCE_MAP: dict[str, ResourceSpec] = {spec.key: spec for spec in PHASE1_FOUNDATION_RESOURCES}
 
+
+@dataclass(frozen=True)
+class ScriptResourceSpec:
+    script_code: str
+    resource_spec: ResourceSpec
+    display_name: str
+    encoding_kind: str
+    unicode_policy: str
+    token_join_separator: str
+    end_marker_has_ornament: bool
+    is_canonical_copy_text: bool
+    is_searchable_text: bool
+    import_by_default: bool
+    private_research_only: bool
+    recommended_font_pack_code: str
+    ingestion_decision_note: str
+
+
+PHASE2_SCRIPT_SPECS: tuple[ScriptResourceSpec, ...] = (
+    ScriptResourceSpec(
+        script_code="qpc_hafs",
+        resource_spec=PHASE1_RESOURCE_MAP["wbw_tokens"],
+        display_name="KFGQPC Hafs Unicode (Word-by-Word)",
+        encoding_kind="unicode",
+        unicode_policy="preserve_raw",
+        token_join_separator=" ",
+        end_marker_has_ornament=False,
+        is_canonical_copy_text=True,
+        is_searchable_text=True,
+        import_by_default=True,
+        private_research_only=False,
+        recommended_font_pack_code="font-qpc-hafs-uthmanic",
+        ingestion_decision_note=(
+            "Primary canonical Unicode representation for flexible reading, canonical copy text, "
+            "and Uthmani-derived search profiles. Matches UthmanicHafs_V22.woff2 with 0 missing codepoints."
+        ),
+    ),
+    ScriptResourceSpec(
+        script_code="digital_khatt_v2",
+        resource_spec=ResourceSpec(
+            key="digital_khatt_v2_wbw",
+            code="qul-digital-khatt-v2-wbw",
+            provider="QUL (Tarteel AI)",
+            display_name="Digital Khatt V2 script - Word by word",
+            official_url="https://qul.tarteel.ai/resources/quran-script/digital-khatt-v2-script-word-by-word",
+            resource_kind="quran_script",
+            version_label="qul-2025-05-28",
+            upstream_updated_on=datetime.date(2025, 5, 28),
+            archive_relpath="quran-script/digital-khatt-v2-script-word-by-word/digital-khatt-v2.json.zip",
+            extracted_relpath="quran-script/digital-khatt-v2-script-word-by-word/digital-khatt-v2.json.zip__ext/digital-khatt-v2.json",
+            flat_filename="digital-khatt-v2.json",
+            original_authors="Digital Khatt (Amine Anane) / QUL (Tarteel AI)",
+            required_attribution=(
+                "Digital Khatt  V2 script - Word by word, via Quranic Universal Library (QUL): "
+                "https://qul.tarteel.ai/resources/quran-script/digital-khatt-v2-script-word-by-word?tab=licence"
+            ),
+            copyright_notice="",
+            license_name="Unspecified on QUL (licence: null)",
+            license_url="https://qul.tarteel.ai/resources/quran-script/digital-khatt-v2-script-word-by-word?tab=licence",
+            upstream_licence_field="null",
+            license_evidence=(
+                "QUL metadata records licence=null with attribution string only; "
+                "written confirmation required before public redistribution."
+            ),
+            rights_status="unresolved_gate",
+            rights_cleared=False,
+        ),
+        display_name="Digital Khatt V2 Unicode (1421H Madani Word-by-Word)",
+        encoding_kind="unicode",
+        unicode_policy="preserve_raw_dk_nfd",
+        token_join_separator=" ",
+        end_marker_has_ornament=True,
+        is_canonical_copy_text=False,
+        is_searchable_text=True,
+        import_by_default=True,
+        private_research_only=False,
+        recommended_font_pack_code="font-digital-khatt-v2",
+        ingestion_decision_note=(
+            "Primary Unicode script for the future 1421H 15-line printed Mushaf renderer. "
+            "Preserves NFD-style decomposed hamza sequences and U+034F CGJ verbatim; matches DigitalKhattV2.otf with 0 missing codepoints."
+        ),
+    ),
+    ScriptResourceSpec(
+        script_code="qpc_v2_glyph",
+        resource_spec=ResourceSpec(
+            key="qpc_v2_glyph_wbw",
+            code="qul-qpc-v2-glyph-wbw",
+            provider="QUL (Tarteel AI)",
+            display_name="QPC V2 Glyph - Word by Word",
+            official_url="https://qul.tarteel.ai/resources/quran-script/qpc-v2-glyph-word-by-word",
+            resource_kind="quran_script",
+            version_label="qul-2025-05-28",
+            upstream_updated_on=datetime.date(2025, 5, 28),
+            archive_relpath="quran-script/qpc-v2-glyph-word-by-word/qpc-v2.json.zip",
+            extracted_relpath="quran-script/qpc-v2-glyph-word-by-word/qpc-v2.json.zip__ext/qpc-v2.json",
+            flat_filename="qpc-v2.json",
+            original_authors="King Fahd Glorious Quran Printing Complex (KFGQPC) / QUL",
+            required_attribution=(
+                "QPC V2 Glyph - Word by Word, via Quranic Universal Library (QUL): "
+                "https://qul.tarteel.ai/resources/quran-script/qpc-v2-glyph-word-by-word?tab=licence"
+            ),
+            copyright_notice="",
+            license_name="Unspecified on QUL (licence: null; paired with KFGQPC Test Font)",
+            license_url="https://qul.tarteel.ai/resources/quran-script/qpc-v2-glyph-word-by-word?tab=licence",
+            upstream_licence_field="null",
+            license_evidence=(
+                "QUL metadata records licence=null and paired 604-page fonts carry 'Test Font, KFGQPC' metadata; "
+                "private research only — distribution_eligible=False until written rights clearance."
+            ),
+            rights_status="unresolved_gate",
+            rights_cleared=False,
+        ),
+        display_name="KFGQPC V2 Page-Bound PUA Glyph (Private Research Only)",
+        encoding_kind="pua_glyph",
+        unicode_policy="pua_page_bound",
+        token_join_separator=" ",
+        end_marker_has_ornament=False,
+        is_canonical_copy_text=False,
+        is_searchable_text=False,
+        import_by_default=True,
+        private_research_only=True,
+        recommended_font_pack_code="font-qpc-v2-604-woff2",
+        ingestion_decision_note=(
+            "Imported strictly for private research and 604-page fontTools compatibility validation. "
+            "PUA glyph codes are blocked from copy/search exposure and disabled for public distribution."
+        ),
+    ),
+    ScriptResourceSpec(
+        script_code="uthmani",
+        resource_spec=ResourceSpec(
+            key="uthmani_wbw",
+            code="qul-uthmani-wbw",
+            provider="QUL (Tarteel AI)",
+            display_name="Uthmani (Word by word)",
+            official_url="https://qul.tarteel.ai/resources/quran-script/uthmani-word-by-word",
+            resource_kind="quran_script",
+            version_label="qul-2025-05-28",
+            upstream_updated_on=datetime.date(2025, 5, 28),
+            archive_relpath="quran-script/uthmani-word-by-word/uthmani.json.zip",
+            extracted_relpath="quran-script/uthmani-word-by-word/uthmani.json.zip__ext/uthmani.json",
+            flat_filename="uthmani.json",
+            original_authors="Quranic Universal Library (QUL) / me_quran script contributors",
+            required_attribution=(
+                "Uthmani (Word by word), via Quranic Universal Library (QUL): "
+                "https://qul.tarteel.ai/resources/quran-script/uthmani-word-by-word?tab=licence"
+            ),
+            copyright_notice="",
+            license_name="Unspecified on QUL (licence: null)",
+            license_url="https://qul.tarteel.ai/resources/quran-script/uthmani-word-by-word?tab=licence",
+            upstream_licence_field="null",
+            license_evidence=(
+                "QUL metadata records licence=null (tagged me_quran). Source provenance retained without "
+                "default TokenScriptText duplication because qpc_hafs and digital_khatt_v2 cover all active "
+                "render/copy/search requirements and uthmani misses glyphs in both cleared fonts."
+            ),
+            rights_status="unresolved_gate",
+            rights_cleared=False,
+        ),
+        display_name="Uthmani me_quran Unicode (Provenance Retained — Deferred)",
+        encoding_kind="unicode",
+        unicode_policy="preserve_raw",
+        token_join_separator=" ",
+        end_marker_has_ornament=False,
+        is_canonical_copy_text=False,
+        is_searchable_text=True,
+        import_by_default=False,
+        private_research_only=False,
+        recommended_font_pack_code="",
+        ingestion_decision_note=(
+            "NOT imported into TokenScriptText by default: targets the older me_quran font (not shipped), "
+            "misses U+0622 in UthmanicHafs_V22 and U+06EA/U+06EB/U+200F in DigitalKhattV2, inserts 4,362 extra "
+            "spaces before pause marks, and adds no search or rendering value beyond qpc_hafs + digital_khatt_v2. "
+            "Full SourceResource/SourceVersion provenance is retained and opt-in import remains supported."
+        ),
+    ),
+)
+
+PHASE2_SCRIPT_SPEC_MAP: dict[str, ScriptResourceSpec] = {
+    spec.script_code: spec for spec in PHASE2_SCRIPT_SPECS
+}
+
+DIGITAL_KHATT_V2_AYAH_SPEC = ResourceSpec(
+    key="digital_khatt_v2_ayah",
+    code="qul-digital-khatt-v2-ayah",
+    provider="QUL (Tarteel AI)",
+    display_name="Digital Khatt v2 script - Ayah by ayah",
+    official_url="https://qul.tarteel.ai/resources/quran-script/digital-khatt-v2-script-ayah-by-ayah",
+    resource_kind="quran_script",
+    version_label="qul-2025-05-27",
+    upstream_updated_on=datetime.date(2025, 5, 27),
+    archive_relpath="quran-script/digital-khatt-v2-script-ayah-by-ayah/digital-khatt-v2.json.zip",
+    extracted_relpath="quran-script/digital-khatt-v2-script-ayah-by-ayah/digital-khatt-v2.json.zip__ext/digital-khatt-v2.json",
+    flat_filename="digital-khatt-v2-ayah.json",
+    original_authors="Digital Khatt (Amine Anane) / QUL (Tarteel AI)",
+    required_attribution=(
+        "Digital Khatt v2 script - Ayah by ayah, via Quranic Universal Library (QUL): "
+        "https://qul.tarteel.ai/resources/quran-script/digital-khatt-v2-script-ayah-by-ayah?tab=licence"
+    ),
+    copyright_notice="",
+    license_name="Unspecified on QUL (licence: null)",
+    license_url="https://qul.tarteel.ai/resources/quran-script/digital-khatt-v2-script-ayah-by-ayah?tab=licence",
+    upstream_licence_field="null",
+    license_evidence=(
+        "QUL metadata records licence=null; used as independent ayah-level comparison evidence "
+        "against Digital Khatt V2 WBW assembly."
+    ),
+    rights_status="unresolved_gate",
+    rights_cleared=False,
+)
+
 # Additional catalog metadata for Phase 2-4 resources (Sources & Credits + Rights Gate registry).
 # Registered as provenance metadata only; their data/fonts are NOT imported or published in Phase 1.
 EXTENDED_RIGHTS_CATALOG: tuple[dict, ...] = (
@@ -488,6 +698,30 @@ EXTENDED_RIGHTS_CATALOG: tuple[dict, ...] = (
         "license_url": "https://qul.tarteel.ai/resources/mushaf-layout/digital-khatt-kfgqpc-v2-1421h-print-layout?tab=licence",
         "upstream_licence_field": "null",
         "license_evidence": "QUL licence=null; deferred to Phase 4 after written confirmation.",
+        "rights_status": "unresolved_gate",
+        "rights_cleared": False,
+        "asset_pack": None,
+    },
+    {
+        "code": "qul-layout-kfgqpc-v2-1421h-15lines",
+        "provider": "QUL (Tarteel AI)",
+        "display_name": "KFGQPC V2 layout (1421H print)",
+        "official_url": "https://qul.tarteel.ai/resources/mushaf-layout/kfgqpc-v2-layout-1421h-print",
+        "resource_kind": "mushaf_layout",
+        "version_label": "qul-2025-11-18",
+        "upstream_updated_on": datetime.date(2025, 11, 18),
+        "archive_relpath": "mushaf-layout/kfgqpc-v2-layout-1421h-print/qpc-v2-15-lines.db.zip",
+        "extracted_relpath": "mushaf-layout/kfgqpc-v2-layout-1421h-print/qpc-v2-15-lines.db.zip__ext/qpc-v2-15-lines.db",
+        "original_authors": "King Fahd Glorious Quran Printing Complex (KFGQPC) / QUL",
+        "required_attribution": (
+            "KFGQPC V2 layout (1421H print), via Quranic Universal Library (QUL): "
+            "https://qul.tarteel.ai/resources/mushaf-layout/kfgqpc-v2-layout-1421h-print?tab=licence"
+        ),
+        "copyright_notice": "",
+        "license_name": "Unspecified on QUL (licence: null)",
+        "license_url": "https://qul.tarteel.ai/resources/mushaf-layout/kfgqpc-v2-layout-1421h-print?tab=licence",
+        "upstream_licence_field": "null",
+        "license_evidence": "QUL licence=null; used read-only in Phase 2 for 604-page QPC V2 font compatibility checks.",
         "rights_status": "unresolved_gate",
         "rights_cleared": False,
         "asset_pack": None,

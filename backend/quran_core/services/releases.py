@@ -11,9 +11,13 @@ from ..models import (
     ContentRelease,
     ContentReleaseAssetPack,
     ContentReleaseCorrection,
+    ContentReleaseScriptVariant,
+    ContentReleaseSearchProfile,
     ContentReleaseSourceVersion,
     EditorialCorrection,
     ReleaseChannel,
+    ScriptVariant,
+    SearchProfileVersion,
     SourceVersion,
     canonical_json_sha256,
 )
@@ -46,6 +50,49 @@ def pin_asset_pack(release: ContentRelease, asset_pack: AssetPack) -> ContentRel
         release=release,
         asset_pack=asset_pack,
         pack_code=asset_pack.code,
+    )
+
+
+def pin_script_variant(
+    release: ContentRelease,
+    script_variant: ScriptVariant,
+) -> ContentReleaseScriptVariant:
+    if release.is_locked:
+        raise ImmutableRecordError(f"Release '{release.release_id}' is locked ({release.status}).")
+    if script_variant.validation_status != "validated":
+        raise ReleaseLifecycleError(
+            f"ScriptVariant '{script_variant}' must be validated before pinning to a ContentRelease."
+        )
+    return ContentReleaseScriptVariant.objects.create(
+        release=release,
+        script_variant=script_variant,
+        script_code=script_variant.code,
+        pinned_script_version=script_variant.version,
+        pinned_content_sha256=script_variant.content_sha256,
+        pinned_source_archive_sha256=script_variant.source_version.archive_sha256,
+        pinned_distribution_eligible=script_variant.distribution_eligible,
+        pinned_compatible_fonts_json=script_variant.snapshot_compatible_fonts(),
+    )
+
+
+def pin_search_profile(
+    release: ContentRelease,
+    search_profile_version: SearchProfileVersion,
+) -> ContentReleaseSearchProfile:
+    if release.is_locked:
+        raise ImmutableRecordError(f"Release '{release.release_id}' is locked ({release.status}).")
+    if search_profile_version.validation_status != "validated":
+        raise ReleaseLifecycleError(
+            f"SearchProfileVersion '{search_profile_version}' must be validated before pinning."
+        )
+    return ContentReleaseSearchProfile.objects.create(
+        release=release,
+        search_profile_version=search_profile_version,
+        profile_code=search_profile_version.code,
+        pinned_version=search_profile_version.version,
+        pinned_algorithm_version=search_profile_version.algorithm_version,
+        pinned_profile_sha256=search_profile_version.profile_sha256,
+        pinned_script_content_sha256=search_profile_version.source_script_variant.content_sha256,
     )
 
 
@@ -227,6 +274,29 @@ def create_restorative_release(
             pinned_distribution_approved=ppin.pinned_distribution_approved,
         )
 
+    for spin in source_release.script_variant_pins.select_related("script_variant"):
+        ContentReleaseScriptVariant.objects.create(
+            release=restored,
+            script_variant=spin.script_variant,
+            script_code=spin.script_code,
+            pinned_script_version=spin.pinned_script_version,
+            pinned_content_sha256=spin.pinned_content_sha256,
+            pinned_source_archive_sha256=spin.pinned_source_archive_sha256,
+            pinned_distribution_eligible=spin.pinned_distribution_eligible,
+            pinned_compatible_fonts_json=spin.pinned_compatible_fonts_json,
+        )
+
+    for sppin in source_release.search_profile_pins.select_related("search_profile_version"):
+        ContentReleaseSearchProfile.objects.create(
+            release=restored,
+            search_profile_version=sppin.search_profile_version,
+            profile_code=sppin.profile_code,
+            pinned_version=sppin.pinned_version,
+            pinned_algorithm_version=sppin.pinned_algorithm_version,
+            pinned_profile_sha256=sppin.pinned_profile_sha256,
+            pinned_script_content_sha256=sppin.pinned_script_content_sha256,
+        )
+
     return restored
 
 
@@ -234,8 +304,9 @@ def resolve_release_inputs(release: ContentRelease) -> dict:
     """Resolve the exact effective inputs for a ContentRelease strictly from frozen pin rows.
 
     Never filters on mutable live fields such as EditorialCorrection.review_status,
-    SourceVersion.rights_cleared, or AssetPack.distribution_approved. For locked releases,
-    also verifies that recomputed pinned inputs match the frozen manifest SHA-256.
+    SourceVersion.rights_cleared, AssetPack.distribution_approved, ScriptVariant.distribution_eligible,
+    or live ScriptFontCompatibility updates. For locked releases, also verifies that recomputed
+    pinned inputs match the frozen manifest SHA-256.
     """
     if release.is_locked:
         verify_release_reproducibility(release)
@@ -270,6 +341,8 @@ def resolve_release_inputs(release: ContentRelease) -> dict:
         "sources": manifest["sources"],
         "effective_corrections": effective_corrections,
         "asset_packs": manifest["asset_packs"],
+        "script_variants": manifest["script_variants"],
+        "search_profiles": manifest["search_profiles"],
     }
 
 

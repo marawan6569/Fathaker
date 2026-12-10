@@ -558,6 +558,57 @@ def validate_release_integrity(
                 f"AssetPack {pack} is not approved for public distribution.",
             )
 
+    script_pins = list(
+        release.script_variant_pins.select_related("script_variant", "script_variant__source_version")
+    )
+    for spin in script_pins:
+        sv_obj = spin.script_variant
+        if sv_obj.corpus_id != release.corpus_id:
+            add_err(
+                "RELEASE_SCRIPT_CORPUS_MISMATCH",
+                f"ScriptVariant {sv_obj} belongs to a different corpus than release '{release.release_id}'.",
+            )
+        if sv_obj.validation_status != "validated":
+            add_err(
+                "RELEASE_SCRIPT_NOT_VALIDATED",
+                f"ScriptVariant {sv_obj} is not in 'validated' state ({sv_obj.validation_status}).",
+            )
+        if spin.pinned_content_sha256 != sv_obj.content_sha256:
+            add_err(
+                "RELEASE_SCRIPT_DIGEST_MISMATCH",
+                f"ScriptVariant pin {spin.pk} content digest differs from ScriptVariant.",
+            )
+        if require_public_rights and (
+            not spin.pinned_distribution_eligible or not sv_obj.source_version.rights_cleared
+        ):
+            add_err(
+                "RELEASE_SCRIPT_RIGHTS_UNRESOLVED",
+                f"ScriptVariant {sv_obj} is not eligible for public distribution.",
+            )
+
+    search_pins = list(
+        release.search_profile_pins.select_related(
+            "search_profile_version", "search_profile_version__source_script_variant"
+        )
+    )
+    for sppin in search_pins:
+        spv = sppin.search_profile_version
+        if spv.corpus_id != release.corpus_id:
+            add_err(
+                "RELEASE_SEARCH_PROFILE_CORPUS_MISMATCH",
+                f"SearchProfileVersion {spv} belongs to a different corpus than release '{release.release_id}'.",
+            )
+        if spv.validation_status != "validated":
+            add_err(
+                "RELEASE_SEARCH_PROFILE_NOT_VALIDATED",
+                f"SearchProfileVersion {spv} is not in 'validated' state ({spv.validation_status}).",
+            )
+        if sppin.pinned_profile_sha256 != spv.profile_sha256:
+            add_err(
+                "RELEASE_SEARCH_PROFILE_DIGEST_MISMATCH",
+                f"SearchProfileVersion pin {sppin.pk} digest differs from SearchProfileVersion.",
+            )
+
     corpus_report = None
     if validate_corpus:
         corpus_report = validate_corpus_integrity(
@@ -589,6 +640,8 @@ def validate_release_integrity(
             "source_versions": len(source_pins),
             "corrections": len(correction_pins),
             "asset_packs": len(pack_pins),
+            "script_variants": len(script_pins),
+            "search_profiles": len(search_pins),
         },
         "corpus_validation": corpus_report,
         "error_count": len(errors),
