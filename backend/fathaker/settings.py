@@ -69,6 +69,7 @@ INSTALLED_APPS = [
     'core',
     'radio',
     'verses',
+    'quran_core',
 ]
 
 MIDDLEWARE = [
