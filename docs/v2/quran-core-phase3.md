@@ -1,6 +1,6 @@
 # Fathaker V2 — Quran Core Phase 3: Mutashabihat Reconstruction
 
-**Status:** Phase 3 — Mutashabihat Reconstruction **IMPLEMENTED (Awaiting Owner Review)** — local private development on branch `v2` (starting checkpoint `bc010c0ee7982ae9e5c3591ccc9a74ea82546cba`).
+**Status:** Phase 3 — Mutashabihat Reconstruction **COMPLETE & CLOSED (Owner-Accepted for Continued Private Development — Checkpointed on `origin/v2`)**.
 **Next Phase (NOT started):** Phase 4 — **New Mushaf Reader (Exclusive 1421H)** (awaiting separate owner authorization).
 **Public release / deployment:** **NOT AUTHORIZED** (0 approved/public-eligible Mutashabihat relationships pending scholarly review; QUL dataset licensing `licence: null` remains unresolved; production `main` untouched).
 
@@ -10,9 +10,9 @@
 
 Phase 3 reconstructs the Mutashabihat engine additively inside `backend/quran_core/` on top of Phase 1's verified canonical `QuranToken` lattice (`83,668` tokens = `77,432` semantic words + `6,236` ayah-end markers) and Phase 2's verified byte-faithful `ScriptVariant` / `TokenScriptText` representations (`251,004` rows).
 
-- **Strictly additive isolation:** All 32 prior migration files (`core`, `radio`, `verses`, and `quran_core.0001..0003`) remain **byte-identical**. One additive Phase 3 migration is added: `0004_phase3_mutashabihat.py` (`24` -> **`27` models / `28` database tables** including `quran_core_ayah_audio`).
+- **Strictly additive isolation:** All 32 prior migration files (`core`, `radio`, `verses`, and `quran_core.0001..0003`) remain **byte-identical**. Two additive Phase 3 migrations are added: `0004_phase3_mutashabihat.py` (`24` -> **`27` models / `28` database tables** including `quran_core_ayah_audio`) and `0005_phase3_closure_hardening.py` (additive `approval_source` provenance, `duplicate_quarantined` status, explicit Django permissions, and DB constraints; zero new models).
 - **Legacy application preserved:** Existing `verses` models (`verses.Phrase`, `verses.PhraseOccurrence`), public `/verses/` routes, DRF APIs, `backend/tools/export_library.py` output (`SHA-256 441214733ec69d0d0ba23abca9d62f28d212ac79dc74bccbcc81eb45b3f99731`), all `18,708` legacy audio links, and the production SvelteKit frontend remain untouched.
-- **No silent mutations or auto-approvals:** Newly imported Mutashabihat rows default to `staged` (`693` phrases / `3,424` occurrences), `needs_review` (`116` phrases / `133` occurrences), or `blocked` (`5` OOB phrases / `1` OOB occurrence) — **`0` phrases and `0` occurrences are auto-approved**.
+- **No silent mutations or auto-approvals:** Newly imported Mutashabihat rows default to `approval_source='unverified'` and `review_status` in `staged` (`693` phrases / `3,424` occurrences), `needs_review` (`116` phrases / `132` distinct valid occurrences), `blocked` (`5` OOB phrases / `1` OOB occurrence), or `duplicate_quarantined` (`1` exact duplicate occurrence) — **`0` phrases and `0` occurrences are auto-approved**.
 - **Deferred Phases 4–6 untouched:** Printed 1421H Mushaf layout (`MushafEdition`, `MushafLayoutVersion`, `MushafPage`, `MushafLine`, `RenderProfile`), static `schema: 2` publisher, and frontend reader integration remain deferred.
 
 ### Updated Package Layout (`backend/quran_core/`)
@@ -25,26 +25,27 @@ backend/quran_core/
 │   ├── 0001_initial.py                             # Unchanged byte-for-byte
 │   ├── 0002_phase2_scripts_and_search.py           # Unchanged byte-for-byte
 │   ├── 0003_qpc_v2_glyph_encoding_terminology.py   # Unchanged byte-for-byte
-│   └── 0004_phase3_mutashabihat.py                 # NEW additive Phase 3 migration (+3 models -> 27 total)
+│   ├── 0004_phase3_mutashabihat.py                 # NEW additive Phase 3 migration (+3 models -> 27 total)
+│   └── 0005_phase3_closure_hardening.py            # NEW additive Phase 3 hardening (provenance, perms, duplicate_quarantined)
 ├── models.py                                       # 27 models total (28 DB tables)
 ├── services/
 │   ├── ayah_text.py                                # Optimized token-ID index-seek assembly
 │   ├── mutashabihat_import.py                      # NEW: Transactional, idempotent QUL Mutashabihat importer
 │   ├── mutashabihat_validation.py                  # NEW: Cross-table validator & auditable discrepancy reconciliation ledger
-│   ├── mutashabihat_editorial.py                   # NEW: Explicit scholarly workflow, EditorialCorrection revisions & supersession
-│   ├── mutashabihat_queries.py                     # NEW: Canonical queries, reverse index, highlighting contract, legacy comparison & phrase search
+│   ├── mutashabihat_editorial.py                   # NEW: Authenticated editorial workflow, upstream vs local approval provenance & supersession
+│   ├── mutashabihat_queries.py                     # NEW: Fail-closed queries, 5-tier stable identity, highlighting contract, legacy comparison & phrase search
 │   ├── registry.py                                 # Updated qul-mutashabihat-ul-quran provenance paths & rights notes
 │   ├── releases.py                                 # Extended with build_public_mutashabihat_snapshot, pin_mutashabihat_snapshot, frozen resolution
 │   └── validation.py                               # Extended validate_release_integrity for pinned Mutashabihat snapshots
 ├── templates/admin/quran_core/
-│   └── mutashabihat_action_confirm.html            # NEW: Confirmation-gated Django Admin editorial action form
+│   └── mutashabihat_action_confirm.html            # NEW: Confirmation-gated Django Admin editorial action form (locked to request.user)
 ├── management/commands/
 │   ├── import_mutashabihat_core.py                 # NEW Phase 3
 │   ├── validate_mutashabihat_core.py               # NEW Phase 3
 │   ├── audit_mutashabihat_core.py                  # NEW Phase 3
 │   ├── compare_mutashabihat_legacy.py              # NEW Phase 3
 │   └── verify_mutashabihat_search_parity.py        # NEW Phase 3
-└── test_phase3.py                                  # NEW: 10 comprehensive Phase 3 tests (103 total backend tests)
+└── test_phase3.py                                  # NEW: 16 comprehensive Phase 3 tests (109 total backend tests)
 ```
 
 ---
@@ -199,33 +200,52 @@ DEBLOYED=0 DATABASE_URL='' SQLITE_PATH=/tmp/fathaker_phase3.sqlite3 \
 
 | Metric | Disposable SQLite | Disposable PostgreSQL 17 | Status |
 |---|---:|---:|---|
-| Full Django test suite (`55` legacy + `22` P1 + `16` P2 + `10` P3) | **103 / 103 PASS** (`8.68 s`) | **103 / 103 PASS** (`11.72 s`) | **PASS** |
+| Full Django test suite (`55` legacy + `22` P1 + `16` P2 + `16` P3) | **109 / 109 PASS** (`25.59 s`) | **109 / 109 PASS** (`29.41 s`) | **PASS** |
 | Legacy exporter invariance (`tools/export_library.py` & `test_export.py`) | Byte-identical (`441214733ec69d0d...`, `5,248,753` B) | N/A | **PASS** |
 | Canonical & legacy counts preserved (`Ayah` / `QuranToken` / `TokenScriptText` / `Audio`) | `6,236` / `83,668` / `251,004` / `18,708` | `6,236` / `83,668` / `251,004` | **PASS** |
-| Cross-DB equivalence (audit ledger, validation, reverse index SHA-256 `731e1245...`, search parity) | Identical | Identical (`100%`) | **PASS** |
+| Cross-DB equivalence (audit ledger, validation, reverse index SHA-256, search parity) | Identical | Identical (`100%`) | **PASS** |
 | Frontend compatibility (`npm run check` & `npm test`) | `0` errors / `0` warnings; **9 / 9 PASS** | N/A | **PASS** |
-| First full Mutashabihat import (`814` phrases, `3,558` raw occs, `6,605` raw records) | `2,198.14 ms` | `2,504.88 ms` | **MEASURED** |
-| Repeat idempotent import (`noop_idempotent`, `0` duplicates) | `659.37 ms` | `682.01 ms` | **MEASURED** |
+| Playwright E2E report (`#p3`, 6/6 lazy images) & prototype (`64:4`, `29:17`, `33:50`, `48:10`, `3:28`, `16:28`, 3 scripts, filters) | **PASS** (`0` console/page/request errors) | N/A | **PASS** |
+| First full Mutashabihat import (`814` phrases, `3,558` raw occs, `6,605` raw records) | `2,359.15 ms` | `2,449.18 ms` | **MEASURED** |
+| Repeat idempotent import (`noop_idempotent`, `0` duplicates) | `681.62 ms` | `677.61 ms` | **MEASURED** |
 | Full canonical validation (`validate_mutashabihat_core`) | `327.36 ms` | `340.07 ms` | **MEASURED** |
 | Ayah -> phrases (`2:23` / `64:4` / `29:17`) median | `39.24` / `45.20` / `38.55 ms` | `39.18` / `49.09` / `46.79 ms` | **MEASURED** |
 | Phrase -> occurrences (`Phrase #50` [71] / `Phrase #75` [56]) median | `95.57` / `83.78 ms` | `118.29` / `101.52 ms` | **MEASURED** |
 | Word -> overlapping relationships (`64:4` depth-5 / `2:23:15`) median | `31.05` / `28.35 ms` | `33.16` / `29.25 ms` | **MEASURED** |
 | 3-script highlight contract (`64:4`, `qpc_hafs` + `dk_v2` + `qpc_v2_glyph`) median | `34.23 ms` | `43.76 ms` | **MEASURED** |
-| Review queue queries (`needs_review`/`blocked` phrases / occurrences) median | `9.89` / `15.73 ms` | `13.55` / `20.51 ms` | **MEASURED** |
+| Review queue queries (`needs_review`/`blocked`/`duplicate_quarantined`) median | `9.89` / `15.73 ms` | `13.55` / `20.51 ms` | **MEASURED** |
 | Django Admin query counts (phrase list / occ list / phrase 7060 detail / occ 4970 OOB detail) | `30` / `29` / `19` / `18` queries | `30` / `29` / `19` / `18` queries | **MEASURED** |
-| Server DB storage (Phase 3 tables + raw evidence delta) | `+4,431,872 B` (`+4.23 MiB`; `52.16 -> 56.59 MB`) | Phase 3 tables: `4,677,632 B` (`4.46 MiB`: `0.96 MiB` heap + `3.41 MiB` indexes); total `quran_core_*` `97.25 MiB` | **MEASURED** |
-| Full private-preview reverse index (`814` phrases / `3,556` valid occs / `12,172` tokens) | JSON `3,246,862 B` (`3.10 MiB`) · gzip-9 `220,564 B` (`215.4 KiB`) · brotli-11 `155,487 B` (`151.8 KiB`) | Identical (`SHA-256 731e124536f8a7a6...`) | **MEASURED** |
-| Compact client relationship index (`by_phrase` + compact `by_ayah`) | JSON `561,187 B` (`548.0 KiB`) · gzip-9 `75,293 B` (`73.5 KiB`) · brotli-11 `55,827 B` (`54.5 KiB`) | Identical | **MEASURED (Estimate for future Phase 5 client pack depends on approved subset)** |
-| Immutable release reproducibility rehearsal (`R1` publish -> post-publish approve & reject -> `R1` invariant + `R2` + rollback + restorative `R3 == R1`) | **PASS** (`relationship_sha256 35d04b30...` identical) | **PASS** (`relationship_sha256 35d04b30...` identical) | **PASS** |
+| Server DB storage (Phase 3 tables + raw evidence delta) | `+4,431,872 B` (`+4.23 MiB`) | Phase 3 tables: `4.46 MiB` (`0.96 MiB` heap + `3.41 MiB` indexes); total `quran_core_*` `97.25 MiB` | **MEASURED** |
+| Full private-preview reverse index (`814` phrases / `3,556` valid occs / `12,172` tokens) | JSON `3.10 MiB` · gzip-9 `215.4 KiB` · brotli-11 `151.8 KiB` | Identical | **MEASURED** |
+| Compact client relationship index (`by_phrase` + compact `by_ayah`) | JSON `548.0 KiB` · gzip-9 `73.5 KiB` · brotli-11 `54.5 KiB` | Identical | **MEASURED (Estimate for future Phase 5 client pack depends on approved subset)** |
+| Immutable release reproducibility rehearsal (`R1` publish -> post-publish approve & reject -> `R1` invariant + `R2` + rollback + restorative `R3 == R1`) | **PASS** (`relationship_sha256 e99d37bb...` identical) | **PASS** (`relationship_sha256 e99d37bb...` identical) | **PASS** |
 
 ---
 
-## 9. Immutability Boundary, Attribution & Remaining Blockers
+## 9. Closure Hardening Policies (Editorial Provenance, Authorization, Stable Identity, Eligibility & Preview Isolation)
 
-- **Immutability Boundary:** Database `UNIQUE`/`CHECK`/`PROTECT` constraints plus custom QuerySet/model/Admin guards block `.save()`, `.delete()`, `.update()`, and `.bulk_update()` against immutable provenance fields, unguarded approvals, and locked `ContentReleaseMutashabihat` pins. Direct raw-SQL superuser writes (`cursor.execute()`, `psql`, `sqlite3`) remain outside Django ORM guards and are caught by `validate_mutashabihat_core` and `verify_release_reproducibility()`; PostgreSQL `BEFORE UPDATE/DELETE` triggers and restricted DB roles remain a documented pre-production hardening step.
-- **Attribution & Rights:** QUL attribution, authors, official URLs, `upstream_licence_field="null"`, and `rights_status="unresolved_gate"` / `rights_cleared=False` are preserved verbatim in `SourceResource`/`SourceVersion`. Upstream inquiry draft remains unsubmitted; dataset is NOT publicly distributed.
+- **Upstream Approval vs. Local Editorial Provenance:** `MutashabihatPhrase` and `MutashabihatOccurrence` carry `approval_source` (`unverified`, `verified_upstream`, `local_editorial`) enforced by DB constraints (`ck_mut_*_approved_requires_valid_tokens`, `ck_mut_*_unapproved_must_be_unverified`) and `EditorialCorrection(action='verify_upstream_approval')`. Mere inclusion in a downloadable QUL export is explicitly rejected as scholarly approval; `record_verified_upstream_approval()` requires `quran_core.verify_upstream_mutashabihat`, authoritative upstream attestation evidence, and explicit scope, and skips OOB/duplicate/unresolved-discrepancy items. All `814` phrases and `3,558` occurrences remain `unverified` (`0` approved).
+- **Editorial Identity & Authorization:** All editorial services require an authenticated, active Django `reviewer_user` holding explicit Django permissions (`review_mutashabihat`, `approve_mutashabihat`, `verify_upstream_mutashabihat`, `review_mutashabihat_occurrence`, `approve_mutashabihat_occurrence`). Anonymous users, inactive accounts, plain strings, bot/agent accounts, and unprivileged staff are rejected with `PermissionDenied` (HTTP 403 on unauthorized Admin POST). Admin confirmation actions bind identity strictly to `request.user` (ignoring spoofed form fields) and explicitly record that account authentication does **not** establish scholarly qualifications.
+- **5-Tier Stable Occurrence Identity (PK-Free):**
+  1. Immutable source/editorial identity (`stable_occurrence_id` / `public_id`): `{corpus}:{version}:phrase:{ext_id}:occ:{ayah}:{raw|ed}:{seq}:{orig_from}-{orig_to}` — invariant across range corrections, status changes, duplicate resolution, and release rollbacks.
+  2. Raw duplicate identity (`raw_duplicate_id`): `{stable_occurrence_id}::dup_of::{primary_stable_occurrence_id}`.
+  3. Effective range descriptor (`effective_range_id`): `{ayah}:{word_from}-{word_to}` (decoupled from identity).
+  4. Editorial revision identity (`editorial_revision_id`): `{stable_occurrence_id}@rev:{revision_number}`.
+  5. Published occurrence identity (`published_occurrence_id`): `{release_id}::{editorial_revision_id}` frozen inside `ContentReleaseMutashabihat`.
+- **Group Publication Eligibility (`approved_occurrence_count >= 2`):** Verified for all five cases: (1) two approved occurrences in different ayahs -> eligible (`occ=2, ayah=2`); (2) two distinct approved occurrences within the same ayah -> eligible (`occ=2, ayah=1`, with occurrence count and ayah count reported distinctly); (3) omitted source (`Phrase 1782 @ 3:28`) -> never fabricated; (4) valid approved phrase with only 1 approved occurrence -> ineligible (`is_public_eligible=False`); (5) partially approved group -> eligible with strictly approved occurrences only.
+- **Private Preview Isolation:** All query services (including `build_ayah_highlight_contract()`) default to `visibility="public_eligible"` (fail closed). `private_preview` and `all_raw` raise `PermissionDenied` unless called with an authenticated user holding `quran_core.view_private_mutashabihat_preview` or trusted non-production `allow_private_preview=True` (blocked when `PRODUCTION=True`). `resolve_public_api_visibility()` rejects untrusted client escalation. Blocked source ranges always set `source_highlight_blocked=True`, `source_text_raw=None`, `source_token_locations=[]`; the `11` valid occurrences on blocked-source phrases explicitly carry `belongs_to_blocked_source_phrase=True`. Staging SQLite DBs verified free of synthetic approvals (`0`), synthetic releases (`0`), and synthetic rights clearances (`qul-mutashabihat-ul-quran` `rights_cleared=False`).
+- **Immutability Boundary & Attribution:** Custom QuerySet/model/Admin guards block bulk ORM tampering; direct raw-SQL superuser writes remain a documented pre-production hardening boundary (PostgreSQL triggers + restricted DB roles). QUL attribution, authors, URLs, `upstream_licence_field="null"`, and `rights_cleared=False` are preserved verbatim; upstream inquiry remains unsubmitted; dataset is NOT publicly distributed.
 - **Remaining Blockers (Public Release NOT Authorized):**
-  1. **Editorial / Scholarly:** All `814` phrase groups and `3,558` raw occurrences remain unapproved (`0` public-eligible); requires scholarly adjudication of `6` OOB ranges, `65` source-range disagreements, Phrase `1782` omitted source (`3:28`), `67` distinct low-overlap variations (esp. `876` and `15490`), exact duplicate `75 @ 16:28`, and `56` declared-count gaps (or ingesting a newer approved official QUL export).
+  1. **Editorial / Scholarly:** All `814` phrase groups and `3,558` raw occurrences remain unapproved (`0` public-eligible).
   2. **Licensing / Rights:** QUL datasets (`licence: null`), QPC V2 604-page fonts (`Test Font, KFGQPC`), and legacy audio provider rights remain unresolved.
   3. **Technical / Platform (Deferred Phases 4–6):** Phase 4 exclusive 1421H Mushaf reader, Phase 5 offline `schema: 2` pack publisher, Phase 6 product integration, Capacitor CLI `tar` build audit, physical Android/iOS testing, and live TalkBack/VoiceOver/NVDA accessibility audits.
-- **Readiness for Phase 4 — New Mushaf Reader:** **READY** (pending owner review & authorization of Phase 3; do NOT begin Phase 4 until authorized).
+
+---
+
+## 10. Phase 4 Handoff — New Mushaf Reader (NOT Started — Awaiting Authorization)
+
+Phase 3 is closed and checkpointed. Do not begin Phase 4 until separately authorized. Phase 4 will implement:
+- Exclusive **1421H Madani 15-line Mushaf edition** backed by the shared verified **604-page / 9,046-line** layout (no legacy 1405H page mappings or redirects).
+- Core layout & rendering models: `MushafEdition`, `MushafLayoutVersion`, `MushafPage`, `MushafLine`, `RenderProfile`.
+- **Advanced Digital Khatt V2** renderer + flexible Unicode reading mode, Surah headings & Basmallah rendering, Quran division navigation, responsive page rendering, word-level & ayah-level interactions, canonical Mutashabihat highlighting, and verified Quran text copying.
+- Visual adjudication of the preserved `15:7` Digital Khatt spacing discrepancy and new **1421H page-search verification** (preserving QPC V2 strictly as a private research profile until distribution clearance).
