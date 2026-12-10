@@ -609,6 +609,48 @@ def validate_release_integrity(
                 f"SearchProfileVersion pin {sppin.pk} digest differs from SearchProfileVersion.",
             )
 
+    mutashabihat_pins = list(
+        release.mutashabihat_pins.select_related("source_version", "source_version__resource", "import_batch")
+    )
+    for mpin in mutashabihat_pins:
+        sv = mpin.source_version
+        if mpin.pinned_source_archive_sha256 != sv.archive_sha256:
+            add_err(
+                "RELEASE_MUTASHABIHAT_SOURCE_DIGEST_MISMATCH",
+                f"Mutashabihat pin {mpin.pk} archived SHA-256 differs from SourceVersion.",
+            )
+        recomputed_rel_sha = canonical_json_sha256(mpin.pinned_relationships_json)
+        if recomputed_rel_sha != mpin.pinned_relationship_sha256:
+            add_err(
+                "RELEASE_MUTASHABIHAT_SNAPSHOT_TAMPERED",
+                f"Mutashabihat pin {mpin.pk} frozen relationship digest mismatch.",
+            )
+        if require_public_rights and not sv.rights_cleared:
+            add_err(
+                "RELEASE_MUTASHABIHAT_RIGHTS_UNRESOLVED",
+                f"Mutashabihat SourceVersion '{sv}' is not cleared for public release "
+                f"(status={sv.rights_status}).",
+            )
+        # Verify frozen relationship invariants (at least 2 occurrences per phrase, valid token bounds)
+        for p_entry in mpin.pinned_relationships_json:
+            occs = p_entry.get("occurrences", [])
+            if len(occs) < 2:
+                add_err(
+                    "RELEASE_MUTASHABIHAT_PHRASE_UNDER_MIN_OCCURRENCES",
+                    f"Pinned phrase {p_entry.get('external_phrase_id')} has fewer than 2 approved occurrences.",
+                )
+                break
+            if (
+                not p_entry.get("source_start_location")
+                or not p_entry.get("source_end_location")
+                or p_entry.get("occurrences_count") != len(occs)
+            ):
+                add_err(
+                    "RELEASE_MUTASHABIHAT_PHRASE_COUNTERS_OR_TOKENS_INVALID",
+                    f"Pinned phrase {p_entry.get('external_phrase_id')} has invalid tokens or counters.",
+                )
+                break
+
     corpus_report = None
     if validate_corpus:
         corpus_report = validate_corpus_integrity(
@@ -642,6 +684,7 @@ def validate_release_integrity(
             "asset_packs": len(pack_pins),
             "script_variants": len(script_pins),
             "search_profiles": len(search_pins),
+            "mutashabihat_datasets": len(mutashabihat_pins),
         },
         "corpus_validation": corpus_report,
         "error_count": len(errors),

@@ -1,0 +1,81 @@
+{% extends "admin/base_site.html" %}
+{% load i18n %}
+
+{% block content %}
+<div style="max-width: 960px;">
+  <h1>{{ title }}</h1>
+  <p style="background:#fff3cd;border:1px solid #ffeeba;padding:10px 14px;border-radius:4px;">
+    <strong>Editorial Attribution Required:</strong>
+    Reviewer identity (<code>{{ request.user.get_username }}</code>), rationale, and supporting evidence
+    will be recorded in the append-only <code>EditorialCorrection</code> ledger. Original upstream
+    <code>RawSourceRecord</code> evidence is never altered.
+  </p>
+
+  <form method="post" style="margin-top:16px;">
+    {% csrf_token %}
+    <input type="hidden" name="action" value="{{ action_name }}" />
+    <input type="hidden" name="apply_confirmed" value="1" />
+    {% for obj in queryset %}
+      <input type="hidden" name="_selected_action" value="{{ obj.pk }}" />
+    {% endfor %}
+
+    {% if allow_range_inputs %}
+    <fieldset class="module aligned">
+      <h2>Authoritative Canonical Semantic Word Range (1-based, excludes ayah-end marker)</h2>
+      <div class="form-row">
+        <label for="id_new_word_from"><strong>New Word From:</strong></label>
+        <input id="id_new_word_from" type="number" name="new_word_from" min="1" required value="{{ default_word_from|default:'' }}" />
+      </div>
+      <div class="form-row">
+        <label for="id_new_word_to"><strong>New Word To:</strong></label>
+        <input id="id_new_word_to" type="number" name="new_word_to" min="1" required value="{{ default_word_to|default:'' }}" />
+      </div>
+      <div class="form-row">
+        <label for="id_approve_after_correction"><strong>Approve after verified correction:</strong></label>
+        <input id="id_approve_after_correction" type="checkbox" name="approve_after_correction" value="1" />
+        <span class="help">Leave unchecked to stage the corrected range as <code>needs_review</code>.</span>
+      </div>
+    </fieldset>
+    {% endif %}
+
+    <fieldset class="module aligned">
+      <h2>Editorial Decision &amp; Evidence</h2>
+      <div class="form-row">
+        <label for="id_reason"><strong>Reason (required):</strong></label>
+        <textarea id="id_reason" name="reason" rows="3" cols="80" required placeholder="Explain the scholarly or structural basis for this decision..."></textarea>
+      </div>
+      <div class="form-row">
+        <label for="id_supporting_evidence"><strong>Supporting Evidence (required):</strong></label>
+        <textarea id="id_supporting_evidence" name="supporting_evidence" rows="3" cols="80" required placeholder="Reference canonical Mushaf/QUL evidence, token locations, or scholarly review reference..."></textarea>
+      </div>
+    </fieldset>
+
+    <h2>Selected Records ({{ queryset|length }})</h2>
+    <table style="width:100%;border-collapse:collapse;margin-bottom:16px;">
+      <thead>
+        <tr>
+          <th style="text-align:left;padding:6px;border:1px solid #ccc;">Record</th>
+          <th style="text-align:left;padding:6px;border:1px solid #ccc;">Status</th>
+          <th style="text-align:left;padding:6px;border:1px solid #ccc;">Original Range</th>
+          <th style="text-align:left;padding:6px;border:1px solid #ccc;">Effective Range</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in preview_rows %}
+        <tr>
+          <td style="padding:6px;border:1px solid #ccc;">{{ item.label }}</td>
+          <td style="padding:6px;border:1px solid #ccc;"><code>{{ item.review_status }}</code></td>
+          <td style="padding:6px;border:1px solid #ccc;"><code>{{ item.original_range }}</code></td>
+          <td style="padding:6px;border:1px solid #ccc;"><code>{{ item.effective_range }}</code></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+
+    <div class="submit-row">
+      <input type="submit" value="Confirm &amp; Record Editorial Decision" class="default" />
+      <a href="." class="button cancel-link">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

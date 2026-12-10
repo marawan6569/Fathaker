@@ -730,13 +730,16 @@ EXTENDED_RIGHTS_CATALOG: tuple[dict, ...] = (
     {
         "code": "qul-mutashabihat-ul-quran",
         "provider": "QUL (Tarteel AI)",
-        "display_name": "Mutashabihat ul Quran (Aug 2024 Export — Deferred to Phase 3)",
+        "display_name": "Mutashabihat ul Quran (Aug 2024 Export)",
         "official_url": "https://qul.tarteel.ai/resources/mutashabihat/mutashabihat-ul-quran",
         "resource_kind": "mutashabihat",
         "version_label": "qul-2024-08-02",
         "upstream_updated_on": datetime.date(2024, 8, 2),
         "archive_relpath": "mutashabihat/mutashabihat-ul-quran/Mutashabihat ul Quran.json.bz2",
-        "extracted_relpath": "mutashabihat/mutashabihat-ul-quran/Mutashabihat ul Quran.json.bz2__ext/Mutashabihat ul Quran.json",
+        "extracted_relpath": "mutashabihat/mutashabihat-ul-quran/Mutashabihat ul Quran.json.bz2__ext/phrases.json",
+        "extracted_reverse_index_relpath": (
+            "mutashabihat/mutashabihat-ul-quran/Mutashabihat ul Quran.json.bz2__ext/phrase_verses.json"
+        ),
         "original_authors": "Quranic Universal Library (QUL) / Tarteel AI contributors",
         "required_attribution": (
             "Mutashabihat ul Quran, via Quranic Universal Library (QUL): "
@@ -748,9 +751,10 @@ EXTENDED_RIGHTS_CATALOG: tuple[dict, ...] = (
         "upstream_licence_field": "null",
         "license_evidence": (
             "QUL licence=null; authorized for private development only. Phase 3 reconstruction "
-            "requires explicit scholarly adjudication of 6 OOB ranges, Phrase 1782, 65 source-range "
-            "disagreements, 56 declared-count discrepancies (125 delta), 68 low-overlap cases, "
-            "66 likely morphological variations, 2 ambiguous zero-overlap cases, and exact duplicates."
+            "preserves all 13 discrepancy categories (6 OOB ranges, Phrase 1782 omitted source, "
+            "65 source-range disagreements, 56 declared-count discrepancies totaling 125 gap, "
+            "68 low-overlap cases [66 morphological + 2 ambiguous zero-overlap], exact duplicate "
+            "Phrase 75 @ 16:28, and 439 overlapping-phrase ayahs) without auto-approving records."
         ),
         "rights_status": "unresolved_gate",
         "rights_cleared": False,

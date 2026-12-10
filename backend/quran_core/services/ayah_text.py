@@ -205,21 +205,27 @@ def assemble_ayah_text(
             f"vs ScriptVariant '{script_variant}' (corpus={script_variant.corpus_id})."
         )
 
-    rows = (
-        TokenScriptText.objects.filter(script_variant=script_variant, token__ayah=ayah)
-        .select_related("token")
-        .order_by("token__position_in_ayah")
+    tok_objs = list(
+        ayah.tokens.all().order_by("position_in_ayah")
+    )
+    tok_ids = [t.id for t in tok_objs]
+    txt_by_tok_id = dict(
+        TokenScriptText.objects.filter(
+            script_variant=script_variant,
+            token_id__in=tok_ids,
+        ).values_list("token_id", "text_raw")
     )
     tokens = [
         AssembledToken(
-            token_id=r.token_id,
-            global_token_index=r.token.global_token_index,
-            position_in_ayah=r.token.position_in_ayah,
-            location=r.token.location,
-            token_kind=r.token.token_kind,
-            text_raw=r.text_raw,
+            token_id=t.id,
+            global_token_index=t.global_token_index,
+            position_in_ayah=t.position_in_ayah,
+            location=t.location,
+            token_kind=t.token_kind,
+            text_raw=txt_by_tok_id[t.id],
         )
-        for r in rows
+        for t in tok_objs
+        if t.id in txt_by_tok_id
     ]
 
     resolve_copy = include_canonical_copy_for_glyph or include_canonical_copy_for_pua

@@ -11,10 +11,13 @@ from ..models import (
     ContentRelease,
     ContentReleaseAssetPack,
     ContentReleaseCorrection,
+    ContentReleaseMutashabihat,
     ContentReleaseScriptVariant,
     ContentReleaseSearchProfile,
     ContentReleaseSourceVersion,
     EditorialCorrection,
+    MutashabihatOccurrence,
+    MutashabihatPhrase,
     ReleaseChannel,
     ScriptVariant,
     SearchProfileVersion,
@@ -94,6 +97,188 @@ def pin_search_profile(
         pinned_profile_sha256=search_profile_version.profile_sha256,
         pinned_script_content_sha256=search_profile_version.source_script_variant.content_sha256,
     )
+
+
+def build_public_mutashabihat_snapshot(
+    corpus,
+    source_version: SourceVersion,
+) -> dict:
+    """Resolve the exact deterministic public-eligible Mutashabihat relationship snapshot.
+
+    Inclusion policy:
+    - Phrase MUST have `review_status='approved'`, `source_range_valid=True`, and valid
+      non-null canonical start/end tokens.
+    - Occurrences MUST have `review_status='approved'`, `range_valid=True`,
+      `is_exact_duplicate=False`, and valid non-null canonical start/end tokens.
+    - Only phrase groups with `>= 2` distinct approved occurrences are included.
+    - Counters (`surahs_count`, `ayahs_count`, `occurrences_count`) are recomputed strictly
+      from the included approved occurrences (never copied from upstream declared counters).
+    """
+    phrases = list(
+        MutashabihatPhrase.objects.filter(
+            corpus=corpus,
+            source_version=source_version,
+            review_status="approved",
+            source_range_valid=True,
+            source_start_token__isnull=False,
+            source_end_token__isnull=False,
+        )
+        .select_related(
+            "source_ayah",
+            "source_ayah__surah",
+            "source_start_token",
+            "source_end_token",
+        )
+        .order_by("external_phrase_id")
+    )
+    phrase_ids = [p.id for p in phrases]
+    occs_by_phrase: dict[int, list[MutashabihatOccurrence]] = {pid: [] for pid in phrase_ids}
+    if phrase_ids:
+        for occ in (
+            MutashabihatOccurrence.objects.filter(
+                corpus=corpus,
+                source_version=source_version,
+                phrase_id__in=phrase_ids,
+                review_status="approved",
+                range_valid=True,
+                is_exact_duplicate=False,
+                start_token__isnull=False,
+                end_token__isnull=False,
+            )
+            .select_related(
+                "ayah",
+                "ayah__surah",
+                "start_token",
+                "end_token",
+            )
+            .order_by("ayah__number_in_corpus", "word_from", "word_to")
+        ):
+            occs_by_phrase[occ.phrase_id].append(occ)
+
+    relationships: list[dict] = []
+    distinct_ayah_keys: set[str] = set()
+    total_occurrences = 0
+    applied_correction_ids: set[int] = set()
+
+    for p in phrases:
+        approved_occs = occs_by_phrase.get(p.id, [])
+        if len(approved_occs) < 2:
+            continue
+        if p.applied_correction_id:
+            applied_correction_ids.add(p.applied_correction_id)
+
+        surah_nums = sorted({o.ayah.surah.surah_number for o in approved_occs})
+        ayah_keys = sorted({o.ayah.verse_key for o in approved_occs})
+        distinct_ayah_keys.update(ayah_keys)
+        total_occurrences += len(approved_occs)
+
+        occ_payloads = []
+        for o in approved_occs:
+            if o.applied_correction_id:
+                applied_correction_ids.add(o.applied_correction_id)
+            occ_payloads.append({
+                "occurrence_public_id": o.public_id,
+                "ayah_key": o.ayah.verse_key,
+                "legacy_verse_pk": o.ayah.legacy_verse_pk,
+                "surah_number": o.ayah.surah.surah_number,
+                "number_in_surah": o.ayah.number_in_surah,
+                "number_in_corpus": o.ayah.number_in_corpus,
+                "word_from": o.word_from,
+                "word_to": o.word_to,
+                "start_location": o.start_token.location,
+                "end_location": o.end_token.location,
+                "start_global_token_index": o.start_token.global_token_index,
+                "end_global_token_index": o.end_token.global_token_index,
+                "is_source_ayah": o.is_source_ayah,
+                "match_kind": o.match_kind,
+                "reviewed_by": o.reviewed_by,
+                "applied_correction_id": o.applied_correction_id,
+            })
+
+        relationships.append({
+            "phrase_public_id": p.public_id,
+            "external_phrase_id": p.external_phrase_id,
+            "source_ayah_key": p.source_ayah.verse_key,
+            "source_legacy_verse_pk": p.source_ayah.legacy_verse_pk,
+            "source_word_from": p.source_word_from,
+            "source_word_to": p.source_word_to,
+            "source_start_location": p.source_start_token.location,
+            "source_end_location": p.source_end_token.location,
+            "source_start_global_token_index": p.source_start_token.global_token_index,
+            "source_end_global_token_index": p.source_end_token.global_token_index,
+            "surahs_count": len(surah_nums),
+            "ayahs_count": len(ayah_keys),
+            "occurrences_count": len(occ_payloads),
+            "reviewed_by": p.reviewed_by,
+            "applied_correction_id": p.applied_correction_id,
+            "occurrences": occ_payloads,
+        })
+
+    return {
+        "approved_phrase_count": len(relationships),
+        "approved_occurrence_count": total_occurrences,
+        "distinct_ayah_count": len(distinct_ayah_keys),
+        "relationship_sha256": canonical_json_sha256(relationships),
+        "relationships": relationships,
+        "applied_correction_ids": sorted(applied_correction_ids),
+    }
+
+
+@transaction.atomic
+def pin_mutashabihat_snapshot(
+    release: ContentRelease,
+    source_version: SourceVersion,
+    *,
+    dataset_code: str | None = None,
+    allow_empty: bool = True,
+    auto_pin_applied_corrections: bool = True,
+) -> ContentReleaseMutashabihat:
+    """Freeze the exact public-eligible Mutashabihat relationships into a draft ContentRelease."""
+    if release.is_locked:
+        raise ImmutableRecordError(f"Release '{release.release_id}' is locked ({release.status}).")
+    if source_version.resource.resource_kind != "mutashabihat":
+        raise ReleaseLifecycleError(
+            f"SourceVersion '{source_version}' is not a mutashabihat resource "
+            f"(kind='{source_version.resource.resource_kind}')."
+        )
+
+    snapshot = build_public_mutashabihat_snapshot(release.corpus, source_version)
+    if not allow_empty and snapshot["approved_phrase_count"] == 0:
+        raise ReleaseLifecycleError(
+            f"Cannot pin empty Mutashabihat snapshot from '{source_version}' when allow_empty=False."
+        )
+
+    import_batch = (
+        MutashabihatPhrase.objects.filter(corpus=release.corpus, source_version=source_version)
+        .values_list("import_batch_id", flat=True)
+        .first()
+    )
+
+    pin = ContentReleaseMutashabihat.objects.create(
+        release=release,
+        source_version=source_version,
+        import_batch_id=import_batch,
+        dataset_code=dataset_code or source_version.resource.code,
+        pinned_source_archive_sha256=source_version.archive_sha256,
+        pinned_approved_phrase_count=snapshot["approved_phrase_count"],
+        pinned_approved_occurrence_count=snapshot["approved_occurrence_count"],
+        pinned_distinct_ayah_count=snapshot["distinct_ayah_count"],
+        pinned_relationship_sha256=snapshot["relationship_sha256"],
+        pinned_relationships_json=snapshot["relationships"],
+    )
+
+    if auto_pin_applied_corrections and snapshot["applied_correction_ids"]:
+        existing_cids = set(
+            release.correction_pins.values_list("correction_id", flat=True)
+        )
+        for corr in EditorialCorrection.objects.filter(
+            pk__in=snapshot["applied_correction_ids"],
+            review_status="approved",
+        ).order_by("id"):
+            if corr.id not in existing_cids:
+                ContentReleaseCorrection.objects.create(release=release, correction=corr)
+
+    return pin
 
 
 @transaction.atomic
@@ -297,6 +482,20 @@ def create_restorative_release(
             pinned_script_content_sha256=sppin.pinned_script_content_sha256,
         )
 
+    for mpin in source_release.mutashabihat_pins.select_related("source_version", "import_batch"):
+        ContentReleaseMutashabihat.objects.create(
+            release=restored,
+            source_version=mpin.source_version,
+            import_batch=mpin.import_batch,
+            dataset_code=mpin.dataset_code,
+            pinned_source_archive_sha256=mpin.pinned_source_archive_sha256,
+            pinned_approved_phrase_count=mpin.pinned_approved_phrase_count,
+            pinned_approved_occurrence_count=mpin.pinned_approved_occurrence_count,
+            pinned_distinct_ayah_count=mpin.pinned_distinct_ayah_count,
+            pinned_relationship_sha256=mpin.pinned_relationship_sha256,
+            pinned_relationships_json=mpin.pinned_relationships_json,
+        )
+
     return restored
 
 
@@ -343,6 +542,7 @@ def resolve_release_inputs(release: ContentRelease) -> dict:
         "asset_packs": manifest["asset_packs"],
         "script_variants": manifest["script_variants"],
         "search_profiles": manifest["search_profiles"],
+        "mutashabihat_datasets": manifest["mutashabihat_datasets"],
     }
 
 

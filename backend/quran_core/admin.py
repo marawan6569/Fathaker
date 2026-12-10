@@ -1,8 +1,11 @@
-"""Foundational and Phase 2 Django Admin registrations with immutability and queryset safeguards."""
+"""Foundational, Phase 2, and Phase 3 Django Admin registrations with immutability and editorial safeguards."""
 
 from __future__ import annotations
 
-from django.contrib import admin
+import json
+
+from django.contrib import admin, messages
+from django.shortcuts import render
 from django.utils.html import format_html, format_html_join
 
 from .models import (
@@ -13,10 +16,13 @@ from .models import (
     ContentRelease,
     ContentReleaseAssetPack,
     ContentReleaseCorrection,
+    ContentReleaseMutashabihat,
     ContentReleaseScriptVariant,
     ContentReleaseSearchProfile,
     ContentReleaseSourceVersion,
     EditorialCorrection,
+    MutashabihatOccurrence,
+    MutashabihatPhrase,
     QuranCorpus,
     QuranDivision,
     QuranToken,
@@ -30,6 +36,17 @@ from .models import (
     SourceVersion,
     Surah,
     TokenScriptText,
+)
+from .services.mutashabihat_editorial import (
+    apply_occurrence_range_correction,
+    apply_phrase_source_range_correction,
+    confirm_occurrence_relationship,
+    confirm_phrase_relationship,
+    defer_review,
+    exclude_occurrence,
+    get_editorial_history,
+    reject_relationship,
+    resolve_duplicate_occurrence,
 )
 
 
@@ -493,6 +510,22 @@ class ContentReleaseSearchProfileInline(_LockedReleaseInlineMixin, admin.Tabular
     )
 
 
+class ContentReleaseMutashabihatInline(_LockedReleaseInlineMixin, admin.TabularInline):
+    model = ContentReleaseMutashabihat
+    extra = 0
+    raw_id_fields = ("source_version", "import_batch")
+    readonly_fields = (
+        "dataset_code",
+        "pinned_source_archive_sha256",
+        "pinned_approved_phrase_count",
+        "pinned_approved_occurrence_count",
+        "pinned_distinct_ayah_count",
+        "pinned_relationship_sha256",
+        "pinned_at",
+    )
+    exclude = ("pinned_relationships_json",)
+
+
 @admin.register(ContentRelease)
 class ContentReleaseAdmin(admin.ModelAdmin):
     list_display = (
@@ -515,6 +548,7 @@ class ContentReleaseAdmin(admin.ModelAdmin):
         ContentReleaseAssetPackInline,
         ContentReleaseScriptVariantInline,
         ContentReleaseSearchProfileInline,
+        ContentReleaseMutashabihatInline,
     ]
     list_per_page = 50
 
@@ -786,3 +820,942 @@ class AyahSearchProfileAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+# =====================================================================
+# PHASE 3 — MUTASHABIHAT EDITORIAL REVIEW WORKFLOW IN DJANGO ADMIN
+# =====================================================================
+
+
+def _render_highlighted_ayah_scripts(ayah: Ayah, wf: int, wt: int, is_valid: bool):
+    """Render complete Ayah across verified Unicode scripts, highlighting ONLY valid semantic tokens."""
+    variants = list(
+        ScriptVariant.objects.filter(
+            corpus_id=ayah.corpus_id,
+            encoding_kind="unicode",
+            is_active=True,
+        ).order_by("code")
+    )
+    if not variants:
+        return format_html("<em>No active Unicode ScriptVariants imported yet.</em>")
+
+    tok_objs = list(QuranToken.objects.filter(ayah_id=ayah.pk).order_by("position_in_ayah"))
+    tok_ids = [t.id for t in tok_objs]
+    rows = list(
+        TokenScriptText.objects.filter(script_variant__in=variants, token_id__in=tok_ids)
+        .select_related("token", "script_variant")
+        .order_by("script_variant_id", "token__position_in_ayah")
+    )
+    by_sv: dict[int, list[TokenScriptText]] = {}
+    for r in rows:
+        by_sv.setdefault(r.script_variant_id, []).append(r)
+
+    table_rows = []
+    for sv in variants:
+        toks = by_sv.get(sv.id, [])
+        if not toks:
+            continue
+        rendered_parts = []
+        for t in toks:
+            pos = t.token.position_in_ayah
+            if t.token.token_kind == "end_marker":
+                rendered_parts.append(
+                    format_html(
+                        '<span style="color:#666;margin-right:4px;" title="Ayah-end marker (excluded from semantic ranges)">{}</span>',
+                        t.text_raw,
+                    )
+                )
+            elif is_valid and wf <= pos <= wt:
+                rendered_parts.append(
+                    format_html(
+                        '<mark style="background:#ffe08a;color:#111;padding:1px 3px;border-radius:3px;" '
+                        'title="{} (global #{})">{}</mark> ',
+                        t.token.location,
+                        t.token.global_token_index,
+                        t.text_raw,
+                    )
+                )
+            else:
+                rendered_parts.append(
+                    format_html(
+                        '<span title="{} (global #{})">{}</span> ',
+                        t.token.location,
+                        t.token.global_token_index,
+                        t.text_raw,
+                    )
+                )
+        assembled_html = format_html_join("", "{}", [(p,) for p in rendered_parts])
+        table_rows.append((sv.code, sv.version, assembled_html))
+
+    warning_html = ""
+    if not is_valid:
+        warning_html = format_html(
+            '<div style="background:#f8d7da;color:#842029;border:1px solid #f5c2c7;padding:6px 10px;margin-bottom:8px;border-radius:4px;">'
+            "<strong>Invalid Range Quarantined:</strong> Requested range [{}..{}] exceeds ayah semantic word count ({}). "
+            "No invalid highlight is rendered."
+            "</div>",
+            wf,
+            wt,
+            ayah.semantic_words_count,
+        )
+
+    return format_html(
+        '{}<table style="width:100%;border-collapse:collapse;">'
+        '<thead><tr><th style="width:160px;">Script</th><th>Complete Ayah ({} — {} semantic words)</th></tr></thead>'
+        "<tbody>{}</tbody></table>",
+        warning_html,
+        ayah.verse_key,
+        ayah.semantic_words_count,
+        format_html_join(
+            "",
+            '<tr><td style="padding:5px 8px;border:1px solid #ccc;"><strong>{}</strong><br><small>{}</small></td>'
+            '<td dir="rtl" style="padding:6px 10px;border:1px solid #ccc;font-size:1.15em;line-height:1.8;">{}</td></tr>',
+            table_rows,
+        ),
+    )
+
+
+def _render_editorial_history_table(target):
+    history = get_editorial_history(target)
+    if not history:
+        return format_html("<em>No editorial decisions recorded yet (raw staged state).</em>")
+    rows = [
+        (
+            h["revision_number"],
+            h["action"],
+            h["review_status"],
+            h["reviewer_id"] or "—",
+            h["reviewed_at"] or "—",
+            h["reason"],
+            h["supporting_evidence"],
+        )
+        for h in history
+    ]
+    return format_html(
+        '<table style="width:100%;border-collapse:collapse;">'
+        "<thead><tr><th>Rev</th><th>Action</th><th>Status</th><th>Reviewer</th><th>Reviewed At</th>"
+        "<th>Reason</th><th>Evidence</th></tr></thead><tbody>{}</tbody></table>",
+        format_html_join(
+            "",
+            '<tr><td style="padding:4px 6px;border:1px solid #ccc;">r{}</td>'
+            '<td style="padding:4px 6px;border:1px solid #ccc;"><code>{}</code></td>'
+            '<td style="padding:4px 6px;border:1px solid #ccc;"><code>{}</code></td>'
+            '<td style="padding:4px 6px;border:1px solid #ccc;">{}</td>'
+            '<td style="padding:4px 6px;border:1px solid #ccc;"><small>{}</small></td>'
+            '<td style="padding:4px 6px;border:1px solid #ccc;">{}</td>'
+            '<td style="padding:4px 6px;border:1px solid #ccc;">{}</td></tr>',
+            rows,
+        ),
+    )
+
+
+def _render_raw_record_json(raw_rec: RawSourceRecord | None):
+    if raw_rec is None:
+        return "—"
+    pretty = json.dumps(raw_rec.payload_json, ensure_ascii=False, indent=2)
+    return format_html(
+        '<div><strong>RawSourceRecord #{}</strong> (<code>{}</code> / key=<code>{}</code> / sha=<code>{}</code>)'
+        "<br><strong>Anomaly flags:</strong> <code>{}</code>"
+        '<pre style="max-height:240px;overflow:auto;background:#f8f9fa;padding:8px;border:1px solid #ddd;">{}</pre></div>',
+        raw_rec.pk,
+        raw_rec.record_kind,
+        raw_rec.external_key,
+        raw_rec.raw_payload_sha256[:16],
+        json.dumps(raw_rec.anomaly_flags, ensure_ascii=False),
+        pretty,
+    )
+
+
+class PhraseDiscrepancyCategoryFilter(admin.SimpleListFilter):
+    title = "discrepancy category"
+    parameter_name = "discrepancy"
+
+    def lookups(self, request, model_admin):
+        return [
+            ("oob_source", "Invalid OOB Source Range"),
+            ("source_disagreement", "Source vs Occurrence Range Disagreement"),
+            ("omitted_source", "Source Omitted From Exported Occurrences"),
+            ("declared_count_gap", "Declared vs Exported Count Gap"),
+            ("has_duplicate", "Has Exact Duplicate Occurrence"),
+            ("clean_no_phrase_flags", "No Phrase-Level Discrepancy Flags"),
+        ]
+
+    def queryset(self, request, queryset):
+        val = self.value()
+        if val == "oob_source":
+            return queryset.filter(source_range_valid=False)
+        if val == "source_disagreement":
+            return queryset.filter(has_source_range_disagreement=True)
+        if val == "omitted_source":
+            return queryset.filter(source_in_exported_occurrences=False)
+        if val == "declared_count_gap":
+            return queryset.filter(has_declared_count_gap=True)
+        if val == "has_duplicate":
+            return queryset.filter(has_duplicate_occurrences=True)
+        if val == "clean_no_phrase_flags":
+            return queryset.filter(
+                source_range_valid=True,
+                has_source_range_disagreement=False,
+                source_in_exported_occurrences=True,
+                has_declared_count_gap=False,
+                has_duplicate_occurrences=False,
+            )
+        return queryset
+
+
+class OccurrenceDiscrepancyCategoryFilter(admin.SimpleListFilter):
+    title = "discrepancy category"
+    parameter_name = "discrepancy"
+
+    def lookups(self, request, model_admin):
+        return [
+            ("oob_occ", "Invalid OOB Occurrence Range"),
+            ("parent_oob_source", "Parent Phrase Invalid Source Range"),
+            ("exact_duplicate", "Exact Duplicate Record"),
+            ("low_overlap_morphological", "Low-Overlap Morphological Variation"),
+            ("low_overlap_ambiguous", "Ambiguous Zero-Overlap Review"),
+            ("source_disagreement", "Parent Phrase Source Range Disagreement"),
+            ("omitted_source_phrase", "Parent Phrase Omitted Source"),
+        ]
+
+    def queryset(self, request, queryset):
+        val = self.value()
+        if val == "oob_occ":
+            return queryset.filter(range_valid=False)
+        if val == "parent_oob_source":
+            return queryset.filter(phrase__source_range_valid=False)
+        if val == "exact_duplicate":
+            return queryset.filter(is_exact_duplicate=True)
+        if val == "low_overlap_morphological":
+            return queryset.filter(match_kind="morphological_variation")
+        if val == "low_overlap_ambiguous":
+            return queryset.filter(match_kind="ambiguous_zero_overlap")
+        if val == "source_disagreement":
+            return queryset.filter(phrase__has_source_range_disagreement=True)
+        if val == "omitted_source_phrase":
+            return queryset.filter(phrase__source_in_exported_occurrences=False)
+        return queryset
+
+
+@admin.register(MutashabihatPhrase)
+class MutashabihatPhraseAdmin(admin.ModelAdmin):
+    list_display = (
+        "external_phrase_id",
+        "source_version_short",
+        "source_ayah_key",
+        "original_vs_effective_range",
+        "source_range_valid",
+        "counters_summary",
+        "discrepancy_summary",
+        "review_status",
+        "publication_eligibility_badge",
+        "reviewed_by",
+    )
+    list_filter = (
+        "source_version",
+        "review_status",
+        PhraseDiscrepancyCategoryFilter,
+        "source_range_valid",
+        "has_source_range_disagreement",
+        "source_range_disagreement_kind",
+        "source_in_exported_occurrences",
+        "has_declared_count_gap",
+        "has_duplicate_occurrences",
+        "source_ayah__surah",
+    )
+    search_fields = (
+        "external_phrase_id",
+        "source_ayah__verse_key",
+        "source_ayah__legacy_verse_pk",
+        "source_ayah__surah__name_simple",
+        "source_ayah__surah__name_arabic",
+        "reviewed_by",
+    )
+    list_select_related = (
+        "corpus",
+        "source_version",
+        "source_version__resource",
+        "source_ayah",
+        "source_ayah__surah",
+        "source_start_token",
+        "source_end_token",
+    )
+    raw_id_fields = (
+        "source_version",
+        "import_batch",
+        "raw_source_record",
+        "source_ayah",
+        "source_start_token",
+        "source_end_token",
+        "applied_correction",
+    )
+    readonly_fields = (
+        "corpus",
+        "source_version",
+        "import_batch",
+        "raw_source_record",
+        "external_phrase_id",
+        "source_ayah",
+        "original_source_word_from",
+        "original_source_word_to",
+        "source_word_from",
+        "source_word_to",
+        "source_start_token",
+        "source_end_token",
+        "source_range_valid",
+        "upstream_declared_surahs",
+        "upstream_declared_ayahs",
+        "upstream_declared_count",
+        "raw_occurrence_count",
+        "normalized_occurrence_count",
+        "normalized_ayah_count",
+        "normalized_surah_count",
+        "approved_occurrence_count",
+        "approved_ayah_count",
+        "approved_surah_count",
+        "source_in_exported_occurrences",
+        "source_in_phrase_verses_index",
+        "has_source_range_disagreement",
+        "source_range_disagreement_kind",
+        "has_declared_count_gap",
+        "declared_count_gap",
+        "has_duplicate_occurrences",
+        "anomaly_flags",
+        "review_status",
+        "reviewed_by",
+        "reviewed_at",
+        "applied_correction",
+        "created_at",
+        "updated_at",
+        "publication_eligibility_badge",
+        "source_range_comparison_panel",
+        "related_occurrences_comparison_panel",
+        "raw_source_record_preview",
+        "editorial_correction_history_panel",
+    )
+    actions = [
+        "action_confirm_phrases",
+        "action_correct_source_range",
+        "action_defer_phrases",
+        "action_reject_phrases",
+    ]
+    list_per_page = 50
+    show_full_result_count = False
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    @admin.display(description="Version")
+    def source_version_short(self, obj: MutashabihatPhrase) -> str:
+        return obj.source_version.version_label
+
+    @admin.display(description="Source Ayah", ordering="source_ayah__number_in_corpus")
+    def source_ayah_key(self, obj: MutashabihatPhrase) -> str:
+        return f"{obj.source_ayah.verse_key} ({obj.source_ayah.surah.name_simple})"
+
+    @admin.display(description="Orig -> Eff Range")
+    def original_vs_effective_range(self, obj: MutashabihatPhrase) -> str:
+        orig = f"[{obj.original_source_word_from}..{obj.original_source_word_to}]"
+        eff = f"[{obj.source_word_from}..{obj.source_word_to}]"
+        return orig if orig == eff else f"{orig} -> {eff}"
+
+    @admin.display(description="Decl / Raw / Norm / Appr")
+    def counters_summary(self, obj: MutashabihatPhrase) -> str:
+        return (
+            f"{obj.upstream_declared_count if obj.upstream_declared_count is not None else '—'} / "
+            f"{obj.raw_occurrence_count} / {obj.normalized_occurrence_count} / {obj.approved_occurrence_count}"
+        )
+
+    @admin.display(description="Discrepancies")
+    def discrepancy_summary(self, obj: MutashabihatPhrase) -> str:
+        tags = []
+        if not obj.source_range_valid:
+            tags.append("OOB_SRC")
+        if obj.has_source_range_disagreement:
+            tags.append("SRC_DIFF")
+        if not obj.source_in_exported_occurrences:
+            tags.append("OMITTED_SRC")
+        if obj.has_declared_count_gap:
+            tags.append(f"GAP({obj.declared_count_gap:+d})")
+        if obj.has_duplicate_occurrences:
+            tags.append("DUP")
+        return ", ".join(tags) if tags else "—"
+
+    @admin.display(description="Public Eligible")
+    def publication_eligibility_badge(self, obj: MutashabihatPhrase):
+        if obj.is_public_eligible:
+            return format_html(
+                '<span style="background:#d1e7dd;color:#0f5132;padding:2px 6px;border-radius:3px;font-weight:600;">PUBLIC ELIGIBLE</span>'
+            )
+        return format_html(
+            '<span style="background:#f8d7da;color:#842029;padding:2px 6px;border-radius:3px;">NOT PUBLIC ({})</span>',
+            obj.review_status,
+        )
+
+    @admin.display(description="Source Ayah & Verified Token Range Comparison")
+    def source_range_comparison_panel(self, obj: MutashabihatPhrase):
+        if obj is None or obj.pk is None:
+            return "—"
+        src_html = _render_highlighted_ayah_scripts(
+            obj.source_ayah, obj.source_word_from, obj.source_word_to, obj.source_range_valid
+        )
+        tok_meta = (
+            f"{obj.source_start_token.location} (#{obj.source_start_token.global_token_index}) .. "
+            f"{obj.source_end_token.location} (#{obj.source_end_token.global_token_index})"
+            if obj.source_start_token_id and obj.source_end_token_id
+            else "UNANCHORED (source_range_valid=False)"
+        )
+        return format_html(
+            "<div><strong>Canonical Source Tokens:</strong> <code>{}</code> | "
+            "<strong>Original Upstream Range:</strong> <code>[{}..{}]</code> | "
+            '<strong>Effective Range:</strong> <code>[{}..{}]</code></div><div style="margin-top:8px;">{}</div>',
+            tok_meta,
+            obj.original_source_word_from,
+            obj.original_source_word_to,
+            obj.source_word_from,
+            obj.source_word_to,
+            src_html,
+        )
+
+    @admin.display(description="Related Occurrences (Bounded Preview — First 25)")
+    def related_occurrences_comparison_panel(self, obj: MutashabihatPhrase):
+        if obj is None or obj.pk is None:
+            return "—"
+        occs = list(
+            obj.occurrences.select_related("ayah", "ayah__surah", "start_token", "end_token")
+            .order_by("ayah__number_in_corpus", "word_from", "word_to", "raw_sequence_index")[:25]
+        )
+        if not occs:
+            return "No occurrence rows imported."
+        qpc_sv = ScriptVariant.objects.filter(
+            corpus_id=obj.corpus_id, code="qpc_hafs", is_active=True
+        ).first()
+        ayah_ids = {o.ayah_id for o in occs}
+        tok_map: dict[tuple[int, int], str] = {}
+        if qpc_sv is not None:
+            for aid, pos, txt in TokenScriptText.objects.filter(
+                script_variant=qpc_sv, token__ayah_id__in=ayah_ids, token__token_kind="word"
+            ).values_list("token__ayah_id", "token__position_in_ayah", "text_raw"):
+                tok_map[(aid, pos)] = txt
+        rows = []
+        for o in occs:
+            span = (
+                " ".join(tok_map.get((o.ayah_id, p), "") for p in range(o.word_from, o.word_to + 1))
+                if o.range_valid
+                else "[INVALID OOB RANGE — NOT HIGHLIGHTED]"
+            )
+            loc = (
+                f"{o.start_token.location}..{o.end_token.location}"
+                if o.start_token_id and o.end_token_id
+                else "NULL"
+            )
+            rows.append((
+                o.ayah.verse_key,
+                f"[{o.word_from}..{o.word_to}]",
+                loc,
+                span,
+                o.match_kind,
+                "DUP" if o.is_exact_duplicate else ("VALID" if o.range_valid else "OOB"),
+                o.review_status,
+            ))
+        return format_html(
+            '<table style="width:100%;border-collapse:collapse;">'
+            "<thead><tr><th>Ayah</th><th>Range</th><th>Tokens</th><th>QPC Hafs Span</th>"
+            "<th>Match Class</th><th>Validity</th><th>Status</th></tr></thead><tbody>{}</tbody></table>",
+            format_html_join(
+                "",
+                '<tr><td style="padding:4px 6px;border:1px solid #ccc;"><strong>{}</strong></td>'
+                '<td style="padding:4px 6px;border:1px solid #ccc;"><code>{}</code></td>'
+                '<td style="padding:4px 6px;border:1px solid #ccc;"><small><code>{}</code></small></td>'
+                '<td dir="rtl" style="padding:4px 6px;border:1px solid #ccc;font-size:1.1em;">{}</td>'
+                '<td style="padding:4px 6px;border:1px solid #ccc;"><code>{}</code></td>'
+                '<td style="padding:4px 6px;border:1px solid #ccc;">{}</td>'
+                '<td style="padding:4px 6px;border:1px solid #ccc;"><code>{}</code></td></tr>',
+                rows,
+            ),
+        )
+
+    @admin.display(description="Raw Upstream Evidence (Append-Only)")
+    def raw_source_record_preview(self, obj: MutashabihatPhrase):
+        return _render_raw_record_json(obj.raw_source_record if obj else None)
+
+    @admin.display(description="Editorial Correction History")
+    def editorial_correction_history_panel(self, obj: MutashabihatPhrase):
+        return _render_editorial_history_table(obj) if obj and obj.pk else "—"
+
+    def _run_phrase_confirmation_action(
+        self,
+        request,
+        queryset,
+        *,
+        action_name: str,
+        title: str,
+        allow_range_inputs: bool = False,
+        handler=None,
+    ):
+        if request.POST.get("apply_confirmed") == "1":
+            reason = request.POST.get("reason", "").strip()
+            evidence = request.POST.get("supporting_evidence", "").strip()
+            reviewer = request.user.get_username()
+            ok = 0
+            for phrase in queryset.select_related("source_ayah", "source_version", "source_version__resource"):
+                try:
+                    handler(phrase, reviewer, reason, evidence, request.POST)
+                    ok += 1
+                except Exception as exc:
+                    self.message_user(
+                        request,
+                        f"Phrase #{phrase.external_phrase_id}: {exc}",
+                        level=messages.ERROR,
+                    )
+            if ok:
+                self.message_user(
+                    request,
+                    f"Recorded editorial action '{action_name}' on {ok} phrase(s) by reviewer '{reviewer}'.",
+                    level=messages.SUCCESS,
+                )
+            return None
+
+        preview_rows = [
+            {
+                "label": f"Phrase #{p.external_phrase_id} ({p.source_ayah.verse_key})",
+                "review_status": p.review_status,
+                "original_range": f"[{p.original_source_word_from}..{p.original_source_word_to}]",
+                "effective_range": f"[{p.source_word_from}..{p.source_word_to}]",
+            }
+            for p in queryset.select_related("source_ayah")[:100]
+        ]
+        first_p = queryset.first()
+        return render(
+            request,
+            "admin/quran_core/mutashabihat_action_confirm.html",
+            {
+                **self.admin_site.each_context(request),
+                "title": title,
+                "action_name": action_name,
+                "queryset": queryset,
+                "preview_rows": preview_rows,
+                "allow_range_inputs": allow_range_inputs,
+                "default_word_from": first_p.source_word_from if (allow_range_inputs and first_p) else "",
+                "default_word_to": (
+                    min(first_p.source_word_to, first_p.source_ayah.semantic_words_count)
+                    if (allow_range_inputs and first_p)
+                    else ""
+                ),
+            },
+        )
+
+    @admin.action(description="Confirm source-backed phrase relationship (with confirmation & evidence)")
+    def action_confirm_phrases(self, request, queryset):
+        return self._run_phrase_confirmation_action(
+            request,
+            queryset,
+            action_name="action_confirm_phrases",
+            title="Confirm Source-Backed Mutashabihat Phrases",
+            handler=lambda p, rev, rsn, ev, post: confirm_phrase_relationship(
+                p, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            ),
+        )
+
+    @admin.action(description="Apply authoritative source word-range correction (with confirmation)")
+    def action_correct_source_range(self, request, queryset):
+        if queryset.count() != 1:
+            self.message_user(
+                request,
+                "Select exactly one MutashabihatPhrase when applying an authoritative source range correction.",
+                level=messages.WARNING,
+            )
+            return None
+        return self._run_phrase_confirmation_action(
+            request,
+            queryset,
+            action_name="action_correct_source_range",
+            title="Apply Authoritative Source Range Correction",
+            allow_range_inputs=True,
+            handler=lambda p, rev, rsn, ev, post: apply_phrase_source_range_correction(
+                p,
+                new_word_from=int(post.get("new_word_from", 0)),
+                new_word_to=int(post.get("new_word_to", 0)),
+                reviewer_id=rev,
+                reason=rsn,
+                supporting_evidence=ev,
+                approve=post.get("approve_after_correction") == "1",
+            ),
+        )
+
+    @admin.action(description="Defer selected phrases for further review (with confirmation)")
+    def action_defer_phrases(self, request, queryset):
+        return self._run_phrase_confirmation_action(
+            request,
+            queryset,
+            action_name="action_defer_phrases",
+            title="Defer Mutashabihat Phrases for Further Review",
+            handler=lambda p, rev, rsn, ev, post: defer_review(
+                p, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            ),
+        )
+
+    @admin.action(description="Reject selected phrases (with confirmation & evidence)")
+    def action_reject_phrases(self, request, queryset):
+        return self._run_phrase_confirmation_action(
+            request,
+            queryset,
+            action_name="action_reject_phrases",
+            title="Reject Unsupported Mutashabihat Phrases",
+            handler=lambda p, rev, rsn, ev, post: reject_relationship(
+                p, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            ),
+        )
+
+
+@admin.register(MutashabihatOccurrence)
+class MutashabihatOccurrenceAdmin(admin.ModelAdmin):
+    list_display = (
+        "id",
+        "phrase_ext_id",
+        "source_version_short",
+        "ayah_key",
+        "original_vs_effective_range",
+        "range_valid",
+        "is_exact_duplicate",
+        "match_kind",
+        "review_status",
+        "publication_eligibility_badge",
+        "reviewed_by",
+    )
+    list_filter = (
+        "source_version",
+        "review_status",
+        OccurrenceDiscrepancyCategoryFilter,
+        "range_valid",
+        "is_exact_duplicate",
+        "is_source_ayah",
+        "is_editorial_addition",
+        "match_kind",
+        "ayah__surah",
+    )
+    search_fields = (
+        "phrase__external_phrase_id",
+        "ayah__verse_key",
+        "ayah__legacy_verse_pk",
+        "start_token__location",
+        "end_token__location",
+        "reviewed_by",
+    )
+    list_select_related = (
+        "corpus",
+        "source_version",
+        "source_version__resource",
+        "phrase",
+        "phrase__source_ayah",
+        "ayah",
+        "ayah__surah",
+        "start_token",
+        "end_token",
+    )
+    raw_id_fields = (
+        "source_version",
+        "phrase",
+        "ayah",
+        "raw_source_record",
+        "start_token",
+        "end_token",
+        "duplicate_of",
+        "applied_correction",
+    )
+    readonly_fields = (
+        "corpus",
+        "source_version",
+        "phrase",
+        "ayah",
+        "raw_source_record",
+        "raw_sequence_index",
+        "is_editorial_addition",
+        "original_word_from",
+        "original_word_to",
+        "word_from",
+        "word_to",
+        "start_token",
+        "end_token",
+        "start_global_token_index",
+        "end_global_token_index",
+        "range_valid",
+        "is_source_ayah",
+        "matches_source_range",
+        "is_exact_duplicate",
+        "duplicate_of",
+        "match_kind",
+        "jaccard_word_overlap",
+        "anomaly_flags",
+        "review_status",
+        "reviewed_by",
+        "reviewed_at",
+        "applied_correction",
+        "created_at",
+        "updated_at",
+        "publication_eligibility_badge",
+        "source_vs_occurrence_comparison_panel",
+        "canonical_tokens_panel",
+        "raw_source_record_preview",
+        "editorial_correction_history_panel",
+    )
+    actions = [
+        "action_confirm_occurrences",
+        "action_correct_occurrence_range",
+        "action_exclude_occurrences",
+        "action_resolve_duplicates",
+        "action_defer_occurrences",
+        "action_reject_occurrences",
+    ]
+    list_per_page = 50
+    show_full_result_count = False
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+    @admin.display(description="Phrase #", ordering="phrase__external_phrase_id")
+    def phrase_ext_id(self, obj: MutashabihatOccurrence) -> int:
+        return obj.phrase.external_phrase_id
+
+    @admin.display(description="Version")
+    def source_version_short(self, obj: MutashabihatOccurrence) -> str:
+        return obj.source_version.version_label
+
+    @admin.display(description="Ayah", ordering="ayah__number_in_corpus")
+    def ayah_key(self, obj: MutashabihatOccurrence) -> str:
+        return f"{obj.ayah.verse_key} ({obj.ayah.surah.name_simple})"
+
+    @admin.display(description="Orig -> Eff Range")
+    def original_vs_effective_range(self, obj: MutashabihatOccurrence) -> str:
+        orig = f"[{obj.original_word_from}..{obj.original_word_to}]"
+        eff = f"[{obj.word_from}..{obj.word_to}]"
+        return orig if orig == eff else f"{orig} -> {eff}"
+
+    @admin.display(description="Public Eligible")
+    def publication_eligibility_badge(self, obj: MutashabihatOccurrence):
+        if obj.is_public_eligible:
+            return format_html(
+                '<span style="background:#d1e7dd;color:#0f5132;padding:2px 6px;border-radius:3px;font-weight:600;">PUBLIC ELIGIBLE</span>'
+            )
+        return format_html(
+            '<span style="background:#f8d7da;color:#842029;padding:2px 6px;border-radius:3px;">NOT PUBLIC ({})</span>',
+            obj.review_status,
+        )
+
+    @admin.display(description="Source Phrase vs Occurrence Ayah (Verified Scripts)")
+    def source_vs_occurrence_comparison_panel(self, obj: MutashabihatOccurrence):
+        if obj is None or obj.pk is None:
+            return "—"
+        src_html = _render_highlighted_ayah_scripts(
+            obj.phrase.source_ayah,
+            obj.phrase.source_word_from,
+            obj.phrase.source_word_to,
+            obj.phrase.source_range_valid,
+        )
+        occ_html = _render_highlighted_ayah_scripts(
+            obj.ayah, obj.word_from, obj.word_to, obj.range_valid
+        )
+        return format_html(
+            '<h4>Source Ayah — Phrase #{} ({})</h4>{}<h4 style="margin-top:12px;">Occurrence Ayah ({})</h4>{}',
+            obj.phrase.external_phrase_id,
+            obj.phrase.source_ayah.verse_key,
+            src_html,
+            obj.ayah.verse_key,
+            occ_html,
+        )
+
+    @admin.display(description="Canonical Semantic Word Tokens")
+    def canonical_tokens_panel(self, obj: MutashabihatOccurrence):
+        if obj is None or obj.pk is None:
+            return "—"
+        if not obj.range_valid or not obj.start_token_id or not obj.end_token_id:
+            return format_html(
+                '<span style="color:#842029;"><strong>Quarantined:</strong> No valid canonical tokens anchored '
+                "(original range [{}..{}] vs semantic_words_count={}).</span>",
+                obj.original_word_from,
+                obj.original_word_to,
+                obj.ayah.semantic_words_count,
+            )
+        tokens = list(
+            QuranToken.objects.filter(
+                ayah_id=obj.ayah_id,
+                token_kind="word",
+                position_in_ayah__gte=obj.word_from,
+                position_in_ayah__lte=obj.word_to,
+            ).order_by("position_in_ayah")
+        )
+        rows = [(t.location, t.position_in_ayah, t.global_token_index, t.token_kind) for t in tokens]
+        return format_html(
+            '<table style="border-collapse:collapse;"><thead><tr><th>Location</th><th>Pos</th><th>Global #</th><th>Kind</th></tr></thead>'
+            "<tbody>{}</tbody></table>",
+            format_html_join(
+                "",
+                '<tr><td style="padding:3px 8px;border:1px solid #ccc;"><code>{}</code></td>'
+                '<td style="padding:3px 8px;border:1px solid #ccc;">{}</td>'
+                '<td style="padding:3px 8px;border:1px solid #ccc;">{}</td>'
+                '<td style="padding:3px 8px;border:1px solid #ccc;">{}</td></tr>',
+                rows,
+            ),
+        )
+
+    @admin.display(description="Raw Upstream Evidence (Append-Only)")
+    def raw_source_record_preview(self, obj: MutashabihatOccurrence):
+        return _render_raw_record_json(obj.raw_source_record if obj else None)
+
+    @admin.display(description="Editorial Correction History")
+    def editorial_correction_history_panel(self, obj: MutashabihatOccurrence):
+        return _render_editorial_history_table(obj) if obj and obj.pk else "—"
+
+    def _run_occ_confirmation_action(
+        self,
+        request,
+        queryset,
+        *,
+        action_name: str,
+        title: str,
+        allow_range_inputs: bool = False,
+        handler=None,
+    ):
+        if request.POST.get("apply_confirmed") == "1":
+            reason = request.POST.get("reason", "").strip()
+            evidence = request.POST.get("supporting_evidence", "").strip()
+            reviewer = request.user.get_username()
+            ok = 0
+            for occ in queryset.select_related("phrase", "ayah", "source_version", "source_version__resource"):
+                try:
+                    handler(occ, reviewer, reason, evidence, request.POST)
+                    ok += 1
+                except Exception as exc:
+                    self.message_user(
+                        request,
+                        f"Occurrence {occ}: {exc}",
+                        level=messages.ERROR,
+                    )
+            if ok:
+                self.message_user(
+                    request,
+                    f"Recorded editorial action '{action_name}' on {ok} occurrence(s) by reviewer '{reviewer}'.",
+                    level=messages.SUCCESS,
+                )
+            return None
+
+        preview_rows = [
+            {
+                "label": f"Phrase #{o.phrase.external_phrase_id} @ {o.ayah.verse_key} (seq={o.raw_sequence_index})",
+                "review_status": o.review_status,
+                "original_range": f"[{o.original_word_from}..{o.original_word_to}]",
+                "effective_range": f"[{o.word_from}..{o.word_to}]",
+            }
+            for o in queryset.select_related("phrase", "ayah")[:100]
+        ]
+        first_o = queryset.first()
+        return render(
+            request,
+            "admin/quran_core/mutashabihat_action_confirm.html",
+            {
+                **self.admin_site.each_context(request),
+                "title": title,
+                "action_name": action_name,
+                "queryset": queryset,
+                "preview_rows": preview_rows,
+                "allow_range_inputs": allow_range_inputs,
+                "default_word_from": first_o.word_from if (allow_range_inputs and first_o) else "",
+                "default_word_to": (
+                    min(first_o.word_to, first_o.ayah.semantic_words_count)
+                    if (allow_range_inputs and first_o)
+                    else ""
+                ),
+            },
+        )
+
+    @admin.action(description="Confirm occurrence relationship (with confirmation & evidence)")
+    def action_confirm_occurrences(self, request, queryset):
+        return self._run_occ_confirmation_action(
+            request,
+            queryset,
+            action_name="action_confirm_occurrences",
+            title="Confirm Mutashabihat Occurrences",
+            handler=lambda o, rev, rsn, ev, post: confirm_occurrence_relationship(
+                o, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            ),
+        )
+
+    @admin.action(description="Apply authoritative occurrence range correction (with confirmation)")
+    def action_correct_occurrence_range(self, request, queryset):
+        if queryset.count() != 1:
+            self.message_user(
+                request,
+                "Select exactly one MutashabihatOccurrence when applying a range correction.",
+                level=messages.WARNING,
+            )
+            return None
+        return self._run_occ_confirmation_action(
+            request,
+            queryset,
+            action_name="action_correct_occurrence_range",
+            title="Apply Authoritative Occurrence Range Correction",
+            allow_range_inputs=True,
+            handler=lambda o, rev, rsn, ev, post: apply_occurrence_range_correction(
+                o,
+                new_word_from=int(post.get("new_word_from", 0)),
+                new_word_to=int(post.get("new_word_to", 0)),
+                reviewer_id=rev,
+                reason=rsn,
+                supporting_evidence=ev,
+                approve=post.get("approve_after_correction") == "1",
+            ),
+        )
+
+    @admin.action(description="Exclude selected invalid/unwanted occurrences (with confirmation)")
+    def action_exclude_occurrences(self, request, queryset):
+        return self._run_occ_confirmation_action(
+            request,
+            queryset,
+            action_name="action_exclude_occurrences",
+            title="Exclude Mutashabihat Occurrences From Publication",
+            handler=lambda o, rev, rsn, ev, post: exclude_occurrence(
+                o, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            ),
+        )
+
+    @admin.action(description="Resolve exact duplicate occurrences (deduplicate_publish)")
+    def action_resolve_duplicates(self, request, queryset):
+        return self._run_occ_confirmation_action(
+            request,
+            queryset,
+            action_name="action_resolve_duplicates",
+            title="Resolve Exact Duplicate Occurrences",
+            handler=lambda o, rev, rsn, ev, post: resolve_duplicate_occurrence(
+                o, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            ),
+        )
+
+    @admin.action(description="Defer selected occurrences for further review")
+    def action_defer_occurrences(self, request, queryset):
+        return self._run_occ_confirmation_action(
+            request,
+            queryset,
+            action_name="action_defer_occurrences",
+            title="Defer Mutashabihat Occurrences",
+            handler=lambda o, rev, rsn, ev, post: defer_review(
+                o, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            ),
+        )
+
+    @admin.action(description="Reject selected occurrences (with confirmation & evidence)")
+    def action_reject_occurrences(self, request, queryset):
+        return self._run_occ_confirmation_action(
+            request,
+            queryset,
+            action_name="action_reject_occurrences",
+            title="Reject Unsupported Mutashabihat Occurrences",
+            handler=lambda o, rev, rsn, ev, post: reject_relationship(
+                o, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            ),
+        )
