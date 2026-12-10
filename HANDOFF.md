@@ -72,17 +72,35 @@ Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fa
 - Live interactive implementation tracker updated for milestone closure (all 22/22 Three-Way Visual Comparisons preserved with Revised Approved Specs for `UI-004`, `UI-006`, `UI-012`, `UI-015`; automated partial verification and open physical/accessibility/public-release gates preserved accurately).
 - Backend tests UNRUN (no backend files modified). Original database SHA-256 unchanged (`2e2eb2d1392b9d3ac7b7b3cf889c0c22afd02865d06f6255fcf5b42f0a962523`).
 
-## Next Planned Milestone · Quran Core Engine — Resource Discovery, Data Integrity & Architecture Research
+## Priority 4 · Quran Core Engine — Phase 1 Foundation (COMPLETE — awaiting owner review before Phase 2)
 
-**Status:** Planned (not started; research and prototyping only, pending separate instructions and architecture approval). QUL resources have **not** been extracted, imported, or committed in this checkpoint.
+**Status:** **COMPLETE** locally on `v2` (do **not** push, merge into `main`, deploy, or begin Phase 2 without separate owner approval). All 17 foundational Django models, additive migration, safety guards, validation/immutability/release services, deterministic QUL importer, management commands, Django Admin, and 19 new automated tests are implemented and verified on disposable SQLite and disposable PostgreSQL 17. See [Quran Core Phase 1 Foundation](docs/v2/quran-core-phase1.md).
 
-**Intended scope:**
-- Analysis of the downloaded QUL resource bundle.
-- Investigation of missing Mutashabihat relationships and shifted highlighting ranges.
-- Independent proposal for redesigned Quran-related Django models.
-- Investigation of word-level identity and script alignment.
-- Isolated QPC V2 and Digital Khatt Mushaf rendering experiments.
-- Offline content architecture and migration research.
+**Implemented in Phase 1 (`backend/quran_core/`):**
+- **Models (17 models, 18 tables):** Source provenance & editorial (`SourceResource`, `SourceVersion`, `SourceImportBatch`, `RawSourceRecord`, `EditorialCorrection`), canonical corpus-scoped identity (`QuranCorpus`, `Surah`, `Ayah`, `QuranToken`, `QuranDivision`), asset & immutable publication foundation (`AssetPack`, `AssetFile`, `ContentRelease`, `ContentReleaseSourceVersion`, `ContentReleaseCorrection`, `ContentReleaseAssetPack`, `ReleaseChannel`). Independent surrogate `BigAutoField` PKs, composite corpus-scoped natural keys, `(code, version)` coexistence on `AssetPack`, zero legacy 1405H page column on `Ayah`, and `verses.Audio` reuse via `quran_core_ayah_audio` with zero edits to `verses` or any of the 29 prior migrations.
+- **Services & Commands:** `safety.py` (blocks repository `db.sqlite3`, `PRODUCTION=True`, non-local PG), `services/validation.py` (exhaustive cross-table/cross-corpus validator), `services/releases.py` (frozen input manifests, post-publish correction isolation, channel & restorative rollback), `services/registry.py` (explicit attribution & 7-class licensing registry; `licence: null` never treated as cleared), `services/importer.py` (deterministic, transactional, idempotent QUL importer preserving `37:130` raw anomaly evidence), `services/legacy_compat.py` (deterministic 1-to-1 legacy mapping + 18,708 audio link preservation), and commands `import_quran_foundation`, `validate_quran_core`, `rehearse_legacy_mapping`.
+- **Django Admin:** Registered all foundational models with bounded query counts (`5–7` queries on the 83,668-token corpus), `raw_id_fields`, read-only `RawSourceRecord` / `SourceImportBatch`, and immutability locks on published `ContentRelease` & pinned `AssetPack`s.
+
+**Deferred to Phases 2–6 (NOT implemented in Phase 1):**
+- Phase 2: `ScriptVariant`, `TokenScriptText`, `AyahSearchProfile`, byte-faithful script ingestion, search parity.
+- Phase 3: `MutashabihatPhrase`, `MutashabihatOccurrence`, scholarly adjudication of all 13 preserved discrepancy categories.
+- Phase 4: `MushafEdition` (exclusive 1421H), `MushafLayoutVersion`, `MushafPage`, `MushafLine`, `RenderProfile`, Advanced Digital Khatt V2 renderer.
+- Phase 5–6: `shared/contracts/v2/`, production dataset publisher, frontend/offline pack integration, physical device & accessibility qualification.
+
+**Local commits on `v2` (from base `6659a761a0f4ebd72f931e599b941926a911f5e5`):**
+- `44f9cf8` — `feat(quran_core): implement Phase 1 foundation models, constraints, and migration`
+- `6553b79` — `feat(quran_core): add validation, release immutability, importer, commands, admin, and tests`
+- Closing docs commit — Phase 1 architecture documentation and handoff update (resolve with `git rev-parse HEAD`).
+
+**Verification summary:**
+- Django test suite: **74/74 PASS** on disposable SQLite (`5.89 s`) and **74/74 PASS** on disposable PostgreSQL 17 (`7.19 s`) — 55 existing legacy tests + 19 new `quran_core` tests.
+- Full QUL foundation import (SQLite & PostgreSQL 17): **PASS** (`1` corpus, `114` Surahs, `6,236` Ayahs, `83,668` tokens = `77,432` semantic words + `6,236` end markers, `895` divisions = `30` Juz / `60` Hizb / `240` Rub with verified Rub 106 at `15:49` / `7` Manzil / `558` Ruku, `15` Sajdas; SQLite/PG 100% equivalent).
+- Legacy upgrade rehearsal & compatibility: **PASS** (`114/114` Surahs, `6,236/6,236` Ayahs, `18,708/18,708` Audio associations preserved with `0` duplicated `verses.Audio` rows; legacy `S15V49.the_quarter=105` untouched; `backend/tools/export_library.py` output byte-identical SHA-256 `441214733ec69d0d0ba23abca9d62f28d212ac79dc74bccbcc81eb45b3f99731` before and after upgrade; `tools/test_export.py` PASS; `collectstatic` smoke PASS; frontend `npm run check` & `npm test` 9/9 PASS).
+- Original `db.sqlite3` SHA-256 (`2e2eb2d1392b9d3ac7b7b3cf889c0c22afd02865d06f6255fcf5b42f0a962523`), original `qul-bundle.zip` SHA-256 (`1693551e0d338a783e0f8b1f01e8fd3b9c11b900e23f224b97ebec685980a9e3`), and all 29 prior migration files verified byte-identical. Private report (`http://127.0.0.1:4195/#p1`) and portable review archive indexed in gitignored `HANDOFF.local.md`.
+
+## Historical Research Milestone · Quran Core Engine Discovery & Architecture Refinement (COMPLETE)
+
+**Status:** Complete and owner-approved (Option C: Normalized Semantic Quran Core + Immutable Matched Rendering Packs). Private research evidence and interactive report live in the private research workspace (outside Git).
 
 ## Architecture and verification
 
