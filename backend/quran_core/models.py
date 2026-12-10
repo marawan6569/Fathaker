@@ -1,4 +1,4 @@
-"""Foundational and Phase 2 script/search models for Fathaker V2 Quran Core."""
+"""Foundational, Phase 2 script/search, and Phase 3 Mutashabihat models for Fathaker V2 Quran Core."""
 
 from __future__ import annotations
 
@@ -333,11 +333,16 @@ class EditorialCorrection(models.Model):
     """Auditable editorial correction ledger (never modifies RawSourceRecord)."""
 
     ACTIONS = [
+        ("confirm_source_relationship", "Confirm Source-Backed Relationship"),
+        ("confirm_source_range", "Confirm Authoritative Source Range"),
         ("replace_range", "Replace Word Range"),
         ("include_source_occ", "Include Omitted Source Occurrence"),
         ("deduplicate_publish", "Publish Single Deduplicated Occurrence"),
         ("exclude_from_publish", "Exclude From Publication"),
         ("approve_variation", "Approve Scholarly Lexical Variation"),
+        ("defer_review", "Defer Case for Further Review"),
+        ("reject_relationship", "Reject Unsupported Relationship"),
+        ("supersede_decision", "Supersede Previous Editorial Decision"),
         ("override_metadata", "Override Verified Metadata"),
     ]
     REVIEW_STATES = [
@@ -345,6 +350,7 @@ class EditorialCorrection(models.Model):
         ("needs_review", "Needs Scholarly Review"),
         ("approved", "Approved"),
         ("rejected", "Rejected"),
+        ("superseded", "Superseded"),
         ("resolved_upstream", "Resolved Upstream"),
         ("conflict_needs_review", "Upstream Conflict"),
         ("reverted", "Reverted"),
@@ -1228,6 +1234,22 @@ class ContentRelease(models.Model):
             }
             for pin in self.search_profile_pins.order_by("profile_code", "search_profile_version_id")
         ]
+        mutashabihat_datasets = [
+            {
+                "dataset_code": pin.dataset_code,
+                "source_version_id": pin.source_version_id,
+                "source_version_label": pin.source_version.version_label,
+                "source_archive_sha256": pin.pinned_source_archive_sha256,
+                "approved_phrase_count": pin.pinned_approved_phrase_count,
+                "approved_occurrence_count": pin.pinned_approved_occurrence_count,
+                "distinct_ayah_count": pin.pinned_distinct_ayah_count,
+                "relationship_sha256": pin.pinned_relationship_sha256,
+                "relationships": pin.pinned_relationships_json,
+            }
+            for pin in self.mutashabihat_pins.select_related("source_version").order_by(
+                "dataset_code", "source_version_id"
+            )
+        ]
         return {
             "schema_version": self.schema_version,
             "corpus_code": self.corpus.code,
@@ -1236,6 +1258,7 @@ class ContentRelease(models.Model):
             "asset_packs": asset_packs,
             "script_variants": script_variants,
             "search_profiles": search_profiles,
+            "mutashabihat_datasets": mutashabihat_datasets,
         }
 
     def save(self, *args, **kwargs):
@@ -2433,6 +2456,812 @@ class ContentReleaseSearchProfile(_LockedReleasePinMixin, models.Model):
                     self.pinned_script_content_sha256 = (
                         self.search_profile_version.source_script_variant.content_sha256
                     )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self._assert_release_mutable("delete")
+        return super().delete(*args, **kwargs)
+
+
+# =====================================================================
+# E. PHASE 3 — MUTASHABIHAT RECONSTRUCTION & RELEASE PINNING
+# =====================================================================
+
+
+class MutashabihatPhraseQuerySet(models.QuerySet):
+    """Blocks bulk provenance tampering, unguarded approvals, and destructive deletes."""
+
+    IMMUTABLE_KEYS = frozenset({
+        "corpus",
+        "corpus_id",
+        "source_version",
+        "source_version_id",
+        "import_batch",
+        "import_batch_id",
+        "raw_source_record",
+        "raw_source_record_id",
+        "external_phrase_id",
+        "source_ayah",
+        "source_ayah_id",
+        "original_source_word_from",
+        "original_source_word_to",
+        "upstream_declared_surahs",
+        "upstream_declared_ayahs",
+        "upstream_declared_count",
+    })
+    GUARDED_REVIEW_KEYS = frozenset({
+        "review_status",
+        "source_word_from",
+        "source_word_to",
+        "source_start_token",
+        "source_start_token_id",
+        "source_end_token",
+        "source_end_token_id",
+        "source_range_valid",
+    })
+
+    def update(self, **kwargs):
+        blocked = self.IMMUTABLE_KEYS.intersection(kwargs.keys())
+        if blocked:
+            cols = ", ".join(sorted(blocked))
+            raise ImmutableRecordError(
+                f"MutashabihatPhrase provenance field(s) ({cols}) are immutable and cannot be bulk-updated."
+            )
+        if kwargs.get("review_status") == "approved" or (
+            self.GUARDED_REVIEW_KEYS.intersection(kwargs.keys())
+            and "review_status" in kwargs
+        ):
+            raise ImmutableRecordError(
+                "MutashabihatPhrase editorial status/range changes cannot bypass validation via bulk update; "
+                "use editorial workflow services."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        blocked = self.IMMUTABLE_KEYS.intersection(fields)
+        if blocked:
+            cols = ", ".join(sorted(blocked))
+            raise ImmutableRecordError(
+                f"MutashabihatPhrase provenance field(s) ({cols}) are immutable and cannot be bulk-updated."
+            )
+        if "review_status" in fields:
+            raise ImmutableRecordError(
+                "MutashabihatPhrase.review_status cannot be changed via bulk_update; use editorial services."
+            )
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        raise ImmutableRecordError(
+            "MutashabihatPhrase records preserve versioned source provenance and cannot be deleted; "
+            "use editorial rejection/exclusion/supersession."
+        )
+
+
+class MutashabihatOccurrenceQuerySet(models.QuerySet):
+    """Blocks bulk provenance tampering, unguarded approvals, and destructive deletes."""
+
+    IMMUTABLE_KEYS = frozenset({
+        "corpus",
+        "corpus_id",
+        "source_version",
+        "source_version_id",
+        "phrase",
+        "phrase_id",
+        "ayah",
+        "ayah_id",
+        "raw_source_record",
+        "raw_source_record_id",
+        "raw_sequence_index",
+        "is_editorial_addition",
+        "original_word_from",
+        "original_word_to",
+    })
+
+    def update(self, **kwargs):
+        blocked = self.IMMUTABLE_KEYS.intersection(kwargs.keys())
+        if blocked:
+            cols = ", ".join(sorted(blocked))
+            raise ImmutableRecordError(
+                f"MutashabihatOccurrence provenance field(s) ({cols}) are immutable and cannot be bulk-updated."
+            )
+        if kwargs.get("review_status") == "approved" or (
+            "range_valid" in kwargs and kwargs.get("range_valid") is True
+        ):
+            raise ImmutableRecordError(
+                "MutashabihatOccurrence editorial approvals and range validity cannot bypass validation "
+                "via bulk update; use editorial workflow services."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        blocked = self.IMMUTABLE_KEYS.intersection(fields)
+        if blocked:
+            cols = ", ".join(sorted(blocked))
+            raise ImmutableRecordError(
+                f"MutashabihatOccurrence provenance field(s) ({cols}) are immutable and cannot be bulk-updated."
+            )
+        if "review_status" in fields or "range_valid" in fields:
+            raise ImmutableRecordError(
+                "MutashabihatOccurrence.review_status and range_valid cannot be modified via bulk_update; "
+                "use editorial services."
+            )
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        raise ImmutableRecordError(
+            "MutashabihatOccurrence records preserve versioned source provenance and cannot be deleted; "
+            "use editorial rejection/exclusion/supersession."
+        )
+
+
+class MutashabihatPhrase(models.Model):
+    """Source-backed Mutashabihat phrase group scoped to an immutable SourceVersion.
+
+    Newly imported phrases default to `staged` (or `needs_review` / `blocked` when upstream
+    discrepancies or out-of-bounds source ranges exist) and NEVER default to `approved`.
+    """
+
+    REVIEW_STATES = [
+        ("staged", "Staged (Awaiting Review)"),
+        ("needs_review", "Needs Scholarly Review"),
+        ("deferred", "Deferred for Further Review"),
+        ("approved", "Approved"),
+        ("rejected", "Rejected"),
+        ("blocked", "Blocked (Structurally Invalid Source Range)"),
+        ("superseded", "Superseded"),
+    ]
+    IMMUTABLE_PROVENANCE_FIELDS = (
+        "corpus_id",
+        "source_version_id",
+        "import_batch_id",
+        "raw_source_record_id",
+        "external_phrase_id",
+        "source_ayah_id",
+        "original_source_word_from",
+        "original_source_word_to",
+        "upstream_declared_surahs",
+        "upstream_declared_ayahs",
+        "upstream_declared_count",
+    )
+
+    id = models.BigAutoField(primary_key=True)
+    corpus = models.ForeignKey(
+        QuranCorpus,
+        on_delete=models.PROTECT,
+        related_name="mutashabihat_phrases",
+    )
+    source_version = models.ForeignKey(
+        SourceVersion,
+        on_delete=models.PROTECT,
+        related_name="mutashabihat_phrases",
+    )
+    import_batch = models.ForeignKey(
+        SourceImportBatch,
+        on_delete=models.PROTECT,
+        related_name="mutashabihat_phrases",
+    )
+    raw_source_record = models.ForeignKey(
+        RawSourceRecord,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="mutashabihat_phrases",
+    )
+    external_phrase_id = models.PositiveIntegerField(db_index=True)
+    source_ayah = models.ForeignKey(
+        Ayah,
+        on_delete=models.PROTECT,
+        related_name="mutashabihat_source_phrases",
+    )
+    # Verbatim upstream source range (strictly immutable provenance)
+    original_source_word_from = models.PositiveSmallIntegerField()
+    original_source_word_to = models.PositiveSmallIntegerField()
+    # Effective canonical source range (anchored to verified semantic word tokens)
+    source_word_from = models.PositiveSmallIntegerField()
+    source_word_to = models.PositiveSmallIntegerField()
+    source_start_token = models.ForeignKey(
+        QuranToken,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    source_end_token = models.ForeignKey(
+        QuranToken,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    source_range_valid = models.BooleanField(default=False, db_index=True)
+    # Declared upstream counters (immutable provenance; never trusted for publication)
+    upstream_declared_surahs = models.PositiveSmallIntegerField(null=True, blank=True)
+    upstream_declared_ayahs = models.PositiveSmallIntegerField(null=True, blank=True)
+    upstream_declared_count = models.PositiveSmallIntegerField(null=True, blank=True)
+    # Recomputed actual counters (raw, valid normalized, and approved)
+    raw_occurrence_count = models.PositiveSmallIntegerField(default=0)
+    normalized_occurrence_count = models.PositiveSmallIntegerField(default=0)
+    normalized_ayah_count = models.PositiveSmallIntegerField(default=0)
+    normalized_surah_count = models.PositiveSmallIntegerField(default=0)
+    approved_occurrence_count = models.PositiveSmallIntegerField(default=0)
+    approved_ayah_count = models.PositiveSmallIntegerField(default=0)
+    approved_surah_count = models.PositiveSmallIntegerField(default=0)
+    # Upstream discrepancy tracking (explicit, non-destructive)
+    source_in_exported_occurrences = models.BooleanField(default=True, db_index=True)
+    source_in_phrase_verses_index = models.BooleanField(default=True, db_index=True)
+    has_source_range_disagreement = models.BooleanField(default=False, db_index=True)
+    source_range_disagreement_kind = models.CharField(max_length=48, blank=True, default="", db_index=True)
+    has_declared_count_gap = models.BooleanField(default=False, db_index=True)
+    declared_count_gap = models.IntegerField(default=0)
+    has_duplicate_occurrences = models.BooleanField(default=False, db_index=True)
+    anomaly_flags = models.JSONField(default=list, blank=True)
+    # Editorial lifecycle & attribution
+    review_status = models.CharField(
+        max_length=20,
+        choices=REVIEW_STATES,
+        default="staged",
+        db_index=True,
+    )
+    reviewed_by = models.CharField(max_length=80, blank=True, default="")
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_notes = models.TextField(blank=True, default="")
+    applied_correction = models.ForeignKey(
+        EditorialCorrection,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="applied_mutashabihat_phrases",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = MutashabihatPhraseQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["corpus_id", "source_version_id", "external_phrase_id"]
+        verbose_name = "Mutashabihat Phrase"
+        verbose_name_plural = "Mutashabihat Phrases"
+        constraints = [
+            UniqueConstraint(
+                fields=["corpus", "source_version", "external_phrase_id"],
+                name="uq_mut_phrase_corpus_ver_ext",
+            ),
+            CheckConstraint(
+                condition=(
+                    Q(original_source_word_from__gte=1)
+                    & Q(original_source_word_to__gte=models.F("original_source_word_from"))
+                ),
+                name="ck_mut_phrase_orig_range",
+            ),
+            CheckConstraint(
+                condition=(
+                    Q(source_word_from__gte=1)
+                    & Q(source_word_to__gte=models.F("source_word_from"))
+                ),
+                name="ck_mut_phrase_eff_range",
+            ),
+            CheckConstraint(
+                condition=(
+                    Q(source_range_valid=False)
+                    | (Q(source_start_token__isnull=False) & Q(source_end_token__isnull=False))
+                ),
+                name="ck_mut_phrase_valid_requires_tokens",
+            ),
+            CheckConstraint(
+                condition=(
+                    ~Q(review_status="approved")
+                    | (
+                        Q(source_range_valid=True)
+                        & Q(source_start_token__isnull=False)
+                        & Q(source_end_token__isnull=False)
+                        & ~Q(reviewed_by="")
+                    )
+                ),
+                name="ck_mut_phrase_approved_requires_valid_tokens",
+            ),
+        ]
+        indexes = [
+            Index(fields=["corpus", "source_version", "review_status"], name="idx_mut_phrase_ver_status"),
+            Index(fields=["corpus", "source_version", "source_ayah"], name="idx_mut_phrase_ver_src_ayah"),
+        ]
+
+    def __str__(self) -> str:
+        return (
+            f"Phrase #{self.external_phrase_id} "
+            f"({self.source_ayah.verse_key} [{self.source_word_from}..{self.source_word_to}]) "
+            f"[{self.review_status}]"
+        )
+
+    @property
+    def public_id(self) -> str:
+        return f"{self.corpus.code}:{self.source_version.version_label}:phrase:{self.external_phrase_id}"
+
+    @property
+    def is_public_eligible(self) -> bool:
+        return (
+            self.review_status == "approved"
+            and self.source_range_valid
+            and self.source_start_token_id is not None
+            and self.source_end_token_id is not None
+            and self.approved_occurrence_count >= 2
+        )
+
+    def clean(self) -> None:
+        super().clean()
+        if self.source_ayah_id and self.corpus_id and self.source_ayah.corpus_id != self.corpus_id:
+            raise ValidationError(
+                {"source_ayah": "source_ayah must belong to the same QuranCorpus as the phrase."}
+            )
+        if self.import_batch_id and self.source_version_id:
+            if self.import_batch.source_version_id != self.source_version_id:
+                raise ValidationError(
+                    {"import_batch": "import_batch must reference the same SourceVersion."}
+                )
+        if (self.source_start_token_id is None) != (self.source_end_token_id is None):
+            raise ValidationError(
+                {"source_start_token": "source_start_token and source_end_token must both be set or both null."}
+            )
+        if self.source_start_token_id and self.source_end_token_id:
+            st = self.source_start_token
+            et = self.source_end_token
+            if st.corpus_id != self.corpus_id or et.corpus_id != self.corpus_id:
+                raise ValidationError(
+                    {"source_start_token": "Source tokens must belong to the same QuranCorpus."}
+                )
+            if st.ayah_id != self.source_ayah_id or et.ayah_id != self.source_ayah_id:
+                raise ValidationError(
+                    {"source_start_token": "Source tokens must belong to source_ayah."}
+                )
+            if st.token_kind != "word" or et.token_kind != "word":
+                raise ValidationError(
+                    {"source_end_token": "Ayah end-marker tokens are excluded from semantic phrase ranges."}
+                )
+            if st.position_in_ayah != self.source_word_from or et.position_in_ayah != self.source_word_to:
+                raise ValidationError(
+                    {
+                        "source_word_from": (
+                            f"Source token positions ({st.position_in_ayah}..{et.position_in_ayah}) "
+                            f"do not match range ({self.source_word_from}..{self.source_word_to})."
+                        )
+                    }
+                )
+            if st.position_in_ayah > et.position_in_ayah or st.global_token_index > et.global_token_index:
+                raise ValidationError(
+                    {"source_word_to": "source_start_token cannot follow source_end_token."}
+                )
+            if et.position_in_ayah > self.source_ayah.semantic_words_count:
+                raise ValidationError(
+                    {"source_word_to": "source_word_to exceeds source_ayah.semantic_words_count."}
+                )
+        elif self.source_range_valid:
+            raise ValidationError(
+                {"source_range_valid": "source_range_valid=True requires verified start and end tokens."}
+            )
+        if self.review_status == "approved":
+            if not self.source_range_valid or not self.source_start_token_id or not self.source_end_token_id:
+                raise ValidationError(
+                    {"review_status": "Cannot approve a MutashabihatPhrase without a valid canonical token range."}
+                )
+            if not (self.reviewed_by or "").strip():
+                raise ValidationError(
+                    {"reviewed_by": "Explicit reviewer attribution (reviewed_by) is required to approve a phrase."}
+                )
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        if not self._state.adding and self.pk is not None:
+            existing = type(self).objects.filter(pk=self.pk).first()
+            if existing is not None:
+                for field_name in self.IMMUTABLE_PROVENANCE_FIELDS:
+                    if getattr(existing, field_name) != getattr(self, field_name):
+                        raise ImmutableRecordError(
+                            f"MutashabihatPhrase.{field_name} is immutable provenance (pk={self.pk})."
+                        )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ImmutableRecordError(
+            f"MutashabihatPhrase pk={self.pk} preserves source provenance and cannot be deleted."
+        )
+
+
+class MutashabihatOccurrence(models.Model):
+    """Canonical token-anchored Mutashabihat occurrence within an Ayah.
+
+    Preserves multiple distinct occurrences within the same ayah, overlapping phrase
+    relationships, and raw duplicate/invalid records cleanly segregated from publishable indexes.
+    """
+
+    REVIEW_STATES = [
+        ("staged", "Staged (Awaiting Review)"),
+        ("needs_review", "Needs Scholarly Review"),
+        ("deferred", "Deferred for Further Review"),
+        ("approved", "Approved"),
+        ("rejected", "Rejected"),
+        ("excluded", "Excluded"),
+        ("blocked", "Blocked (Structurally Invalid Range)"),
+        ("superseded", "Superseded"),
+    ]
+    MATCH_KINDS = [
+        ("exact_uthmani", "Exact Uthmani Match"),
+        ("exact_consonantal", "Exact Consonantal Match"),
+        ("lexical_variation", "Lexical Variation (Valid Overlap)"),
+        ("morphological_variation", "Likely Morphological / Pronoun Variation (Review)"),
+        ("ambiguous_zero_overlap", "Ambiguous Zero Lexical Overlap (Review)"),
+        ("exact_duplicate", "Exact Duplicate Upstream Record"),
+        ("invalid_range", "Invalid Upstream Range (Quarantined)"),
+        ("source_unvalidated", "Source Range Invalid — Text Uncompared"),
+    ]
+    IMMUTABLE_PROVENANCE_FIELDS = (
+        "corpus_id",
+        "source_version_id",
+        "phrase_id",
+        "ayah_id",
+        "raw_source_record_id",
+        "raw_sequence_index",
+        "is_editorial_addition",
+        "original_word_from",
+        "original_word_to",
+    )
+
+    id = models.BigAutoField(primary_key=True)
+    corpus = models.ForeignKey(
+        QuranCorpus,
+        on_delete=models.PROTECT,
+        related_name="mutashabihat_occurrences",
+    )
+    source_version = models.ForeignKey(
+        SourceVersion,
+        on_delete=models.PROTECT,
+        related_name="mutashabihat_occurrences",
+    )
+    phrase = models.ForeignKey(
+        MutashabihatPhrase,
+        on_delete=models.PROTECT,
+        related_name="occurrences",
+    )
+    ayah = models.ForeignKey(
+        Ayah,
+        on_delete=models.PROTECT,
+        related_name="mutashabihat_occurrences",
+    )
+    raw_source_record = models.ForeignKey(
+        RawSourceRecord,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="mutashabihat_occurrences",
+    )
+    raw_sequence_index = models.PositiveSmallIntegerField(default=0)
+    is_editorial_addition = models.BooleanField(default=False)
+    # Verbatim upstream occurrence range (strictly immutable provenance)
+    original_word_from = models.PositiveSmallIntegerField()
+    original_word_to = models.PositiveSmallIntegerField()
+    # Effective canonical occurrence range (anchored to verified semantic word tokens)
+    word_from = models.PositiveSmallIntegerField()
+    word_to = models.PositiveSmallIntegerField()
+    start_token = models.ForeignKey(
+        QuranToken,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    end_token = models.ForeignKey(
+        QuranToken,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    start_global_token_index = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+    end_global_token_index = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+    range_valid = models.BooleanField(default=False, db_index=True)
+    # Relationship semantics & research observations (NOT scholarly approval!)
+    is_source_ayah = models.BooleanField(default=False, db_index=True)
+    matches_source_range = models.BooleanField(default=False)
+    is_exact_duplicate = models.BooleanField(default=False, db_index=True)
+    duplicate_of = models.ForeignKey(
+        "self",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="duplicate_records",
+    )
+    match_kind = models.CharField(
+        max_length=32,
+        choices=MATCH_KINDS,
+        default="ambiguous_zero_overlap",
+        db_index=True,
+    )
+    jaccard_word_overlap = models.FloatField(null=True, blank=True)
+    anomaly_flags = models.JSONField(default=list, blank=True)
+    # Editorial lifecycle & attribution
+    review_status = models.CharField(
+        max_length=20,
+        choices=REVIEW_STATES,
+        default="staged",
+        db_index=True,
+    )
+    reviewed_by = models.CharField(max_length=80, blank=True, default="")
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    review_notes = models.TextField(blank=True, default="")
+    applied_correction = models.ForeignKey(
+        EditorialCorrection,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="applied_mutashabihat_occurrences",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    objects = MutashabihatOccurrenceQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["phrase_id", "ayah__number_in_corpus", "word_from", "word_to", "raw_sequence_index"]
+        verbose_name = "Mutashabihat Occurrence"
+        verbose_name_plural = "Mutashabihat Occurrences"
+        constraints = [
+            UniqueConstraint(
+                fields=["phrase", "ayah", "raw_sequence_index"],
+                condition=Q(is_editorial_addition=False),
+                name="uq_mut_occ_raw_entry",
+            ),
+            UniqueConstraint(
+                fields=["phrase", "ayah", "word_from", "word_to"],
+                condition=Q(is_exact_duplicate=False) & ~Q(review_status__in=["rejected", "excluded", "superseded"]),
+                name="uq_mut_occ_active_distinct_range",
+            ),
+            CheckConstraint(
+                condition=Q(original_word_from__gte=1) & Q(original_word_to__gte=models.F("original_word_from")),
+                name="ck_mut_occ_orig_range",
+            ),
+            CheckConstraint(
+                condition=Q(word_from__gte=1) & Q(word_to__gte=models.F("word_from")),
+                name="ck_mut_occ_eff_range",
+            ),
+            CheckConstraint(
+                condition=(
+                    Q(range_valid=False)
+                    | (
+                        Q(start_token__isnull=False)
+                        & Q(end_token__isnull=False)
+                        & Q(start_global_token_index__isnull=False)
+                        & Q(end_global_token_index__isnull=False)
+                        & Q(end_global_token_index__gte=models.F("start_global_token_index"))
+                    )
+                ),
+                name="ck_mut_occ_valid_requires_tokens",
+            ),
+            CheckConstraint(
+                condition=(
+                    ~Q(review_status="approved")
+                    | (
+                        Q(range_valid=True)
+                        & Q(is_exact_duplicate=False)
+                        & Q(start_token__isnull=False)
+                        & Q(end_token__isnull=False)
+                        & ~Q(reviewed_by="")
+                    )
+                ),
+                name="ck_mut_occ_approved_requires_valid_tokens",
+            ),
+        ]
+        indexes = [
+            Index(fields=["corpus", "source_version", "ayah", "review_status"], name="idx_mut_occ_ver_ayah_status"),
+            Index(fields=["phrase", "review_status", "ayah"], name="idx_mut_occ_phrase_status_ayah"),
+            Index(
+                fields=["corpus", "source_version", "start_global_token_index", "end_global_token_index"],
+                name="idx_mut_occ_ver_global_span",
+            ),
+            Index(fields=["ayah", "word_from", "word_to"], name="idx_mut_occ_ayah_word_span"),
+        ]
+
+    def __str__(self) -> str:
+        dup = " [DUP]" if self.is_exact_duplicate else ""
+        return (
+            f"Phrase #{self.phrase.external_phrase_id} @ {self.ayah.verse_key} "
+            f"[{self.word_from}..{self.word_to}]{dup} [{self.review_status}]"
+        )
+
+    @property
+    def public_id(self) -> str:
+        base = (
+            f"{self.corpus.code}:{self.source_version.version_label}:"
+            f"phrase:{self.phrase.external_phrase_id}:occ:{self.ayah.verse_key}:{self.word_from}-{self.word_to}"
+        )
+        if self.is_exact_duplicate:
+            return f"{base}:dup{self.raw_sequence_index}"
+        return base
+
+    @property
+    def is_private_preview_eligible(self) -> bool:
+        return (
+            self.range_valid
+            and not self.is_exact_duplicate
+            and self.review_status not in {"rejected", "excluded", "blocked", "superseded"}
+            and self.start_token_id is not None
+            and self.end_token_id is not None
+        )
+
+    @property
+    def is_public_eligible(self) -> bool:
+        return (
+            self.review_status == "approved"
+            and self.range_valid
+            and not self.is_exact_duplicate
+            and self.start_token_id is not None
+            and self.end_token_id is not None
+            and self.phrase.is_public_eligible
+        )
+
+    def clean(self) -> None:
+        super().clean()
+        if self.phrase_id:
+            if self.corpus_id and self.phrase.corpus_id != self.corpus_id:
+                raise ValidationError({"phrase": "Occurrence corpus must match phrase.corpus."})
+            if self.source_version_id and self.phrase.source_version_id != self.source_version_id:
+                raise ValidationError({"phrase": "Occurrence source_version must match phrase.source_version."})
+        if self.ayah_id and self.corpus_id and self.ayah.corpus_id != self.corpus_id:
+            raise ValidationError({"ayah": "Occurrence ayah must belong to the same QuranCorpus."})
+        if (self.start_token_id is None) != (self.end_token_id is None):
+            raise ValidationError(
+                {"start_token": "start_token and end_token must both be set or both null."}
+            )
+        if self.start_token_id and self.end_token_id:
+            st = self.start_token
+            et = self.end_token
+            if st.corpus_id != self.corpus_id or et.corpus_id != self.corpus_id:
+                raise ValidationError({"start_token": "Occurrence tokens must belong to the same QuranCorpus."})
+            if st.ayah_id != self.ayah_id or et.ayah_id != self.ayah_id:
+                raise ValidationError({"start_token": "Occurrence tokens must belong to occurrence ayah."})
+            if st.token_kind != "word" or et.token_kind != "word":
+                raise ValidationError(
+                    {"end_token": "Ayah end-marker tokens are excluded from semantic Mutashabihat ranges."}
+                )
+            if st.position_in_ayah != self.word_from or et.position_in_ayah != self.word_to:
+                raise ValidationError(
+                    {
+                        "word_from": (
+                            f"Token positions ({st.position_in_ayah}..{et.position_in_ayah}) "
+                            f"do not match occurrence range ({self.word_from}..{self.word_to})."
+                        )
+                    }
+                )
+            if st.position_in_ayah > et.position_in_ayah or st.global_token_index > et.global_token_index:
+                raise ValidationError({"word_to": "start_token cannot follow end_token."})
+            if et.position_in_ayah > self.ayah.semantic_words_count:
+                raise ValidationError({"word_to": "word_to exceeds ayah.semantic_words_count."})
+            self.start_global_token_index = st.global_token_index
+            self.end_global_token_index = et.global_token_index
+        else:
+            if self.range_valid:
+                raise ValidationError(
+                    {"range_valid": "range_valid=True requires verified start_token and end_token."}
+                )
+            self.start_global_token_index = None
+            self.end_global_token_index = None
+
+        if self.duplicate_of_id:
+            if self.duplicate_of.phrase_id != self.phrase_id or self.duplicate_of.ayah_id != self.ayah_id:
+                raise ValidationError(
+                    {"duplicate_of": "duplicate_of must reference an occurrence of the same phrase and ayah."}
+                )
+        if self.review_status == "approved":
+            if self.is_exact_duplicate:
+                raise ValidationError(
+                    {"review_status": "Exact duplicate records cannot be approved into normalized relationship indexes."}
+                )
+            if not self.range_valid or not self.start_token_id or not self.end_token_id:
+                raise ValidationError(
+                    {"review_status": "Cannot approve a MutashabihatOccurrence without a valid canonical token range."}
+                )
+            if not (self.reviewed_by or "").strip():
+                raise ValidationError(
+                    {"reviewed_by": "Explicit reviewer attribution (reviewed_by) is required to approve an occurrence."}
+                )
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        if not self._state.adding and self.pk is not None:
+            existing = type(self).objects.filter(pk=self.pk).first()
+            if existing is not None:
+                for field_name in self.IMMUTABLE_PROVENANCE_FIELDS:
+                    if getattr(existing, field_name) != getattr(self, field_name):
+                        raise ImmutableRecordError(
+                            f"MutashabihatOccurrence.{field_name} is immutable provenance (pk={self.pk})."
+                        )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ImmutableRecordError(
+            f"MutashabihatOccurrence pk={self.pk} preserves source provenance and cannot be deleted."
+        )
+
+
+class ContentReleaseMutashabihat(_LockedReleasePinMixin, models.Model):
+    """Frozen snapshot pin of public-eligible approved Mutashabihat relationships for a ContentRelease.
+
+    Stores the exact resolved approved phrase groups, occurrence token ranges, computed counters,
+    and canonical SHA-256 digest at pin time so subsequent live editorial approvals, rejections,
+    or newer upstream source imports never alter an earlier published release.
+    """
+
+    id = models.BigAutoField(primary_key=True)
+    release = models.ForeignKey(
+        ContentRelease,
+        on_delete=models.PROTECT,
+        related_name="mutashabihat_pins",
+    )
+    source_version = models.ForeignKey(
+        SourceVersion,
+        on_delete=models.PROTECT,
+        related_name="mutashabihat_release_pins",
+    )
+    import_batch = models.ForeignKey(
+        SourceImportBatch,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+    dataset_code = models.SlugField(max_length=80, blank=True, default="")
+    pinned_source_archive_sha256 = models.CharField(max_length=64, blank=True, default="")
+    pinned_approved_phrase_count = models.PositiveIntegerField(default=0)
+    pinned_approved_occurrence_count = models.PositiveIntegerField(default=0)
+    pinned_distinct_ayah_count = models.PositiveIntegerField(default=0)
+    pinned_relationship_sha256 = models.CharField(max_length=64, blank=True, default="")
+    pinned_relationships_json = models.JSONField(default=list, blank=True)
+    pinned_at = models.DateTimeField(auto_now_add=True)
+
+    objects = LockedReleasePinQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["release_id", "dataset_code"]
+        verbose_name = "Release Mutashabihat Snapshot Pin"
+        verbose_name_plural = "Release Mutashabihat Snapshot Pins"
+        constraints = [
+            UniqueConstraint(
+                fields=["release", "dataset_code"],
+                name="uq_release_one_mutashabihat_dataset",
+            ),
+            UniqueConstraint(
+                fields=["release", "source_version"],
+                name="uq_release_mutashabihat_source_pin",
+            ),
+            CheckConstraint(
+                condition=~Q(pinned_relationship_sha256=""),
+                name="ck_release_mut_has_digest",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return (
+            f"{self.release.release_id} -> {self.dataset_code}@{self.source_version.version_label} "
+            f"({self.pinned_approved_phrase_count} phrases / {self.pinned_approved_occurrence_count} occs)"
+        )
+
+    def clean(self) -> None:
+        super().clean()
+        if self.source_version_id:
+            if not self.dataset_code:
+                self.dataset_code = self.source_version.resource.code
+            if self.import_batch_id and self.import_batch.source_version_id != self.source_version_id:
+                raise ValidationError(
+                    {"import_batch": "import_batch must reference the same SourceVersion."}
+                )
+
+    def save(self, *args, **kwargs):
+        self._assert_release_mutable("modify")
+        if self.source_version_id:
+            if not self.dataset_code:
+                self.dataset_code = self.source_version.resource.code
+            if self._state.adding and not self.pinned_source_archive_sha256:
+                self.pinned_source_archive_sha256 = self.source_version.archive_sha256
+        if not self.pinned_relationship_sha256:
+            self.pinned_relationship_sha256 = canonical_json_sha256(self.pinned_relationships_json)
+        self.clean()
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):

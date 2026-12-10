@@ -43,3 +43,15 @@ class FontCompatibilityError(QuranCoreError):
 
 class SearchProfileError(QuranCoreError):
     """Raised when building, querying, or verifying Quran search profiles fails."""
+
+
+class MutashabihatImportError(QuranCoreError):
+    """Raised when staging, parsing, or importing Mutashabihat source datasets fails."""
+
+
+class MutashabihatIntegrityError(QuranCoreError):
+    """Raised when canonical Mutashabihat range, token, or cross-corpus invariants fail."""
+
+
+class EditorialWorkflowError(QuranCoreError):
+    """Raised on invalid editorial review transitions or unauthorized approvals."""
