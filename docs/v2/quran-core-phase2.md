@@ -1,8 +1,8 @@
 # Fathaker V2 — Quran Core Phase 2: Quran Scripts & Search
 
-**Status:** Phase 2 — Quran Scripts & Search **COMPLETE** (pending owner review on local `v2` branch; **not pushed**, **not merged to `main`**, **not deployed**).
+**Status:** Phase 2 — Quran Scripts & Search **COMPLETE & CLOSED** — **Owner accepted for continued private development** (GitHub checkpoint on `origin/v2`).
 **Branch:** `v2` (starting checkpoint `fc6e00162b78b8915454311e43e3924fd3bf9a81`).
-**Next Phase (not started):** Phase 3 — **Mutashabihat Reconstruction** (deferred pending owner approval).
+**Next Phase (not started):** Phase 3 — **Mutashabihat Reconstruction** (awaiting separate authorization).
 **Public release / deployment:** **NOT AUTHORIZED** (local disposable SQLite and PostgreSQL 17 verification only; production `main` untouched; QUL script/metadata & QPC V2 rights gates remain unresolved).
 
 ---
@@ -11,7 +11,7 @@
 
 Phase 2 extends the isolated `backend/quran_core/` Django application additively on top of Phase 1 (`quran_core.0001_initial`), introducing immutable Quran script representations, exact token-to-text mappings, fontTools-verified script/font compatibility records, versioned derived search profiles, ayah text assembly services, release input pinning for scripts and search profiles, four deterministic management commands, bounded-query Django Admin inspection, and comprehensive SQLite + PostgreSQL 17 tests.
 
-- **Strictly additive isolation:** All 30 prior migration files (`core`, `radio`, `verses`, and `quran_core.0001_initial`) remain **byte-identical**. Only one new additive migration is added: `backend/quran_core/migrations/0002_phase2_scripts_and_search.py`.
+- **Strictly additive isolation:** All 30 prior migration files (`core`, `radio`, `verses`, and `quran_core.0001_initial`) remain **byte-identical**. Two additive Phase 2 migrations are added: `0002_phase2_scripts_and_search.py` and `0003_qpc_v2_glyph_encoding_terminology.py`.
 - **Legacy application untouched:** Existing `verses` models, public `/verses/` routes, DRF APIs, `backend/tools/export_library.py` output (`SHA-256 441214733ec69d0d0ba23abca9d62f28d212ac79dc74bccbcc81eb45b3f99731`), all `18,708` legacy audio links, and the existing SvelteKit frontend remain completely unchanged.
 - **Deferred Phases 3–6 untouched:** Printed Mushaf layout models (`MushafEdition`, `MushafLayoutVersion`, `MushafPage`, `MushafLine`, `RenderProfile`), Mutashabihat reconstruction (`MutashabihatPhrase`, `MutashabihatOccurrence`), static `schema: 2` pack publisher, and frontend client integration remain deferred.
 
@@ -23,18 +23,19 @@ backend/quran_core/
 ├── exceptions.py                     # Added ScriptImportError, ScriptIntegrityError, FontCompatibilityError, SearchProfileError
 ├── migrations/
 │   ├── 0001_initial.py               # Unchanged byte-for-byte (17 Phase 1 models)
-│   └── 0002_phase2_scripts_and_search.py  # Additive Phase 2 migration (7 new models -> 24 total)
+│   ├── 0002_phase2_scripts_and_search.py        # Additive Phase 2 migration (7 new models -> 24 total)
+│   └── 0003_qpc_v2_glyph_encoding_terminology.py# Additive encoding_kind='page_font_glyph' semantics & constraint
 ├── models.py                         # 24 models total (25 DB tables incl. quran_core_ayah_audio)
 ├── safety.py                         # Reused across all Phase 2 mutating management commands
 ├── services/
-│   ├── ayah_text.py                  # NEW: Canonical Ayah assembly, PUA copy isolation, explicit fallback
+│   ├── ayah_text.py                  # NEW: Canonical Ayah assembly, explicit glyph copy isolation, explicit fallback
 │   ├── fonts.py                      # NEW: fontTools cmap verification (single-font + 604-page QPC V2 + negative matrix)
 │   ├── importer.py                   # Phase 1 foundation importer (unchanged)
 │   ├── legacy_compat.py              # Phase 1 legacy reconciliation (unchanged)
 │   ├── registry.py                   # Extended with Phase 2 script specs, DK ayah-by-ayah & QPC V2 layout provenance
 │   ├── releases.py                   # Extended with pin_script_variant, pin_search_profile, frozen resolve_release_inputs
 │   ├── scripts.py                    # NEW: Byte-faithful script importer, exhaustive validator, DK ayah-by-ayah audit
-│   ├── search.py                     # NEW: Versioned derived search profiles, legacy compat + Uthmani search, 340-query oracle
+│   ├── search.py                     # NEW: Versioned derived search profiles, explicit activation, 340-query oracle
 │   └── validation.py                 # Extended release validation for pinned ScriptVariants & SearchProfileVersions
 ├── management/commands/
 │   ├── import_quran_foundation.py    # Phase 1
@@ -45,7 +46,7 @@ backend/quran_core/
 │   ├── validate_quran_scripts.py     # NEW Phase 2
 │   └── verify_quran_search_parity.py # NEW Phase 2
 ├── tests.py                          # 22 Phase 1 tests (unchanged)
-└── test_phase2.py                    # NEW: 13 Phase 2 test methods (90 total backend tests)
+└── test_phase2.py                    # NEW: 16 Phase 2 test methods (93 total backend tests)
 ```
 
 ---
@@ -56,7 +57,7 @@ All 17 Phase 1 models remain intact. Phase 2 adds **7 new models** (bringing the
 
 | Model | Table | Purpose & Key Fields | Constraints, Indexes & Safeguards |
 |---|---|---|---|
-| `ScriptVariant` | `quran_core_scriptvariant` | Logical script (`code`, NOT globally unique) + immutable `version`, `corpus` (PROTECT), `source_version` (PROTECT), `import_batch` (PROTECT nullable), `display_name`, `encoding_kind` (`unicode` \| `pua_glyph`), `unicode_policy`, `token_join_separator`, `end_marker_has_ornament`, `is_canonical_copy_text`, `is_searchable_text`, `validation_status`, `distribution_eligible`, `is_active`, `token_count`, `content_sha256`, `validation_report_json`, `compatible_font_packs` (M2M via `ScriptFontCompatibility`) | `uq_script_variant_corpus_code_version(corpus, code, version)`, `uq_script_variant_corpus_code_source(corpus, code, source_version)`, partial `uq_script_variant_single_active(corpus, code WHERE is_active=True)`; `ck_script_variant_pua_not_copy_or_search`; `ck_script_variant_validated_has_digest`; `distribution_eligible=True` requires `source_version.rights_cleared=True`; single-row & bulk ORM immutability once validated or release-pinned |
+| `ScriptVariant` | `quran_core_scriptvariant` | Logical script (`code`, NOT globally unique) + immutable `version`, `corpus` (PROTECT), `source_version` (PROTECT), `import_batch` (PROTECT nullable), `display_name`, `encoding_kind` (`unicode` \| `page_font_glyph` \| legacy alias `pua_glyph`), `unicode_policy` (`preserve_raw` \| `preserve_raw_dk_nfd` \| `page_font_bound_glyph`), `token_join_separator`, `end_marker_has_ornament`, `is_canonical_copy_text`, `is_searchable_text`, `validation_status`, `distribution_eligible`, `is_active`, `token_count`, `content_sha256`, `validation_report_json`, `compatible_font_packs` (M2M via `ScriptFontCompatibility`) | `uq_script_variant_corpus_code_version(corpus, code, version)`, `uq_script_variant_corpus_code_source(corpus, code, source_version)`, partial `uq_script_variant_single_active(corpus, code WHERE is_active=True)`; `ck_script_variant_pua_not_copy_or_search` (`encoding_kind='unicode'` OR both copy & search `False`); `ck_script_variant_validated_has_digest`; `distribution_eligible=True` requires `source_version.rights_cleared=True`; single-row & bulk ORM immutability once validated or release-pinned |
 | `ScriptFontCompatibility` | `quran_core_scriptfontcompatibility` | Explicit versioned compatibility contract between `script_variant` (PROTECT) and `font_pack` (PROTECT): `compatibility_status`, `cmap_coverage_passed`, `unique_codepoints_checked`, `missing_codepoints_count`, `missing_codepoints_json`, `pages_checked`, `layout_source_version`, `shaping_verified`, `rendering_quality_status`, `rendering_notes`, `distribution_eligible`, `verified_at` | `uq_script_font_compat(script_variant, font_pack)`, `ck_script_font_compat_zero_missing`, `ck_script_font_dist_requires_compat`; explicitly separates cmap coverage from Arabic shaping, rendering quality, encoding compatibility, and redistribution eligibility; locked when pinned in a locked `ContentRelease` |
 | `TokenScriptText` | `quran_core_tokenscripttext` | Exact source-backed string per canonical token & script version: `script_variant` (PROTECT), `token` (PROTECT), `text_raw` (`CharField(max_length=64)` — measured max across all 4 QUL WBW scripts is 22 chars / 43 bytes; zero truncation!) | `uq_token_script_variant_token(script_variant, token)`, `ck_token_script_text_nonempty`, composite indexes `idx_tst_script_token(script_variant, token)` & `idx_tst_token_script(token, script_variant)`; cross-corpus validation on save & post-import; immutable once `script_variant` is validated or pinned |
 | `SearchProfileVersion` | `quran_core_searchprofileversion` | Immutable versioned build of derived search profiles: `corpus` (PROTECT), `code` (logical, NOT globally unique), `version`, `algorithm_version` (`norm-v1` / `norm-v2`), `source_script_variant` (PROTECT), `includes_legacy_compat`, `legacy_source_sha256`, `normalization_config_json`, `ayah_count`, `profile_sha256`, `validation_status`, `is_active` | `uq_search_profile_ver_corpus_code_ver(corpus, code, version)`, partial `uq_search_profile_single_active(corpus, code WHERE is_active=True)`, `ck_search_profile_validated_has_digest`; refuses non-searchable/PUA scripts; immutable once validated or pinned |
@@ -151,14 +152,21 @@ Every imported token string across all **251,004** persisted `TokenScriptText` r
 | Unique code points | `82` | `81` | `188` (`U+FC41..U+FCFC` Arabic Presentation Forms-A) |
 | Ayah-end markers (`6,236`) containing `U+06DD` (`۝`) | `0` (`١`..`٢٨٦`) | `6,236` (`۝١`..`۝٢٨٦`) | `0` (page-bound glyph) |
 
-### Digital Khatt V2 WBW Assembly vs. Ayah-by-Ayah Comparison (`6,236` Ayahs)
+### Digital Khatt V2 WBW Assembly vs. Ayah-by-Ayah Comparison (`6,236` Ayahs) & `15:7` Discrepancy Record
 
 Joining `digital_khatt_v2` WBW tokens with `" "` does **not** reproduce every ayah-by-ayah string byte-for-byte — audited across all `6,236` ayahs (`118.02 ms`):
 - **`3,874` ayahs:** Byte-for-byte identical.
 - **`2,163` ayahs:** Differ strictly by upstream double spaces (`"  "`) in `digital-khatt-v2` ayah-by-ayah (line-break join artifacts).
 - **`61` ayahs:** Differ strictly by Rub separator (`'۞ '` in ayah-by-ayah vs `'۞'` attached to word 1 in WBW).
 - **`137` ayahs:** Differ by both Rub separator (`'۞ '` vs `'۞'`) and upstream double spaces.
-- **`1` genuine token-spacing difference at `15:7`:** Ayah-by-ayah encodes `'لَّوْمَا'` without space, whereas WBW encodes two canonical tokens `15:7:1='لَّوْ'` and `15:7:2='مَا'` (joined as `'لَّوْ مَا'`).
+- **`1` genuine token-spacing difference at `15:7` (BOTH sources preserved verbatim; zero silent mutation):**
+  - **Ayah-by-ayah source:** `qul-digital-khatt-v2-ayah@qul-2025-05-27` (`digital-khatt-v2-script-ayah-by-ayah`, `id=1809`) encodes `'لَّوْمَا تَأْتِينَا ...'` without a space between `لَّوْ` and `مَا` (`U+0644 U+0651 U+064E U+0648 U+0652 U+0645 U+064E U+0627`). Preserved verbatim in append-only `RawSourceRecord(record_kind="script_ayah_comparison_discrepancy", external_key="15:7", anomaly_flags=["dk_ayah_vs_wbw_token_spacing_diff", "unresolved_editorial_review_phase4"])`.
+  - **Authoritative WBW source used by token-based renderer & ayah assembly:** ALL four QUL WBW scripts (`qul-2025-05-28`: `qpc_hafs`, `uthmani`, `digital_khatt_v2`, and `qpc_v2_glyph`) encode two canonical tokens: `15:7:1` (`global_token_index=35343`, `'لَّوْ'` / `'لَّوۡ'` / `U+FC74`) and `15:7:2` (`global_token_index=35344`, `'مَا'` / `U+FC75`). Token-based assembly joins them via the WBW lattice (`'لَّوْ مَا'`) without silently merging or splitting either upstream source.
+  - **Unresolved editorial question (deferred to Phase 4 visual review):** Whether the printed 1421H Madani Mushaf visually joins or narrows spacing between `لَّوْ` and `مَا` at `15:7` will be reviewed during Phase 4 printed-layout verification without mutating stored source tokens.
+
+### QPC V2 Encoding Semantics Clarification (`U+FC41..U+FCFC` Arabic Presentation Forms-A)
+
+QPC V2 glyph strings use **188 code points in `U+FC41..U+FCFC` (Arabic Presentation Forms-A)**, **NOT** the Unicode Private Use Area (`U+E000..U+F8FF`). Accordingly, `qpc_v2_glyph` is registered with explicit `encoding_kind="page_font_glyph"` and `unicode_policy="page_font_bound_glyph"` (a non-semantic, page-font-dependent glyph representation). Copy eligibility, search eligibility, and font compatibility are enforced strictly by `ScriptVariant.encoding_kind` (`is_semantic_unicode` / `is_page_font_glyph`), `is_canonical_copy_text`, and `is_searchable_text` — **never** merely by sniffing Unicode PUA code-point ranges. All 6,236 assembled canonical copy strings are additionally verified to contain zero BMP PUA (`U+E000..U+F8FF`) and zero Arabic Presentation Forms-A (`U+FB50..U+FDFF`) code points.
 
 ---
 
@@ -200,23 +208,25 @@ Inspected across `backend/verses/models.py`, `backend/verses/api_views.py`, `bac
 - Modes: `contains` (`icontains`), `prefix` (`startswith`), `suffix` (`endswith`), plus `surah` filter (`q.strip()` optional), `range` (`min..max` on `number_in_quran`), legacy 1405H `page` filter (`1..604`), and legacy `phrase` occurrence filter.
 - Ordering: strictly `number_in_quran` ascending (`1..6236`), matching canonical `Ayah.number_in_corpus` ascending 1-to-1.
 
-### Separated Search Profile Layers
+### Separated Search Profile Layers & Explicit Default Activation Policy
 
-1. **Legacy-Compatible Profile (`search_ayahs_legacy_compat`):** Reads `AyahSearchProfile.legacy_display_text` and `legacy_plain_text` + canonical `Ayah` (`surah_number`, `number_in_corpus`). Preserves **exact** legacy non-folding behavior (`'اياك'` does NOT match `'إياك'`), achieving **340/340** parity.
-2. **Versioned Uthmani-Derived Profile (`search_ayahs_uthmani`, `algorithm_version="norm-v1"` / `"norm-v2"`):** Derived deterministically from `qpc_hafs` semantic words only (never alters `TokenScriptText`):
-   - `uthmani_no_tashkeel`: Composes NFD hamza carriers (`ا+ٔ→أ`, `ا+ٕ→إ`, `و+ٔ→ؤ`, `ي+ٔ→ئ`, `ى+ٔ→ئ`) on derived search text only, strips `Mn` combining marks, Rub/Sajda/pause marks, tatweel, CGJ (`U+034F`), and normalizes whitespace.
-   - `uthmani_folded` (`norm-v1`): Folds Alef variants (`أ/إ/آ/ٱ→ا`), `ى→ي`, `ة→ه`, `ؤ→و`, `ئ→ي` while preserving standalone `ء`.
-   - `uthmani_folded` (`norm-v2`): Additionally strips standalone `ء` (demonstrating coexisting algorithm versions with distinct `profile_sha256` digests!).
+1. **Legacy-Compatible Profile (`search_ayahs_legacy_compat`):** Reads `AyahSearchProfile.legacy_display_text` and `legacy_plain_text` + canonical `Ayah` (`surah_number`, `number_in_corpus`). Preserves **exact** legacy non-folding behavior (`'اياك'` does NOT match `'إياك'`), remaining 100% invariant across algorithm versions (`0` differences across all 6,236 ayahs between `norm-v1` and `norm-v2`).
+2. **Versioned Uthmani-Derived Profiles (`search_ayahs_uthmani`):** Derived deterministically from `qpc_hafs` semantic words only (never modifies `TokenScriptText`):
+   - **`norm-v1` (Recommended Default — `stability="recommended_default"`):** Composes NFD hamza carriers on derived text only, strips `Mn` marks/ornaments/pause marks/tatweel/CGJ (`U+034F`) for `uthmani_no_tashkeel`, and folds Alef variants (`أ/إ/آ/ٱ→ا`), `ى→ي`, `ة→ه`, `ؤ→و`, `ئ→ي` while **preserving standalone `ء`** (avoids false conflations like `ماء`/`ما` or `سواء`/`سوا`). Auto-activates ONLY on initial build when no active profile exists yet.
+   - **`norm-v2` (Experimental Opt-In — `stability="experimental"`):** Identical to `norm-v1` on `legacy_*` and `uthmani_no_tashkeel` (`0` diffs), and additionally strips standalone `ء` in `uthmani_folded` (**differs on `1,996 / 6,236` ayahs**, e.g. `2:6`, `2:8`, `2:9`, `2:13`, `2:14`). **Never silently activates as default:** `build_search_profile_version` defaults `is_active=False` for experimental algorithms and raises `SearchProfileError` if activation is attempted without explicit `allow_experimental_activation=True` (`--allow-experimental-activate`).
 3. **Future Semantic / Morphological Search:** Intentionally out of scope for Phase 2.
 
-### Complete 340-Query Ordered Search Oracle Results
+### Accurate Search Parity Accounting (340-Query Original Oracle Preserved Intact)
 
-| Comparison Layer | Disposable SQLite (Clean) | Disposable SQLite (Upgraded Live DB) | Disposable PostgreSQL 17 | Status |
-|---|---:|---:|---:|---|
-| **Combined 340-Query Oracle Parity** | **340 / 340** (`0` mismatches) | **340 / 340** (`0` mismatches) | **340 / 340** (`0` mismatches) | **PASS** |
-| Canonical `AyahSearchProfile` cases (contains 120, prefix 40, suffix 40, surah 40, range 40, boundary 12, whole surah 3, repeated word 1 — **zero legacy table queries**) | **296 / 296** | **296 / 296** (also **296/296** vs live DRF) | **296 / 296** | **PASS** |
-| Legacy structural filter cases (43 legacy 1405H `page` + 1 legacy Phase 3 `phrase` — explicitly separated; no 1405H page column on canonical `Ayah`) | **44 / 44** | **44 / 44** (live DRF **340/340**) | **44 / 44** | **PASS** |
-| V2 Client Worker Mirror (`frontend/src/lib/search.ts:find()`) | **340 / 340** | **340 / 340** | **340 / 340** | **PASS** |
+> [!NOTE]
+> The new Quran Core **does NOT** independently implement all 340 oracle cases, because 44 cases intentionally belong to deferred phases or retired legacy 1405H paging. Legacy 1405H page numbers are **not** imported into `quran_core.Ayah` per the owner's exclusive 1421H edition decision.
+
+| Parity Layer | Scope & Phase Ownership | SQLite (Clean) | SQLite (Upgraded Live DB) | PostgreSQL 17 | Status |
+|---|---|---:|---:|---:|---|
+| **Canonical `AyahSearchProfile` cases** | **296 cases** (`contains` 120, `prefix` 40, `suffix` 40, `surah` 40, `range` 40, `boundary` 12, `whole surah` 3, `repeated word` 1) — **zero legacy table queries** | **296 / 296** | **296 / 296** (also **296/296** vs live DRF) | **296 / 296** | **PASS** |
+| **Legacy-dependent structural cases** | **44 cases**: 43 legacy 1405H `page` cases (intentionally retired; replaced by exclusive 1421H `MushafPage` in **Phase 4** + **Phase 6** integration) + 1 legacy `phrase` case (assigned to **Phase 3** Mutashabihat) | **44 / 44** (via RO legacy copy) | **44 / 44** (via live `verses_*`) | **44 / 44** (via RO legacy copy) | **PASS (Legacy Compat)** |
+| **Combined Compatibility Total** | All 340 original oracle cases preserved unchanged | **340 / 340** | **340 / 340** (live DRF **340/340**) | **340 / 340** | **PASS** |
+| **Existing Client-Worker Mirror (`search.ts`)** | `frontend/src/lib/search.ts:find()` semantics over canonical profile data + legacy structural index | **340 / 340** | **340 / 340** | **340 / 340** | **PASS** |
 
 ---
 
@@ -260,7 +270,7 @@ DEBLOYED=0 DATABASE_URL='' SQLITE_PATH=/tmp/fathaker_phase2.sqlite3 \
 
 | Verification / Benchmark Metric | Disposable SQLite | Disposable PostgreSQL 17 | Status |
 |---|---:|---:|---|
-| Full Django test suite (`55` legacy + `22` Phase 1 + `13` Phase 2) | **90 / 90 PASS** (`7.24 s`) | **90 / 90 PASS** (`9.40 s`) | **PASS** |
+| Full Django test suite (`55` legacy + `22` Phase 1 + `16` Phase 2) | **93 / 93 PASS** (`7.69 s`) | **93 / 93 PASS** (`9.62 s`) | **PASS** |
 | Frontend compatibility smoke (`npm run check` & `npm test`) | `0` errors / `0` warnings; **9 / 9 PASS** | N/A | **PASS** |
 | Legacy `tools/export_library.py` before vs after Phase 2 upgrade | Byte-identical SHA-256 (`441214733ec69d0d...`, `5,248,753` B) | N/A | **PASS** |
 | Legacy `18,708` audio associations preserved | `18,708 / 18,708` (`0` duplicates) | Verified in Phase 1 & suite | **PASS** |
@@ -287,4 +297,12 @@ DEBLOYED=0 DATABASE_URL='' SQLITE_PATH=/tmp/fathaker_phase2.sqlite3 \
 - **Raw SQL Immutability Boundary:** As documented in Phase 1, all single-row and bulk ORM operations (`.save()`, `.delete()`, `.update()`, `.bulk_update()`) on validated/pinned `ScriptVariant`, `TokenScriptText`, `ScriptFontCompatibility`, `SearchProfileVersion`, `AyahSearchProfile`, `ContentReleaseScriptVariant`, and `ContentReleaseSearchProfile` are blocked by Django QuerySet/model guards, and raw SQL tampering is caught by `validate_script_variant_integrity()` and `verify_release_reproducibility()`. Engine-specific PostgreSQL `BEFORE UPDATE/DELETE` triggers and restricted DB role grants remain a documented pre-production hardening step.
 - **Attribution & Rights Preserved:** Every QUL resource URL, author list, attribution string, copyright notice, and `upstream_licence_field="null"` evidence is persisted in `SourceResource`/`SourceVersion` ready for the future Sources & Credits page. `qpc_v2_glyph` and `font-qpc-v2-604-woff2` remain disabled for public distribution (`distribution_eligible=False` / `distribution_approved=False`); `QCF_SurahHeader_COLOR-Regular` remains `blocked_do_not_ship`.
 - **Remaining Blockers (Public Release NOT Authorized):** QUL dataset & QPC V2 font licensing (`licence: null` / `Test Font, KFGQPC`), legacy audio provider rights, Phase 3 Mutashabihat scholarly review (13 discrepancy categories), Phase 4 1421H Mushaf layout/rendering, Phase 5 offline `schema: 2` publisher, Phase 6 product integration, Capacitor CLI `tar` audit, physical Android/iOS testing, and live screen-reader accessibility audits.
-- **Readiness for Phase 3 (Mutashabihat Reconstruction):** **READY** once the owner reviews and accepts this Phase 2 checkpoint. Canonical `QuranToken` identities, byte-faithful `qpc_hafs` & `digital_khatt_v2` texts, and canonical Ayah assembly are now verified and pinned cleanly for Phase 3's `MutashabihatPhrase` & `MutashabihatOccurrence` reconstruction.
+- **Readiness for Phase 3 (Mutashabihat Reconstruction — NOT started, awaiting separate authorization):** **READY.**
+  - **Phase 3 Scope & Prerequisites:** Reconstruct the Mutashabihat engine on top of Phase 1's verified `83,668` canonical `QuranToken` identities (`77,432` semantic words + `6,236` end markers) and Phase 2's verified `qpc_hafs` & `digital_khatt_v2` `ScriptVariant` / `TokenScriptText` representations, preserving the complete 13-category upstream discrepancy ledger (`mutashabihat_discrepancy_ledger.json`) and all prior editorial decisions:
+    1. Immutable Mutashabihat `SourceVersion` & `RawSourceRecord` preservation (`qul-mutashabihat-ul-quran@qul-2024-08-02`).
+    2. Token-anchored `MutashabihatPhrase` and `MutashabihatOccurrence` (default `staged`, never auto-approved; `CheckConstraint` requiring non-null canonical tokens for approval).
+    3. Exact semantic word-range validation (excluding ayah-end markers; flagging the 6 invalid semantic ranges incl. 4 end-marker hits, 65 source-range disagreements, Phrase 1782 omitted source, and 56 declared-count discrepancies).
+    4. Multiple occurrences within a single ayah and overlapping phrase relationships (preserving all 439 overlapping-phrase ayahs with max overlap depth 5).
+    5. Reversible `EditorialCorrection` review workflows without mutating `RawSourceRecord`.
+    6. Deterministic publication eligibility (computed-only counts, `>= 2` approved distinct occurrences per phrase, exact-duplicate deduplication on publish such as Phrase 75 @ `16:28`).
+    7. Source-backed token highlighting and legacy-versus-canonical comparison.
