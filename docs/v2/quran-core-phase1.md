@@ -1,8 +1,9 @@
 # Fathaker V2 — Quran Core Phase 1 Foundation
 
-**Status:** Phase 1 Foundation **COMPLETE** (pending owner review before Phase 2).
+**Status:** Phase 1 Foundation **COMPLETE** — **Owner accepted for continued private development** (GitHub checkpoint on `origin/v2`).
 **Branch:** `v2` (starting checkpoint `6659a761a0f4ebd72f931e599b941926a911f5e5`).
-**Public release / deployment:** **NOT AUTHORIZED** (local disposable SQLite and PostgreSQL 17 verification only).
+**Next Phase (not started):** Phase 2 — **Quran Scripts and Search** (awaiting separate authorization).
+**Public release / deployment:** **NOT AUTHORIZED** (local disposable SQLite and PostgreSQL 17 verification only; production `main` untouched).
 
 ---
 
@@ -38,7 +39,7 @@ backend/quran_core/
 │   ├── import_quran_foundation.py
 │   ├── rehearse_legacy_mapping.py
 │   └── validate_quran_core.py
-└── tests.py                          # 19 new test methods across 6 test classes (74 total backend tests)
+└── tests.py                          # 22 new test methods across 6 test classes (77 total backend tests)
 ```
 
 ---
@@ -125,6 +126,14 @@ erDiagram
 - **Database Safety Guards (`quran_core/safety.py`):** Every mutating management command calls `assert_disposable_database()` before touching the database. It hard-blocks `PRODUCTION=True`, `db.sqlite3`, `db_backup.sqlite3`, any SQLite file inside the Git checkout, read-only source copies matching the protected DB SHA-256, and any non-loopback PostgreSQL host.
 - **Cross-Table Validation (`quran_core/services/validation.py`):** Runs inside the atomic import transaction and via `manage.py validate_quran_core`. Detects cross-corpus FK mismatches even after `bulk_create`, validates contiguous `1..N` sequences, exact `semantic_words_count` vs `word` token counts, exact single `end_marker` at `semantic_words_count + 1`, exact non-overlapping division partitions, Rub 106 at `15:49..15:99`, and 15 Sajdas.
 - **No Silent Correction (`37:130` Anomaly Evidence):** In QUL `quran-metadata-ayah.json`, Ayah `37:130` (`سَلَٰمٌ عَلَىٰٓ إِلۡ يَاسِينَ ١٣٠`) declares `words_count: 4` while all 4 QUL WBW lattices encode `إِلۡ يَاسِينَ` as one canonical token (`37:130:3`, global index `61958`), giving `3` semantic words + `1` end marker (`77,432` total semantic words across the Quran). The importer derives `Ayah.semantic_words_count` strictly from the verified WBW lattice without whitespace splitting, rejects any unexplained mismatch, and preserves the verbatim upstream `37:130` JSON record in `RawSourceRecord` with `anomaly_flags=["upstream_ayah_words_count_mismatch_wbw"]`.
+- **Resolved Release Input Reproducibility (`services/releases.py:resolve_release_inputs`):** Downstream consumers resolve a release's effective inputs (`sources`, `effective_corrections`, `asset_packs`) strictly from the frozen pin rows (`ContentReleaseSourceVersion`, `ContentReleaseCorrection.pinned_snapshot_json`, `ContentReleaseAssetPack`) rather than live mutable rows. Changing a live `EditorialCorrection.review_status` (e.g., `approved -> reverted`), `SourceVersion.rights_cleared`, or `AssetPack.distribution_approved` after publication cannot alter either the resolved input values or the manifest SHA-256 of an earlier published release.
+
+### Immutability Enforcement Boundary: Database-Level vs. ORM/Service-Level Guarantees
+
+| Protection Layer | Enforced Guarantees | Known Limitations |
+|---|---|---|
+| **Database DDL (SQLite & PostgreSQL 17)** | All `UNIQUE` and partial `UNIQUE` constraints (corpus-scoped natural keys, `(resource, version_label)`, `(resource, archive_sha256)`, `(code, version)` on `AssetPack`, single `end_marker` per Ayah, single version per resource/pack per release); all `CHECK` constraints (non-empty digests/versions, `rights_cleared=True` requires clearable `rights_status` + non-empty `license_evidence`, `pinned_review_status='approved'`, published release requires `manifest_sha256` + `published_at`, valid token kinds/positions/sajda pairs); `ON DELETE RESTRICT` / Django `PROTECT` FKs preventing cascading deletion of referenced provenance, pinned releases, or canonical Quran rows. | Ordinary SQLite/PostgreSQL DDL constraints do not enforce cross-table corpus equality or block raw SQL `UPDATE`/`DELETE` statements against append-only rows. |
+| **Django ORM / Custom QuerySets / Services / Admin** | Custom `QuerySet`/manager guards on `RawSourceRecord`, `SourceVersion`, `SourceImportBatch`, `EditorialCorrection`, `AssetPack`, `AssetFile`, `ContentRelease`, `ContentReleaseSourceVersion`, `ContentReleaseCorrection`, and `ContentReleaseAssetPack` block single-row `.save()`/`.delete()`, bulk `.update()`/`.bulk_update()`/`.delete()`, M2M `.clear()`/`.remove()`, and pinned-pack cascading `AssetFile` deletion; `validate_corpus_integrity()` and `validate_release_integrity()` enforce all cross-table/cross-corpus invariants; Django Admin hides add/change/delete controls on immutable records and locked releases. | Bypassable by direct raw SQL (`cursor.execute()`, `psql`, or `sqlite3` CLI with write privileges). Phase 1 intentionally avoids engine-specific DB triggers to stay portable across SQLite and PostgreSQL; if defense-in-depth against raw SQL writes is required before production cutover, PostgreSQL `BEFORE UPDATE/DELETE` triggers and restricted DB role grants (`REVOKE UPDATE, DELETE`) can be added in a later hardening migration. |
 
 ---
 
@@ -160,7 +169,7 @@ DEBLOYED=0 DATABASE_URL='' SQLITE_PATH=/tmp/fathaker_phase1.sqlite3 \
 
 | Verification Gate | Disposable SQLite | Disposable PostgreSQL 17 | Status |
 |---|---|---|---|
-| Full Django test suite (55 legacy + 19 new `quran_core`) | 74 / 74 PASS (`5.89 s`) | 74 / 74 PASS (`7.19 s`) | **PASS** |
+| Full Django test suite (55 legacy + 22 new `quran_core`) | 77 / 77 PASS (`5.98 s`) | 77 / 77 PASS (`7.48 s`) | **PASS** |
 | Additive migration onto legacy schema (`quran_core.0001_initial`) | Applied cleanly; 29 prior migrations byte-identical | Applied cleanly; 18,708 legacy links preserved | **PASS** |
 | Canonical counts (`QuranCorpus` / `Surah` / `Ayah` / `QuranToken`) | `1` / `114` / `6,236` / `83,668` (`77,432` words + `6,236` end markers) | Identical (`sqlite_pg_equivalent = true`) | **PASS** |
 | Structural divisions (`Juz` / `Hizb` / `Rub` / `Manzil` / `Ruku` / `Sajda`) | `30` / `60` / `240` / `7` / `558` (`895` rows) + `15` Sajdas | Identical (`Rub 106` at `15:49..15:99`) | **PASS** |
@@ -173,8 +182,8 @@ DEBLOYED=0 DATABASE_URL='' SQLITE_PATH=/tmp/fathaker_phase1.sqlite3 \
 
 | Metric | Disposable SQLite | Disposable PostgreSQL 17 |
 |---|---:|---:|
-| First full foundation import (`83,668` tokens + `895` divisions + validation) | `2,962.46 ms` | `4,943.01 ms` |
-| Idempotent repeat import (`noop_idempotent`) | `648.61 ms` | `634.76 ms` |
+| First full foundation import (`83,668` tokens + `895` divisions + validation) | `2,947.87 ms` | `4,786.88 ms` |
+| Idempotent repeat import (`noop_idempotent`) | `627.55 ms` | `645.61 ms` |
 | Exhaustive post-import validation (`validate_quran_core`) | `252.40 ms` | `241.22 ms` |
 | Lookup `Ayah` by `verse_key="2:255"` (median / p95) | `1.41 ms` / `3.54 ms` | `1.79 ms` / `4.30 ms` |
 | Lookup `Ayah` by `legacy_verse_pk="S2V255"` (median) | `0.74 ms` | `0.98 ms` |
@@ -197,6 +206,7 @@ DEBLOYED=0 DATABASE_URL='' SQLITE_PATH=/tmp/fathaker_phase1.sqlite3 \
 
 ## 8. Remaining Blockers & Phase 2 Readiness
 
-- **Ready for Phase 2 (after owner approval):** Canonical corpus (`1` corpus, `114` Surahs, `6,236` Ayahs, `83,668` tokens, `895` divisions), provenance/rights registry, release immutability, DB safety guards, and legacy compatibility are verified on both SQLite and PostgreSQL 17.
-- **Unresolved external rights gates (do NOT block private Phase 2–4 engineering; DO block any public publication):** QUL datasets (`licence: null`) and QPC V2 604-page fonts (`Test Font, KFGQPC`) remain `rights_cleared=False` / `distribution_approved=False`. `QCF_SurahHeader_COLOR-Regular` remains `blocked_do_not_ship`.
-- **Deferred Phase 3 Mutashabihat editorial ledger:** All 13 discrepancy categories (6 invalid semantic ranges including 4 end-marker hits, 65 source-range disagreements, Phrase 1782 omitted source, 56 declared-count discrepancies totaling 125 occurrences, 68 low-overlap cases, 66 likely morphological variations, 2 zero-overlap cases, exact duplicates, 439 overlapping-phrase ayahs with max depth 5) remain preserved for Phase 3 scholarly adjudication; no automatic mutations were performed.
+- **Phase 1 Closure & Phase 2 Readiness:** Phase 1 Foundation is **COMPLETE** and **owner-accepted for continued private development** (`origin/v2` checkpoint). **Phase 2 scope: Quran Scripts and Search** (`ScriptVariant`, `TokenScriptText`, `AyahSearchProfile`, byte-faithful script ingestion preserving Digital Khatt V2's 15,715 NFD-style hamzas, `fontTools` 0-missing-glyph matrix, and 340/340 DRF search oracle parity). Do **not** begin Phase 2 until separately authorized.
+- **Licensing & Rights Blockers (Public Release NOT Authorized):** QUL datasets (`licence: null`) and QPC V2 604-page fonts (`Test Font, KFGQPC`) remain `rights_cleared=False` / `distribution_approved=False`. `QCF_SurahHeader_COLOR-Regular` remains `blocked_do_not_ship`. Legacy audio-provider redistribution rights remain open.
+- **Editorial Blockers (Deferred to Phase 3):** All 13 Mutashabihat discrepancy categories (6 invalid semantic ranges including 4 end-marker hits, 65 source-range disagreements, Phrase 1782 omitted source, 56 declared-count discrepancies totaling 125 occurrences, 68 low-overlap cases, 66 likely morphological variations, 2 ambiguous zero-overlap cases, exact duplicates, 439 overlapping-phrase ayahs with max depth 5) remain preserved untouched for Phase 3 scholarly adjudication.
+- **Security, Accessibility & Platform Release Blockers:** Capacitor CLI archive-extraction (`tar`) build dependency audit, physical Android & iOS device qualification, live screen-reader accessibility audits (TalkBack/VoiceOver/NVDA), raw-SQL DB-level immutability triggers (if required before production cutover), and production deployment authorization all remain **OPEN / BLOCKED**.
