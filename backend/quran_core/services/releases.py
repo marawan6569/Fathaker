@@ -11,14 +11,18 @@ from ..models import (
     ContentRelease,
     ContentReleaseAssetPack,
     ContentReleaseCorrection,
+    ContentReleaseMushafLayout,
     ContentReleaseMutashabihat,
+    ContentReleaseRenderProfile,
     ContentReleaseScriptVariant,
     ContentReleaseSearchProfile,
     ContentReleaseSourceVersion,
     EditorialCorrection,
+    MushafLayoutVersion,
     MutashabihatOccurrence,
     MutashabihatPhrase,
     ReleaseChannel,
+    RenderProfile,
     ScriptVariant,
     SearchProfileVersion,
     SourceVersion,
@@ -96,6 +100,64 @@ def pin_search_profile(
         pinned_algorithm_version=search_profile_version.algorithm_version,
         pinned_profile_sha256=search_profile_version.profile_sha256,
         pinned_script_content_sha256=search_profile_version.source_script_variant.content_sha256,
+    )
+
+
+def pin_mushaf_layout(
+    release: ContentRelease,
+    layout_version: MushafLayoutVersion,
+) -> ContentReleaseMushafLayout:
+    if release.is_locked:
+        raise ImmutableRecordError(f"Release '{release.release_id}' is locked ({release.status}).")
+    if layout_version.validation_status != "validated":
+        raise ReleaseLifecycleError(
+            f"MushafLayoutVersion '{layout_version}' must be validated before pinning to a ContentRelease."
+        )
+    if layout_version.edition.corpus_id != release.corpus_id:
+        raise ReleaseLifecycleError(
+            f"MushafLayoutVersion '{layout_version}' corpus does not match release '{release.release_id}'."
+        )
+    return ContentReleaseMushafLayout.objects.create(
+        release=release,
+        layout_version=layout_version,
+        edition_code=layout_version.edition.code,
+        pinned_layout_version=layout_version.version,
+        pinned_layout_source_sha256=layout_version.layout_source_sha256,
+        pinned_content_sha256=layout_version.content_sha256,
+        pinned_page_count=layout_version.page_count,
+        pinned_line_count=layout_version.line_count,
+        pinned_covered_token_count=layout_version.covered_token_count,
+        pinned_distribution_eligible=layout_version.distribution_eligible,
+        pinned_attribution_json=layout_version.snapshot_attribution(),
+    )
+
+
+def pin_render_profile(
+    release: ContentRelease,
+    render_profile: RenderProfile,
+) -> ContentReleaseRenderProfile:
+    if release.is_locked:
+        raise ImmutableRecordError(f"Release '{release.release_id}' is locked ({release.status}).")
+    if render_profile.validation_status != "validated":
+        raise ReleaseLifecycleError(
+            f"RenderProfile '{render_profile}' must be validated before pinning to a ContentRelease."
+        )
+    if render_profile.corpus_id != release.corpus_id:
+        raise ReleaseLifecycleError(
+            f"RenderProfile '{render_profile}' corpus does not match release '{release.release_id}'."
+        )
+    snapshot = render_profile.build_inputs_snapshot()
+    return ContentReleaseRenderProfile.objects.create(
+        release=release,
+        render_profile=render_profile,
+        profile_code=render_profile.code,
+        pinned_profile_version=render_profile.version,
+        pinned_reading_mode=render_profile.reading_mode,
+        pinned_rendering_engine=render_profile.rendering_engine,
+        pinned_algorithm_version=render_profile.algorithm_version,
+        pinned_profile_sha256=render_profile.profile_sha256 or canonical_json_sha256(snapshot),
+        pinned_distribution_eligible=render_profile.distribution_eligible,
+        pinned_inputs_snapshot_json=snapshot,
     )
 
 
@@ -531,6 +593,35 @@ def create_restorative_release(
             pinned_relationships_json=mpin.pinned_relationships_json,
         )
 
+    for lpin in source_release.mushaf_layout_pins.select_related("layout_version"):
+        ContentReleaseMushafLayout.objects.create(
+            release=restored,
+            layout_version=lpin.layout_version,
+            edition_code=lpin.edition_code,
+            pinned_layout_version=lpin.pinned_layout_version,
+            pinned_layout_source_sha256=lpin.pinned_layout_source_sha256,
+            pinned_content_sha256=lpin.pinned_content_sha256,
+            pinned_page_count=lpin.pinned_page_count,
+            pinned_line_count=lpin.pinned_line_count,
+            pinned_covered_token_count=lpin.pinned_covered_token_count,
+            pinned_distribution_eligible=lpin.pinned_distribution_eligible,
+            pinned_attribution_json=lpin.pinned_attribution_json,
+        )
+
+    for rpin in source_release.render_profile_pins.select_related("render_profile"):
+        ContentReleaseRenderProfile.objects.create(
+            release=restored,
+            render_profile=rpin.render_profile,
+            profile_code=rpin.profile_code,
+            pinned_profile_version=rpin.pinned_profile_version,
+            pinned_reading_mode=rpin.pinned_reading_mode,
+            pinned_rendering_engine=rpin.pinned_rendering_engine,
+            pinned_algorithm_version=rpin.pinned_algorithm_version,
+            pinned_profile_sha256=rpin.pinned_profile_sha256,
+            pinned_distribution_eligible=rpin.pinned_distribution_eligible,
+            pinned_inputs_snapshot_json=rpin.pinned_inputs_snapshot_json,
+        )
+
     return restored
 
 
@@ -578,6 +669,8 @@ def resolve_release_inputs(release: ContentRelease) -> dict:
         "script_variants": manifest["script_variants"],
         "search_profiles": manifest["search_profiles"],
         "mutashabihat_datasets": manifest["mutashabihat_datasets"],
+        "mushaf_layouts": manifest["mushaf_layouts"],
+        "render_profiles": manifest["render_profiles"],
     }
 
 

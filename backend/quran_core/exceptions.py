@@ -55,3 +55,15 @@ class MutashabihatIntegrityError(QuranCoreError):
 
 class EditorialWorkflowError(QuranCoreError):
     """Raised on invalid editorial review transitions or unauthorized approvals."""
+
+
+class MushafLayoutImportError(QuranCoreError):
+    """Raised when staging, deduplicating, or importing Mushaf page/line layouts fails."""
+
+
+class MushafLayoutIntegrityError(QuranCoreError):
+    """Raised when exhaustive Mushaf layout page, line, or token coverage checks fail."""
+
+
+class RenderProfileError(QuranCoreError):
+    """Raised on incompatible RenderProfile script/font/layout/header bindings or rights violations."""

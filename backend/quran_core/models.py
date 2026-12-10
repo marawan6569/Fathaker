@@ -1,4 +1,4 @@
-"""Foundational, Phase 2 script/search, and Phase 3 Mutashabihat models for Fathaker V2 Quran Core."""
+"""Foundational, Phase 2 script/search, Phase 3 Mutashabihat, and Phase 4 Mushaf layout/render profile models."""
 
 from __future__ import annotations
 
@@ -797,7 +797,12 @@ class AssetPackQuerySet(models.QuerySet):
     })
 
     def _has_pinned_locked(self) -> bool:
-        return self.filter(release_pins__release__status__in=ContentRelease.LOCKED_STATUSES).exists()
+        return self.filter(
+            Q(release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+            | Q(font_render_profiles__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+            | Q(surah_header_render_profiles__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+            | Q(juz_header_render_profiles__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+        ).exists()
 
     def update(self, **kwargs):
         if self.IMMUTABLE_KEYS.intersection(kwargs.keys()) and self._has_pinned_locked():
@@ -809,9 +814,7 @@ class AssetPackQuerySet(models.QuerySet):
     def bulk_update(self, objs, fields, batch_size=None):
         if self.IMMUTABLE_KEYS.intersection(fields):
             pks = [obj.pk for obj in objs if obj.pk is not None]
-            if pks and AssetPack.objects.filter(
-                pk__in=pks, release_pins__release__status__in=ContentRelease.LOCKED_STATUSES
-            ).exists():
+            if pks and AssetPack.objects.filter(pk__in=pks)._has_pinned_locked():
                 raise ImmutableRecordError(
                     "Cannot bulk-update immutable fields on an AssetPack pinned by a locked ContentRelease."
                 )
@@ -829,7 +832,12 @@ class AssetFileQuerySet(models.QuerySet):
     """Blocks bulk updates/deletes on AssetFiles belonging to a pinned locked AssetPack."""
 
     def _has_pinned_locked(self) -> bool:
-        return self.filter(pack__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES).exists()
+        return self.filter(
+            Q(pack__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+            | Q(pack__font_render_profiles__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+            | Q(pack__surah_header_render_profiles__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+            | Q(pack__juz_header_render_profiles__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+        ).exists()
 
     def update(self, **kwargs):
         if self._has_pinned_locked():
@@ -840,9 +848,7 @@ class AssetFileQuerySet(models.QuerySet):
 
     def bulk_update(self, objs, fields, batch_size=None):
         pks = [obj.pk for obj in objs if obj.pk is not None]
-        if pks and AssetFile.objects.filter(
-            pk__in=pks, pack__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES
-        ).exists():
+        if pks and AssetFile.objects.filter(pk__in=pks)._has_pinned_locked():
             raise ImmutableRecordError(
                 "Cannot bulk-update AssetFile rows on an AssetPack pinned by a locked ContentRelease."
             )
@@ -990,7 +996,7 @@ class AssetPack(models.Model):
     def is_pinned_in_locked_release(self) -> bool:
         if self.pk is None:
             return False
-        return self.release_pins.filter(release__status__in=ContentRelease.LOCKED_STATUSES).exists()
+        return AssetPack.objects.filter(pk=self.pk)._has_pinned_locked()
 
     def clean(self) -> None:
         super().clean()
@@ -1135,6 +1141,18 @@ class ContentRelease(models.Model):
         related_name="releases",
         blank=True,
     )
+    pinned_mushaf_layouts = models.ManyToManyField(
+        "MushafLayoutVersion",
+        through="ContentReleaseMushafLayout",
+        related_name="releases",
+        blank=True,
+    )
+    pinned_render_profiles = models.ManyToManyField(
+        "RenderProfile",
+        through="ContentReleaseRenderProfile",
+        related_name="releases",
+        blank=True,
+    )
     input_manifest_json = models.JSONField(default=dict, blank=True)
     manifest_sha256 = models.CharField(max_length=64, blank=True, default="")
     validation_report_json = models.JSONField(default=dict, blank=True)
@@ -1251,6 +1269,35 @@ class ContentRelease(models.Model):
                 "dataset_code", "source_version_id"
             )
         ]
+        mushaf_layouts = [
+            {
+                "edition_code": pin.edition_code,
+                "layout_version_id": pin.layout_version_id,
+                "version": pin.pinned_layout_version,
+                "layout_source_sha256": pin.pinned_layout_source_sha256,
+                "content_sha256": pin.pinned_content_sha256,
+                "page_count": pin.pinned_page_count,
+                "line_count": pin.pinned_line_count,
+                "covered_token_count": pin.pinned_covered_token_count,
+                "distribution_eligible": pin.pinned_distribution_eligible,
+                "attribution": pin.pinned_attribution_json,
+            }
+            for pin in self.mushaf_layout_pins.order_by("edition_code", "layout_version_id")
+        ]
+        render_profiles = [
+            {
+                "profile_code": pin.profile_code,
+                "render_profile_id": pin.render_profile_id,
+                "version": pin.pinned_profile_version,
+                "reading_mode": pin.pinned_reading_mode,
+                "rendering_engine": pin.pinned_rendering_engine,
+                "algorithm_version": pin.pinned_algorithm_version,
+                "profile_sha256": pin.pinned_profile_sha256,
+                "distribution_eligible": pin.pinned_distribution_eligible,
+                "inputs_snapshot": pin.pinned_inputs_snapshot_json,
+            }
+            for pin in self.render_profile_pins.order_by("profile_code", "render_profile_id")
+        ]
         return {
             "schema_version": self.schema_version,
             "corpus_code": self.corpus.code,
@@ -1260,6 +1307,8 @@ class ContentRelease(models.Model):
             "script_variants": script_variants,
             "search_profiles": search_profiles,
             "mutashabihat_datasets": mutashabihat_datasets,
+            "mushaf_layouts": mushaf_layouts,
+            "render_profiles": render_profiles,
         }
 
     def save(self, *args, **kwargs):
@@ -3377,6 +3426,1145 @@ class ContentReleaseMutashabihat(_LockedReleasePinMixin, models.Model):
         if not self.pinned_relationship_sha256:
             self.pinned_relationship_sha256 = canonical_json_sha256(self.pinned_relationships_json)
         self.clean()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self._assert_release_mutable("delete")
+        return super().delete(*args, **kwargs)
+
+
+# =====================================================================
+# F. PHASE 4 — MUSHAF EDITION, SHARED LAYOUT & RENDER PROFILES
+# =====================================================================
+
+
+class MushafLayoutVersionQuerySet(models.QuerySet):
+    """Blocks bulk updates to immutable fields and bulk deletes on validated/pinned MushafLayoutVersions."""
+
+    IMMUTABLE_KEYS = frozenset({
+        "edition",
+        "edition_id",
+        "version",
+        "source_version",
+        "source_version_id",
+        "import_batch",
+        "import_batch_id",
+        "layout_source_sha256",
+        "content_sha256",
+        "page_count",
+        "line_count",
+        "ayah_line_count",
+        "surah_heading_count",
+        "basmallah_line_count",
+        "covered_token_count",
+    })
+
+    def _has_locked_or_validated(self) -> bool:
+        return self.filter(
+            Q(validation_status="validated")
+            | Q(release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+            | Q(render_profiles__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+        ).exists()
+
+    def update(self, **kwargs):
+        if self.IMMUTABLE_KEYS.intersection(kwargs.keys()) and self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot bulk-update immutable fields on a validated or release-pinned MushafLayoutVersion."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        if self.IMMUTABLE_KEYS.intersection(fields):
+            pks = [obj.pk for obj in objs if obj.pk is not None]
+            if pks and MushafLayoutVersion.objects.filter(pk__in=pks)._has_locked_or_validated():
+                raise ImmutableRecordError(
+                    "Cannot bulk-update immutable fields on a validated or release-pinned MushafLayoutVersion."
+                )
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        if self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot delete a validated or release-pinned MushafLayoutVersion."
+            )
+        return super().delete()
+
+
+class MushafPageQuerySet(models.QuerySet):
+    """Blocks bulk mutations/deletes on MushafPage rows of validated or release-pinned layouts."""
+
+    def _has_locked_or_validated(self) -> bool:
+        return self.filter(
+            Q(layout_version__validation_status="validated")
+            | Q(layout_version__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+            | Q(layout_version__render_profiles__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+        ).exists()
+
+    def update(self, **kwargs):
+        if self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot bulk-update MushafPage rows belonging to a validated or release-pinned layout."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        pks = [obj.pk for obj in objs if obj.pk is not None]
+        if pks and MushafPage.objects.filter(pk__in=pks)._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot bulk-update MushafPage rows belonging to a validated or release-pinned layout."
+            )
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        if self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot delete MushafPage rows belonging to a validated or release-pinned layout."
+            )
+        return super().delete()
+
+
+class MushafLineQuerySet(models.QuerySet):
+    """Blocks bulk mutations/deletes on MushafLine rows of validated or release-pinned layouts."""
+
+    def _has_locked_or_validated(self) -> bool:
+        return self.filter(
+            Q(layout_version__validation_status="validated")
+            | Q(layout_version__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+            | Q(layout_version__render_profiles__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+        ).exists()
+
+    def update(self, **kwargs):
+        if self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot bulk-update MushafLine rows belonging to a validated or release-pinned layout."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        pks = [obj.pk for obj in objs if obj.pk is not None]
+        if pks and MushafLine.objects.filter(pk__in=pks)._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot bulk-update MushafLine rows belonging to a validated or release-pinned layout."
+            )
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        if self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot delete MushafLine rows belonging to a validated or release-pinned layout."
+            )
+        return super().delete()
+
+
+class RenderProfileQuerySet(models.QuerySet):
+    """Blocks bulk updates to immutable fields and bulk deletes on validated/pinned RenderProfiles."""
+
+    IMMUTABLE_KEYS = frozenset({
+        "code",
+        "version",
+        "corpus",
+        "corpus_id",
+        "reading_mode",
+        "script_variant",
+        "script_variant_id",
+        "layout_version",
+        "layout_version_id",
+        "font_pack",
+        "font_pack_id",
+        "surah_header_pack",
+        "surah_header_pack_id",
+        "juz_header_pack",
+        "juz_header_pack_id",
+        "rendering_engine",
+        "algorithm_version",
+        "required_assets_json",
+        "renderer_config_json",
+        "is_private_research_only",
+        "profile_sha256",
+    })
+
+    def _has_locked_or_validated(self) -> bool:
+        return self.filter(
+            Q(validation_status="validated")
+            | Q(release_pins__release__status__in=ContentRelease.LOCKED_STATUSES)
+        ).exists()
+
+    def update(self, **kwargs):
+        if self.IMMUTABLE_KEYS.intersection(kwargs.keys()) and self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot bulk-update immutable fields on a validated or release-pinned RenderProfile."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        if self.IMMUTABLE_KEYS.intersection(fields):
+            pks = [obj.pk for obj in objs if obj.pk is not None]
+            if pks and RenderProfile.objects.filter(pk__in=pks)._has_locked_or_validated():
+                raise ImmutableRecordError(
+                    "Cannot bulk-update immutable fields on a validated or release-pinned RenderProfile."
+                )
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        if self._has_locked_or_validated():
+            raise ImmutableRecordError(
+                "Cannot delete a validated or release-pinned RenderProfile."
+            )
+        return super().delete()
+
+
+class MushafEdition(models.Model):
+    """Logical printed Mushaf edition scoped to a QuranCorpus (exclusively 1421H Madani 15-line)."""
+
+    id = models.BigAutoField(primary_key=True)
+    corpus = models.ForeignKey(QuranCorpus, on_delete=models.PROTECT, related_name="mushaf_editions")
+    code = models.SlugField(max_length=64, unique=True)
+    name_arabic = models.CharField(max_length=140)
+    name_english = models.CharField(max_length=140)
+    description = models.TextField(blank=True, default="")
+    expected_page_count = models.PositiveSmallIntegerField(default=604)
+    nominal_lines_per_page = models.PositiveSmallIntegerField(default=15)
+    printing_metadata_json = models.JSONField(default=dict, blank=True)
+    source_attribution = models.TextField(blank=True, default="")
+    is_default = models.BooleanField(default=False, db_index=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["corpus_id", "code"]
+        verbose_name = "Mushaf Edition"
+        verbose_name_plural = "Mushaf Editions"
+        constraints = [
+            UniqueConstraint(
+                fields=["corpus"],
+                condition=Q(is_default=True),
+                name="uq_mushaf_edition_single_default",
+            ),
+            CheckConstraint(condition=Q(expected_page_count__gte=1), name="ck_mushaf_ed_pages_gte_1"),
+            CheckConstraint(condition=Q(nominal_lines_per_page__gte=1), name="ck_mushaf_ed_lines_gte_1"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.code} ({self.name_english})"
+
+
+class MushafLayoutVersion(models.Model):
+    """Immutable version of a MushafEdition's page and line geometry.
+
+    Stored once and shared across compatible fixed-page renderers (Digital Khatt V2 and QPC V2).
+    Multiple versions of the same logical edition coexist indefinitely without overwriting earlier versions.
+    """
+
+    VALIDATION_STATES = [
+        ("staged", "Staged"),
+        ("validated", "Validated"),
+        ("failed", "Failed"),
+    ]
+    IMMUTABLE_WHEN_VALIDATED_FIELDS = (
+        "edition_id",
+        "version",
+        "source_version_id",
+        "import_batch_id",
+        "layout_source_sha256",
+        "content_sha256",
+        "page_count",
+        "line_count",
+        "ayah_line_count",
+        "surah_heading_count",
+        "basmallah_line_count",
+        "covered_token_count",
+    )
+
+    id = models.BigAutoField(primary_key=True)
+    edition = models.ForeignKey(MushafEdition, on_delete=models.PROTECT, related_name="layout_versions")
+    version = models.CharField(max_length=64)
+    source_version = models.ForeignKey(
+        SourceVersion,
+        on_delete=models.PROTECT,
+        related_name="mushaf_layout_versions",
+    )
+    equivalent_source_versions = models.ManyToManyField(
+        SourceVersion,
+        blank=True,
+        related_name="equivalent_mushaf_layout_versions",
+        help_text="Additional upstream layout sources verified row-identical to this shared layout.",
+    )
+    import_batch = models.ForeignKey(
+        SourceImportBatch,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="mushaf_layout_versions",
+    )
+    layout_source_sha256 = models.CharField(max_length=64)
+    content_sha256 = models.CharField(max_length=64, blank=True, default="")
+    validation_status = models.CharField(
+        max_length=16,
+        choices=VALIDATION_STATES,
+        default="staged",
+        db_index=True,
+    )
+    page_count = models.PositiveSmallIntegerField(default=0)
+    line_count = models.PositiveIntegerField(default=0)
+    ayah_line_count = models.PositiveIntegerField(default=0)
+    surah_heading_count = models.PositiveSmallIntegerField(default=0)
+    basmallah_line_count = models.PositiveSmallIntegerField(default=0)
+    covered_token_count = models.PositiveIntegerField(default=0)
+    distribution_eligible = models.BooleanField(default=False, db_index=True)
+    is_active = models.BooleanField(default=False, db_index=True)
+    source_info_json = models.JSONField(default=dict, blank=True)
+    validation_report_json = models.JSONField(default=dict, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = MushafLayoutVersionQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["edition_id", "-created_at", "id"]
+        verbose_name = "Mushaf Layout Version"
+        verbose_name_plural = "Mushaf Layout Versions"
+        constraints = [
+            UniqueConstraint(fields=["edition", "version"], name="uq_mushaf_layout_edition_version"),
+            UniqueConstraint(
+                fields=["edition"],
+                condition=Q(is_active=True),
+                name="uq_mushaf_layout_single_active",
+            ),
+            CheckConstraint(condition=~Q(version=""), name="ck_mushaf_layout_ver_nonempty"),
+            CheckConstraint(condition=~Q(layout_source_sha256=""), name="ck_mushaf_layout_src_sha_nonempty"),
+            CheckConstraint(
+                condition=Q(validation_status__in=["staged", "validated", "failed"]),
+                name="ck_mushaf_layout_status_valid",
+            ),
+            CheckConstraint(
+                condition=(
+                    ~Q(validation_status="validated")
+                    | (~Q(content_sha256="") & Q(page_count__gte=1) & Q(line_count__gte=1))
+                ),
+                name="ck_mushaf_layout_validated_has_digest",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.edition.code}@{self.version} [{self.validation_status}]"
+
+    def is_pinned_in_locked_release(self) -> bool:
+        if self.pk is None:
+            return False
+        return (
+            self.release_pins.filter(release__status__in=ContentRelease.LOCKED_STATUSES).exists()
+            or self.render_profiles.filter(release_pins__release__status__in=ContentRelease.LOCKED_STATUSES).exists()
+        )
+
+    def is_immutable(self) -> bool:
+        return self.validation_status == "validated" or self.is_pinned_in_locked_release()
+
+    def snapshot_attribution(self) -> dict:
+        sv = self.source_version
+        eq = [
+            {
+                "resource_code": esv.resource.code,
+                "version_label": esv.version_label,
+                "archive_sha256": esv.archive_sha256,
+                "extracted_sha256": esv.extracted_sha256,
+                "required_attribution": esv.required_attribution,
+                "rights_status": esv.rights_status,
+                "rights_cleared": esv.rights_cleared,
+            }
+            for esv in self.equivalent_source_versions.select_related("resource").order_by("resource__code", "id")
+        ]
+        return {
+            "edition_code": self.edition.code,
+            "edition_attribution": self.edition.source_attribution,
+            "primary_source": {
+                "resource_code": sv.resource.code,
+                "version_label": sv.version_label,
+                "official_url": sv.resource.official_url,
+                "archive_sha256": sv.archive_sha256,
+                "extracted_sha256": sv.extracted_sha256,
+                "original_authors": sv.original_authors,
+                "required_attribution": sv.required_attribution,
+                "license_name": sv.license_name,
+                "rights_status": sv.rights_status,
+                "rights_cleared": sv.rights_cleared,
+            },
+            "equivalent_sources": eq,
+        }
+
+    def clean(self) -> None:
+        super().clean()
+        if self.distribution_eligible and self.source_version_id:
+            if not self.source_version.rights_cleared:
+                raise ValidationError(
+                    {
+                        "distribution_eligible": (
+                            "Cannot mark MushafLayoutVersion distribution_eligible=True while "
+                            "SourceVersion.rights_cleared=False."
+                        )
+                    }
+                )
+        if self.import_batch_id and self.source_version_id:
+            if self.import_batch.source_version_id != self.source_version_id:
+                raise ValidationError(
+                    {"import_batch": "import_batch must reference the same SourceVersion."}
+                )
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        if not self._state.adding and self.pk is not None:
+            existing = type(self).objects.filter(pk=self.pk).first()
+            if existing is not None and existing.is_immutable():
+                for field_name in self.IMMUTABLE_WHEN_VALIDATED_FIELDS:
+                    if getattr(existing, field_name) != getattr(self, field_name):
+                        raise ImmutableRecordError(
+                            f"MushafLayoutVersion.{field_name} is immutable once validated or pinned "
+                            f"(attempted change on '{existing}')."
+                        )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        if self.is_immutable():
+            raise ImmutableRecordError(
+                f"Cannot delete validated or release-pinned MushafLayoutVersion '{self}'."
+            )
+        return super().delete(*args, **kwargs)
+
+
+class MushafPage(models.Model):
+    """Single page within a specific MushafLayoutVersion (604 pages for 1421H Madani)."""
+
+    id = models.BigAutoField(primary_key=True)
+    layout_version = models.ForeignKey(MushafLayoutVersion, on_delete=models.PROTECT, related_name="pages")
+    page_number = models.PositiveSmallIntegerField()
+    line_count = models.PositiveSmallIntegerField(default=0)
+    first_token = models.ForeignKey(QuranToken, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    last_token = models.ForeignKey(QuranToken, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    first_global_token_index = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+    last_global_token_index = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+    first_ayah = models.ForeignKey(Ayah, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    last_ayah = models.ForeignKey(Ayah, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    primary_juz = models.PositiveSmallIntegerField(null=True, blank=True, db_index=True)
+    primary_hizb = models.PositiveSmallIntegerField(null=True, blank=True, db_index=True)
+    primary_rub = models.PositiveSmallIntegerField(null=True, blank=True, db_index=True)
+    source_metadata_json = models.JSONField(default=dict, blank=True)
+
+    objects = MushafPageQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["layout_version_id", "page_number"]
+        verbose_name = "Mushaf Page"
+        verbose_name_plural = "Mushaf Pages"
+        constraints = [
+            UniqueConstraint(fields=["layout_version", "page_number"], name="uq_mushaf_layout_page"),
+            CheckConstraint(condition=Q(page_number__gte=1), name="ck_mushaf_page_num_gte_1"),
+            CheckConstraint(
+                condition=(
+                    (Q(first_token__isnull=True) & Q(last_token__isnull=True))
+                    | (
+                        Q(first_token__isnull=False)
+                        & Q(last_token__isnull=False)
+                        & Q(first_global_token_index__isnull=False)
+                        & Q(last_global_token_index__isnull=False)
+                        & Q(last_global_token_index__gte=models.F("first_global_token_index"))
+                    )
+                ),
+                name="ck_mushaf_page_token_span",
+            ),
+        ]
+        indexes = [
+            Index(
+                fields=["layout_version", "first_global_token_index", "last_global_token_index"],
+                name="idx_mpage_ver_tok_span",
+            ),
+            Index(fields=["layout_version", "primary_juz", "page_number"], name="idx_mpage_ver_juz"),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.layout_version.edition.code}@{self.layout_version.version} p.{self.page_number}"
+
+    def clean(self) -> None:
+        super().clean()
+        corpus_id = self.layout_version.edition.corpus_id if self.layout_version_id else None
+        if (self.first_token_id is None) != (self.last_token_id is None):
+            raise ValidationError({"first_token": "first_token and last_token must both be set or both null."})
+        if self.first_token_id and self.last_token_id:
+            ft = self.first_token
+            lt = self.last_token
+            if corpus_id and (ft.corpus_id != corpus_id or lt.corpus_id != corpus_id):
+                raise ValidationError({"first_token": "Page tokens must belong to the layout edition's QuranCorpus."})
+            if ft.global_token_index > lt.global_token_index:
+                raise ValidationError({"last_token": "Page last_token cannot precede first_token."})
+            self.first_global_token_index = ft.global_token_index
+            self.last_global_token_index = lt.global_token_index
+            if self.first_ayah_id and self.first_ayah_id != ft.ayah_id:
+                raise ValidationError({"first_ayah": "first_ayah must match first_token.ayah."})
+            if self.last_ayah_id and self.last_ayah_id != lt.ayah_id:
+                raise ValidationError({"last_ayah": "last_ayah must match last_token.ayah."})
+        else:
+            self.first_global_token_index = None
+            self.last_global_token_index = None
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        if not self._state.adding and self.pk is not None and self.layout_version.is_immutable():
+            raise ImmutableRecordError(
+                f"Cannot modify MushafPage pk={self.pk} on immutable '{self.layout_version}'."
+            )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        if self.layout_version_id and self.layout_version.is_immutable():
+            raise ImmutableRecordError(
+                f"Cannot delete MushafPage pk={self.pk} on immutable '{self.layout_version}'."
+            )
+        return super().delete(*args, **kwargs)
+
+
+class MushafLine(models.Model):
+    """Exact source-backed line record inside a MushafPage (9,046 rows for 1421H Madani)."""
+
+    LINE_TYPES = [
+        ("ayah", "Quran Text Line"),
+        ("surah_name", "Surah Heading"),
+        ("basmallah", "Basmallah Line"),
+    ]
+
+    id = models.BigAutoField(primary_key=True)
+    layout_version = models.ForeignKey(MushafLayoutVersion, on_delete=models.PROTECT, related_name="lines")
+    page = models.ForeignKey(MushafPage, on_delete=models.PROTECT, related_name="lines")
+    line_number = models.PositiveSmallIntegerField()
+    line_type = models.CharField(max_length=16, choices=LINE_TYPES, db_index=True)
+    is_centered = models.BooleanField(default=False)
+    first_token = models.ForeignKey(QuranToken, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    last_token = models.ForeignKey(QuranToken, on_delete=models.PROTECT, null=True, blank=True, related_name="+")
+    first_global_token_index = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+    last_global_token_index = models.PositiveIntegerField(null=True, blank=True, db_index=True)
+    surah = models.ForeignKey(
+        Surah,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="mushaf_heading_lines",
+    )
+    raw_source_json = models.JSONField(default=dict, blank=True)
+
+    objects = MushafLineQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["page__page_number", "line_number"]
+        verbose_name = "Mushaf Line"
+        verbose_name_plural = "Mushaf Lines"
+        constraints = [
+            UniqueConstraint(fields=["page", "line_number"], name="uq_mushaf_page_line"),
+            CheckConstraint(condition=Q(line_number__gte=1), name="ck_mushaf_line_num_gte_1"),
+            CheckConstraint(
+                condition=Q(line_type__in=["ayah", "surah_name", "basmallah"]),
+                name="ck_mushaf_line_type_valid",
+            ),
+            CheckConstraint(
+                condition=(
+                    (
+                        Q(line_type="ayah")
+                        & Q(first_token__isnull=False)
+                        & Q(last_token__isnull=False)
+                        & Q(first_global_token_index__isnull=False)
+                        & Q(last_global_token_index__isnull=False)
+                        & Q(last_global_token_index__gte=models.F("first_global_token_index"))
+                        & Q(surah__isnull=True)
+                    )
+                    | (
+                        Q(line_type="surah_name")
+                        & Q(surah__isnull=False)
+                        & Q(first_token__isnull=True)
+                        & Q(last_token__isnull=True)
+                        & Q(first_global_token_index__isnull=True)
+                        & Q(last_global_token_index__isnull=True)
+                    )
+                    | (
+                        Q(line_type="basmallah")
+                        & Q(surah__isnull=True)
+                        & Q(first_token__isnull=True)
+                        & Q(last_token__isnull=True)
+                        & Q(first_global_token_index__isnull=True)
+                        & Q(last_global_token_index__isnull=True)
+                    )
+                ),
+                name="ck_mushaf_line_type_columns",
+            ),
+        ]
+        indexes = [
+            Index(
+                fields=["layout_version", "first_global_token_index", "last_global_token_index"],
+                name="idx_mline_ver_tok_span",
+            ),
+            Index(fields=["layout_version", "line_type"], name="idx_mline_ver_type"),
+            Index(fields=["page", "line_number"], name="idx_mline_page_line"),
+        ]
+
+    def __str__(self) -> str:
+        if self.line_type == "surah_name" and self.surah_id:
+            return f"p.{self.page.page_number}:L{self.line_number} [surah_name:{self.surah.surah_number}]"
+        if self.line_type == "ayah":
+            return (
+                f"p.{self.page.page_number}:L{self.line_number} "
+                f"[ayah #{self.first_global_token_index}..#{self.last_global_token_index}]"
+            )
+        return f"p.{self.page.page_number}:L{self.line_number} [basmallah]"
+
+    def clean(self) -> None:
+        super().clean()
+        if self.page_id:
+            if not self.layout_version_id:
+                self.layout_version_id = self.page.layout_version_id
+            elif self.layout_version_id != self.page.layout_version_id:
+                raise ValidationError({"page": "MushafLine.layout_version must match page.layout_version."})
+        corpus_id = self.layout_version.edition.corpus_id if self.layout_version_id else None
+
+        if self.line_type == "ayah":
+            if self.surah_id is not None:
+                raise ValidationError({"surah": "Quran text lines cannot set surah heading reference."})
+            if not self.first_token_id or not self.last_token_id:
+                raise ValidationError({"first_token": "Quran text lines require both first_token and last_token."})
+            ft = self.first_token
+            lt = self.last_token
+            if corpus_id and (ft.corpus_id != corpus_id or lt.corpus_id != corpus_id):
+                raise ValidationError({"first_token": "Line tokens must belong to the layout edition's QuranCorpus."})
+            if ft.global_token_index > lt.global_token_index:
+                raise ValidationError({"last_token": "Line last_token cannot precede first_token."})
+            self.first_global_token_index = ft.global_token_index
+            self.last_global_token_index = lt.global_token_index
+        elif self.line_type == "surah_name":
+            if not self.surah_id:
+                raise ValidationError({"surah": "Surah heading lines require a Surah reference."})
+            if corpus_id and self.surah.corpus_id != corpus_id:
+                raise ValidationError({"surah": "Surah heading must belong to the layout edition's QuranCorpus."})
+            if self.first_token_id or self.last_token_id:
+                raise ValidationError({"first_token": "Surah heading lines cannot reference QuranTokens."})
+            self.first_global_token_index = None
+            self.last_global_token_index = None
+        elif self.line_type == "basmallah":
+            if self.surah_id or self.first_token_id or self.last_token_id:
+                raise ValidationError({"line_type": "Basmallah lines cannot set surah or token endpoints."})
+            self.first_global_token_index = None
+            self.last_global_token_index = None
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        if not self._state.adding and self.pk is not None and self.layout_version.is_immutable():
+            raise ImmutableRecordError(
+                f"Cannot modify MushafLine pk={self.pk} on immutable '{self.layout_version}'."
+            )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        if self.layout_version_id and self.layout_version.is_immutable():
+            raise ImmutableRecordError(
+                f"Cannot delete MushafLine pk={self.pk} on immutable '{self.layout_version}'."
+            )
+        return super().delete(*args, **kwargs)
+
+
+class RenderProfile(models.Model):
+    """Immutable versioned compatibility contract binding corpus, script, layout, font, headers, and engine.
+
+    Flexible reading profiles do NOT require a fixed printed layout (`layout_version=NULL`).
+    Printed fixed-page profiles require a validated matching `MushafLayoutVersion`.
+    """
+
+    READING_MODES = [
+        ("printed_fixed_page", "Printed Fixed-Page Mushaf"),
+        ("flexible_reflow", "Flexible Responsive Reading"),
+    ]
+    RENDERING_ENGINES = [
+        ("dk_opentype_jalt_basm", "Advanced Digital Khatt V2 OpenType (basm + safe jalt, no shr)"),
+        ("flexible_unicode_flow", "Flexible Unicode Responsive Flow"),
+        ("qpc_v2_page_font_research", "QPC V2 Page-Font Research Renderer (Private Comparison Only)"),
+    ]
+    VALIDATION_STATES = [
+        ("staged", "Staged"),
+        ("validated", "Validated"),
+        ("failed", "Failed"),
+    ]
+    IMMUTABLE_WHEN_VALIDATED_FIELDS = (
+        "code",
+        "version",
+        "corpus_id",
+        "reading_mode",
+        "script_variant_id",
+        "layout_version_id",
+        "font_pack_id",
+        "surah_header_pack_id",
+        "juz_header_pack_id",
+        "rendering_engine",
+        "algorithm_version",
+        "required_assets_json",
+        "renderer_config_json",
+        "is_private_research_only",
+        "profile_sha256",
+    )
+
+    id = models.BigAutoField(primary_key=True)
+    code = models.SlugField(max_length=64, db_index=True)
+    version = models.CharField(max_length=64)
+    display_name = models.CharField(max_length=140)
+    corpus = models.ForeignKey(QuranCorpus, on_delete=models.PROTECT, related_name="render_profiles")
+    reading_mode = models.CharField(max_length=24, choices=READING_MODES, db_index=True)
+    script_variant = models.ForeignKey(
+        ScriptVariant,
+        on_delete=models.PROTECT,
+        related_name="render_profiles",
+    )
+    layout_version = models.ForeignKey(
+        MushafLayoutVersion,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="render_profiles",
+    )
+    font_pack = models.ForeignKey(
+        AssetPack,
+        on_delete=models.PROTECT,
+        related_name="font_render_profiles",
+    )
+    surah_header_pack = models.ForeignKey(
+        AssetPack,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="surah_header_render_profiles",
+    )
+    juz_header_pack = models.ForeignKey(
+        AssetPack,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="juz_header_render_profiles",
+    )
+    rendering_engine = models.CharField(max_length=40, choices=RENDERING_ENGINES, db_index=True)
+    algorithm_version = models.CharField(max_length=40)
+    required_assets_json = models.JSONField(default=list, blank=True)
+    renderer_config_json = models.JSONField(default=dict, blank=True)
+    is_private_research_only = models.BooleanField(default=False, db_index=True)
+    distribution_eligible = models.BooleanField(default=False, db_index=True)
+    validation_status = models.CharField(
+        max_length=16,
+        choices=VALIDATION_STATES,
+        default="staged",
+        db_index=True,
+    )
+    is_active = models.BooleanField(default=False, db_index=True)
+    profile_sha256 = models.CharField(max_length=64, blank=True, default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = RenderProfileQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["corpus_id", "code", "-created_at", "id"]
+        verbose_name = "Render Profile"
+        verbose_name_plural = "Render Profiles"
+        constraints = [
+            UniqueConstraint(fields=["corpus", "code", "version"], name="uq_render_profile_corpus_code_ver"),
+            UniqueConstraint(
+                fields=["corpus", "code"],
+                condition=Q(is_active=True),
+                name="uq_render_profile_single_active",
+            ),
+            CheckConstraint(condition=~Q(version="") & ~Q(algorithm_version=""), name="ck_rprof_ver_nonempty"),
+            CheckConstraint(
+                condition=Q(reading_mode__in=["printed_fixed_page", "flexible_reflow"]),
+                name="ck_rprof_mode_valid",
+            ),
+            CheckConstraint(
+                condition=(
+                    (Q(reading_mode="flexible_reflow") & Q(layout_version__isnull=True))
+                    | (Q(reading_mode="printed_fixed_page") & Q(layout_version__isnull=False))
+                ),
+                name="ck_rprof_mode_layout_binding",
+            ),
+            CheckConstraint(
+                condition=Q(is_private_research_only=False) | Q(distribution_eligible=False),
+                name="ck_rprof_private_not_distributable",
+            ),
+            CheckConstraint(
+                condition=~Q(validation_status="validated") | ~Q(profile_sha256=""),
+                name="ck_rprof_validated_has_digest",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.code}@{self.version} [{self.rendering_engine}]"
+
+    def is_pinned_in_locked_release(self) -> bool:
+        if self.pk is None:
+            return False
+        return self.release_pins.filter(release__status__in=ContentRelease.LOCKED_STATUSES).exists()
+
+    def is_immutable(self) -> bool:
+        return self.validation_status == "validated" or self.is_pinned_in_locked_release()
+
+    def build_inputs_snapshot(self) -> dict:
+        """Return deterministic snapshot of all compatibility inputs, assets, and attribution metadata."""
+        def _pack_snapshot(pack: AssetPack | None) -> dict | None:
+            if pack is None:
+                return None
+            sv = pack.source_version
+            return {
+                "pack_code": pack.code,
+                "asset_pack_id": pack.id,
+                "version": pack.version,
+                "asset_kind": pack.asset_kind,
+                "pack_tier": pack.pack_tier,
+                "manifest_sha256": pack.manifest_sha256,
+                "file_count": pack.file_count,
+                "total_raw_bytes": pack.total_raw_bytes,
+                "total_transfer_bytes": pack.total_transfer_bytes,
+                "distribution_approved": pack.distribution_approved,
+                "source_resource_code": sv.resource.code,
+                "source_version_label": sv.version_label,
+                "license_name": sv.license_name,
+                "required_attribution": sv.required_attribution,
+                "rights_status": sv.rights_status,
+                "rights_cleared": sv.rights_cleared,
+                "files": [
+                    {
+                        "relative_path": af.relative_path,
+                        "media_type": af.media_type,
+                        "byte_length": af.byte_length,
+                        "sha256": af.sha256,
+                    }
+                    for af in pack.files.order_by("relative_path")
+                ],
+            }
+
+        sv_script = self.script_variant.source_version
+        layout_snap = None
+        if self.layout_version_id:
+            lv = self.layout_version
+            layout_snap = {
+                "edition_code": lv.edition.code,
+                "layout_version_id": lv.id,
+                "version": lv.version,
+                "layout_source_sha256": lv.layout_source_sha256,
+                "content_sha256": lv.content_sha256,
+                "page_count": lv.page_count,
+                "line_count": lv.line_count,
+                "covered_token_count": lv.covered_token_count,
+                "distribution_eligible": lv.distribution_eligible,
+                "attribution": lv.snapshot_attribution(),
+            }
+
+        compat = ScriptFontCompatibility.objects.filter(
+            script_variant_id=self.script_variant_id,
+            font_pack_id=self.font_pack_id,
+        ).first()
+
+        return {
+            "profile_code": self.code,
+            "version": self.version,
+            "corpus_code": self.corpus.code,
+            "reading_mode": self.reading_mode,
+            "rendering_engine": self.rendering_engine,
+            "algorithm_version": self.algorithm_version,
+            "is_private_research_only": self.is_private_research_only,
+            "script_variant": {
+                "script_code": self.script_variant.code,
+                "script_variant_id": self.script_variant_id,
+                "version": self.script_variant.version,
+                "encoding_kind": self.script_variant.encoding_kind,
+                "unicode_policy": self.script_variant.unicode_policy,
+                "content_sha256": self.script_variant.content_sha256,
+                "distribution_eligible": self.script_variant.distribution_eligible,
+                "source_resource_code": sv_script.resource.code,
+                "source_version_label": sv_script.version_label,
+                "required_attribution": sv_script.required_attribution,
+                "rights_status": sv_script.rights_status,
+                "rights_cleared": sv_script.rights_cleared,
+            },
+            "layout_version": layout_snap,
+            "font_pack": _pack_snapshot(self.font_pack),
+            "surah_header_pack": _pack_snapshot(self.surah_header_pack),
+            "juz_header_pack": _pack_snapshot(self.juz_header_pack),
+            "script_font_compatibility": (
+                {
+                    "compatibility_status": compat.compatibility_status,
+                    "cmap_coverage_passed": compat.cmap_coverage_passed,
+                    "missing_codepoints_count": compat.missing_codepoints_count,
+                    "pages_checked": compat.pages_checked,
+                    "shaping_verified": compat.shaping_verified,
+                    "distribution_eligible": compat.distribution_eligible,
+                }
+                if compat
+                else None
+            ),
+            "required_assets": self.required_assets_json,
+            "renderer_config": self.renderer_config_json,
+        }
+
+    def clean(self) -> None:
+        super().clean()
+        if self.reading_mode == "flexible_reflow" and self.layout_version_id is not None:
+            raise ValidationError(
+                {"layout_version": "Flexible reading profiles must not bind a fixed printed MushafLayoutVersion."}
+            )
+        if self.reading_mode == "printed_fixed_page" and self.layout_version_id is None:
+            raise ValidationError(
+                {"layout_version": "Printed fixed-page profiles require a MushafLayoutVersion."}
+            )
+        if self.script_variant_id and self.corpus_id:
+            if self.script_variant.corpus_id != self.corpus_id:
+                raise ValidationError({"script_variant": "ScriptVariant must belong to the same QuranCorpus."})
+        if self.layout_version_id and self.corpus_id:
+            if self.layout_version.edition.corpus_id != self.corpus_id:
+                raise ValidationError({"layout_version": "MushafLayoutVersion must belong to the same QuranCorpus."})
+        if self.font_pack_id:
+            if self.font_pack.asset_kind != "font_binary":
+                raise ValidationError({"font_pack": "RenderProfile.font_pack must have asset_kind='font_binary'."})
+            if self.font_pack.source_version.rights_status == "blocked_do_not_ship":
+                raise ValidationError({"font_pack": "Blocked font assets cannot be bound to a RenderProfile."})
+        for hdr_field in ("surah_header_pack", "juz_header_pack"):
+            hdr = getattr(self, hdr_field, None)
+            if hdr is not None:
+                if hdr.asset_kind != "header_asset":
+                    raise ValidationError({hdr_field: f"{hdr_field} must have asset_kind='header_asset'."})
+                if hdr.source_version.rights_status == "blocked_do_not_ship":
+                    raise ValidationError({hdr_field: f"Blocked header asset '{hdr.code}' is permanently excluded."})
+        if self.script_variant_id and self.font_pack_id:
+            compat = ScriptFontCompatibility.objects.filter(
+                script_variant_id=self.script_variant_id,
+                font_pack_id=self.font_pack_id,
+                compatibility_status="compatible",
+                cmap_coverage_passed=True,
+                missing_codepoints_count=0,
+            ).first()
+            if compat is None:
+                raise ValidationError(
+                    {
+                        "font_pack": (
+                            f"Font pack '{self.font_pack}' is not verified compatible (0 missing glyphs) "
+                            f"with ScriptVariant '{self.script_variant}'."
+                        )
+                    }
+                )
+        if self.rendering_engine == "flexible_unicode_flow":
+            if self.reading_mode != "flexible_reflow":
+                raise ValidationError({"reading_mode": "flexible_unicode_flow requires reading_mode='flexible_reflow'."})
+            if self.script_variant_id and not self.script_variant.is_semantic_unicode:
+                raise ValidationError({"script_variant": "Flexible Unicode reader requires a semantic Unicode script."})
+        if self.rendering_engine == "qpc_v2_page_font_research":
+            if not self.is_private_research_only:
+                raise ValidationError(
+                    {"is_private_research_only": "QPC V2 research renderer must be marked is_private_research_only=True."}
+                )
+        if self.is_private_research_only and self.distribution_eligible:
+            raise ValidationError(
+                {"distribution_eligible": "Private research profiles cannot be marked distribution_eligible=True."}
+            )
+        if self.distribution_eligible:
+            if self.script_variant_id and not self.script_variant.distribution_eligible:
+                raise ValidationError(
+                    {"distribution_eligible": "ScriptVariant is not distribution_eligible."}
+                )
+            if self.font_pack_id and not self.font_pack.distribution_approved:
+                raise ValidationError(
+                    {"distribution_eligible": "Font AssetPack is not distribution_approved."}
+                )
+            if self.layout_version_id and not self.layout_version.distribution_eligible:
+                raise ValidationError(
+                    {"distribution_eligible": "MushafLayoutVersion is not distribution_eligible."}
+                )
+            for hdr_field in ("surah_header_pack", "juz_header_pack"):
+                hdr = getattr(self, hdr_field, None)
+                if hdr is not None and not hdr.distribution_approved:
+                    raise ValidationError(
+                        {"distribution_eligible": f"{hdr_field} '{hdr}' is not distribution_approved."}
+                    )
+
+    def save(self, *args, **kwargs):
+        self.clean()
+        if not self._state.adding and self.pk is not None:
+            existing = type(self).objects.filter(pk=self.pk).first()
+            if existing is not None and existing.is_immutable():
+                for field_name in self.IMMUTABLE_WHEN_VALIDATED_FIELDS:
+                    if getattr(existing, field_name) != getattr(self, field_name):
+                        raise ImmutableRecordError(
+                            f"RenderProfile.{field_name} is immutable once validated or pinned "
+                            f"(attempted change on '{existing}')."
+                        )
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        if self.is_immutable():
+            raise ImmutableRecordError(
+                f"Cannot delete validated or release-pinned RenderProfile '{self}'."
+            )
+        return super().delete(*args, **kwargs)
+
+
+class ContentReleaseMushafLayout(_LockedReleasePinMixin, models.Model):
+    """Explicit frozen MushafLayoutVersion pin for a ContentRelease."""
+
+    id = models.BigAutoField(primary_key=True)
+    release = models.ForeignKey(
+        ContentRelease,
+        on_delete=models.PROTECT,
+        related_name="mushaf_layout_pins",
+    )
+    layout_version = models.ForeignKey(
+        MushafLayoutVersion,
+        on_delete=models.PROTECT,
+        related_name="release_pins",
+    )
+    edition_code = models.SlugField(max_length=64, blank=True, default="")
+    pinned_layout_version = models.CharField(max_length=64, blank=True, default="")
+    pinned_layout_source_sha256 = models.CharField(max_length=64, blank=True, default="")
+    pinned_content_sha256 = models.CharField(max_length=64, blank=True, default="")
+    pinned_page_count = models.PositiveSmallIntegerField(default=0)
+    pinned_line_count = models.PositiveIntegerField(default=0)
+    pinned_covered_token_count = models.PositiveIntegerField(default=0)
+    pinned_distribution_eligible = models.BooleanField(default=False)
+    pinned_attribution_json = models.JSONField(default=dict, blank=True)
+    pinned_at = models.DateTimeField(auto_now_add=True)
+
+    objects = LockedReleasePinQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["release_id", "edition_code"]
+        verbose_name = "Release Mushaf Layout Pin"
+        verbose_name_plural = "Release Mushaf Layout Pins"
+        constraints = [
+            UniqueConstraint(
+                fields=["release", "edition_code"],
+                name="uq_release_one_layout_per_edition",
+            ),
+            UniqueConstraint(
+                fields=["release", "layout_version"],
+                name="uq_release_mushaf_layout_pin",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.release.release_id} -> {self.layout_version}"
+
+    def clean(self) -> None:
+        super().clean()
+        if self.release_id and self.layout_version_id:
+            if self.release.corpus_id != self.layout_version.edition.corpus_id:
+                raise ValidationError(
+                    {"layout_version": "MushafLayoutVersion corpus must match ContentRelease corpus."}
+                )
+        if self.layout_version_id and self.edition_code and self.edition_code != self.layout_version.edition.code:
+            raise ValidationError({"edition_code": "edition_code must match layout_version.edition.code."})
+
+    def save(self, *args, **kwargs):
+        self._assert_release_mutable("modify")
+        if self.layout_version_id:
+            if not self.edition_code:
+                self.edition_code = self.layout_version.edition.code
+            self.clean()
+            if self._state.adding:
+                if not self.pinned_layout_version:
+                    self.pinned_layout_version = self.layout_version.version
+                if not self.pinned_layout_source_sha256:
+                    self.pinned_layout_source_sha256 = self.layout_version.layout_source_sha256
+                if not self.pinned_content_sha256:
+                    self.pinned_content_sha256 = self.layout_version.content_sha256
+                if not self.pinned_page_count:
+                    self.pinned_page_count = self.layout_version.page_count
+                if not self.pinned_line_count:
+                    self.pinned_line_count = self.layout_version.line_count
+                if not self.pinned_covered_token_count:
+                    self.pinned_covered_token_count = self.layout_version.covered_token_count
+                if "pinned_distribution_eligible" not in kwargs.get("update_fields", ()):
+                    self.pinned_distribution_eligible = (
+                        self.pinned_distribution_eligible or self.layout_version.distribution_eligible
+                    )
+                if not self.pinned_attribution_json:
+                    self.pinned_attribution_json = self.layout_version.snapshot_attribution()
+        super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        self._assert_release_mutable("delete")
+        return super().delete(*args, **kwargs)
+
+
+class ContentReleaseRenderProfile(_LockedReleasePinMixin, models.Model):
+    """Explicit frozen RenderProfile pin for a ContentRelease."""
+
+    id = models.BigAutoField(primary_key=True)
+    release = models.ForeignKey(
+        ContentRelease,
+        on_delete=models.PROTECT,
+        related_name="render_profile_pins",
+    )
+    render_profile = models.ForeignKey(
+        RenderProfile,
+        on_delete=models.PROTECT,
+        related_name="release_pins",
+    )
+    profile_code = models.SlugField(max_length=64, blank=True, default="")
+    pinned_profile_version = models.CharField(max_length=64, blank=True, default="")
+    pinned_reading_mode = models.CharField(max_length=24, blank=True, default="")
+    pinned_rendering_engine = models.CharField(max_length=40, blank=True, default="")
+    pinned_algorithm_version = models.CharField(max_length=40, blank=True, default="")
+    pinned_profile_sha256 = models.CharField(max_length=64, blank=True, default="")
+    pinned_distribution_eligible = models.BooleanField(default=False)
+    pinned_inputs_snapshot_json = models.JSONField(default=dict, blank=True)
+    pinned_at = models.DateTimeField(auto_now_add=True)
+
+    objects = LockedReleasePinQuerySet.as_manager()
+
+    class Meta:
+        ordering = ["release_id", "profile_code"]
+        verbose_name = "Release Render Profile Pin"
+        verbose_name_plural = "Release Render Profile Pins"
+        constraints = [
+            UniqueConstraint(
+                fields=["release", "profile_code"],
+                name="uq_release_one_version_per_render_profile",
+            ),
+            UniqueConstraint(
+                fields=["release", "render_profile"],
+                name="uq_release_render_profile_pin",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.release.release_id} -> {self.render_profile}"
+
+    def clean(self) -> None:
+        super().clean()
+        if self.release_id and self.render_profile_id:
+            if self.release.corpus_id != self.render_profile.corpus_id:
+                raise ValidationError(
+                    {"render_profile": "RenderProfile corpus must match ContentRelease corpus."}
+                )
+        if self.render_profile_id and self.profile_code and self.profile_code != self.render_profile.code:
+            raise ValidationError({"profile_code": "profile_code must match render_profile.code."})
+
+    def save(self, *args, **kwargs):
+        self._assert_release_mutable("modify")
+        if self.render_profile_id:
+            if not self.profile_code:
+                self.profile_code = self.render_profile.code
+            self.clean()
+            if self._state.adding:
+                if not self.pinned_profile_version:
+                    self.pinned_profile_version = self.render_profile.version
+                if not self.pinned_reading_mode:
+                    self.pinned_reading_mode = self.render_profile.reading_mode
+                if not self.pinned_rendering_engine:
+                    self.pinned_rendering_engine = self.render_profile.rendering_engine
+                if not self.pinned_algorithm_version:
+                    self.pinned_algorithm_version = self.render_profile.algorithm_version
+                if not self.pinned_inputs_snapshot_json:
+                    self.pinned_inputs_snapshot_json = self.render_profile.build_inputs_snapshot()
+                if not self.pinned_profile_sha256:
+                    self.pinned_profile_sha256 = (
+                        self.render_profile.profile_sha256
+                        or canonical_json_sha256(self.pinned_inputs_snapshot_json)
+                    )
+                if "pinned_distribution_eligible" not in kwargs.get("update_fields", ()):
+                    self.pinned_distribution_eligible = (
+                        self.pinned_distribution_eligible or self.render_profile.distribution_eligible
+                    )
         super().save(*args, **kwargs)
 
     def delete(self, *args, **kwargs):

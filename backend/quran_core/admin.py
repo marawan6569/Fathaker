@@ -1,4 +1,4 @@
-"""Foundational, Phase 2, and Phase 3 Django Admin registrations with immutability and editorial safeguards."""
+"""Foundational, Phase 2, Phase 3, and Phase 4 Django Admin registrations with immutability safeguards."""
 
 from __future__ import annotations
 
@@ -17,11 +17,17 @@ from .models import (
     ContentRelease,
     ContentReleaseAssetPack,
     ContentReleaseCorrection,
+    ContentReleaseMushafLayout,
     ContentReleaseMutashabihat,
+    ContentReleaseRenderProfile,
     ContentReleaseScriptVariant,
     ContentReleaseSearchProfile,
     ContentReleaseSourceVersion,
     EditorialCorrection,
+    MushafEdition,
+    MushafLayoutVersion,
+    MushafLine,
+    MushafPage,
     MutashabihatOccurrence,
     MutashabihatPhrase,
     QuranCorpus,
@@ -29,6 +35,7 @@ from .models import (
     QuranToken,
     RawSourceRecord,
     ReleaseChannel,
+    RenderProfile,
     ScriptFontCompatibility,
     ScriptVariant,
     SearchProfileVersion,
@@ -527,6 +534,41 @@ class ContentReleaseMutashabihatInline(_LockedReleaseInlineMixin, admin.TabularI
     exclude = ("pinned_relationships_json",)
 
 
+class ContentReleaseMushafLayoutInline(_LockedReleaseInlineMixin, admin.TabularInline):
+    model = ContentReleaseMushafLayout
+    extra = 0
+    raw_id_fields = ("layout_version",)
+    readonly_fields = (
+        "edition_code",
+        "pinned_layout_version",
+        "pinned_layout_source_sha256",
+        "pinned_content_sha256",
+        "pinned_page_count",
+        "pinned_line_count",
+        "pinned_covered_token_count",
+        "pinned_distribution_eligible",
+        "pinned_at",
+    )
+    exclude = ("pinned_attribution_json",)
+
+
+class ContentReleaseRenderProfileInline(_LockedReleaseInlineMixin, admin.TabularInline):
+    model = ContentReleaseRenderProfile
+    extra = 0
+    raw_id_fields = ("render_profile",)
+    readonly_fields = (
+        "profile_code",
+        "pinned_profile_version",
+        "pinned_reading_mode",
+        "pinned_rendering_engine",
+        "pinned_algorithm_version",
+        "pinned_profile_sha256",
+        "pinned_distribution_eligible",
+        "pinned_at",
+    )
+    exclude = ("pinned_inputs_snapshot_json",)
+
+
 @admin.register(ContentRelease)
 class ContentReleaseAdmin(admin.ModelAdmin):
     list_display = (
@@ -550,6 +592,8 @@ class ContentReleaseAdmin(admin.ModelAdmin):
         ContentReleaseScriptVariantInline,
         ContentReleaseSearchProfileInline,
         ContentReleaseMutashabihatInline,
+        ContentReleaseMushafLayoutInline,
+        ContentReleaseRenderProfileInline,
     ]
     list_per_page = 50
 
@@ -1873,3 +1917,322 @@ class MutashabihatOccurrenceAdmin(admin.ModelAdmin):
                 o, reviewer_user=user, reason=rsn, supporting_evidence=ev
             ),
         )
+
+
+
+# =====================================================================
+# PHASE 4 — MUSHAF EDITION, SHARED LAYOUT & RENDER PROFILE ADMIN
+# =====================================================================
+
+
+@admin.register(MushafEdition)
+class MushafEditionAdmin(admin.ModelAdmin):
+    list_display = (
+        "code",
+        "corpus",
+        "name_arabic",
+        "name_english",
+        "expected_page_count",
+        "nominal_lines_per_page",
+        "is_default",
+        "created_at",
+    )
+    list_filter = ("corpus", "is_default")
+    search_fields = ("code", "name_arabic", "name_english", "source_attribution")
+    list_select_related = ("corpus",)
+    readonly_fields = ("created_at",)
+    list_per_page = 50
+
+
+@admin.register(MushafLayoutVersion)
+class MushafLayoutVersionAdmin(admin.ModelAdmin):
+    list_display = (
+        "edition",
+        "version",
+        "validation_status",
+        "is_active",
+        "page_count",
+        "line_count",
+        "ayah_line_count",
+        "surah_heading_count",
+        "basmallah_line_count",
+        "covered_token_count",
+        "distribution_eligible",
+        "short_content_sha",
+    )
+    list_filter = ("edition", "validation_status", "is_active", "distribution_eligible")
+    search_fields = ("edition__code", "version", "layout_source_sha256", "content_sha256")
+    list_select_related = ("edition", "edition__corpus", "source_version", "import_batch")
+    raw_id_fields = ("source_version", "import_batch")
+    filter_horizontal = ("equivalent_source_versions",)
+    list_per_page = 50
+
+    @admin.display(description="Content SHA-256")
+    def short_content_sha(self, obj: MushafLayoutVersion) -> str:
+        return obj.content_sha256[:16] if obj.content_sha256 else "—"
+
+    def get_readonly_fields(self, request, obj=None):
+        base = [
+            "created_at",
+            "layout_source_sha256",
+            "content_sha256",
+            "page_count",
+            "line_count",
+            "ayah_line_count",
+            "surah_heading_count",
+            "basmallah_line_count",
+            "covered_token_count",
+            "source_info_json",
+            "validation_report_json",
+        ]
+        if obj is not None and obj.is_immutable():
+            return base + ["edition", "version", "source_version", "import_batch", "validation_status"]
+        return base
+
+    def has_delete_permission(self, request, obj=None):
+        if obj is not None and obj.is_immutable():
+            return False
+        return super().has_delete_permission(request, obj=obj)
+
+
+@admin.register(MushafPage)
+class MushafPageAdmin(admin.ModelAdmin):
+    list_display = (
+        "page_number",
+        "layout_version",
+        "line_count",
+        "first_ayah_key",
+        "last_ayah_key",
+        "token_span",
+        "primary_juz",
+        "primary_hizb",
+        "primary_rub",
+    )
+    list_filter = ("layout_version", "line_count", "primary_juz")
+    search_fields = (
+        "page_number",
+        "first_ayah__verse_key",
+        "last_ayah__verse_key",
+        "first_token__location",
+        "last_token__location",
+        "layout_version__edition__code",
+    )
+    list_select_related = (
+        "layout_version",
+        "layout_version__edition",
+        "first_ayah",
+        "last_ayah",
+        "first_token",
+        "last_token",
+    )
+    raw_id_fields = ("layout_version", "first_token", "last_token", "first_ayah", "last_ayah")
+    list_per_page = 50
+
+    @admin.display(description="First Ayah", ordering="first_ayah__number_in_corpus")
+    def first_ayah_key(self, obj: MushafPage) -> str:
+        return obj.first_ayah.verse_key if obj.first_ayah_id else "—"
+
+    @admin.display(description="Last Ayah", ordering="last_ayah__number_in_corpus")
+    def last_ayah_key(self, obj: MushafPage) -> str:
+        return obj.last_ayah.verse_key if obj.last_ayah_id else "—"
+
+    @admin.display(description="Token Span")
+    def token_span(self, obj: MushafPage) -> str:
+        if obj.first_global_token_index and obj.last_global_token_index:
+            return f"#{obj.first_global_token_index}..#{obj.last_global_token_index}"
+        return "—"
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(MushafLine)
+class MushafLineAdmin(admin.ModelAdmin):
+    list_display = (
+        "page_num",
+        "line_number",
+        "line_type",
+        "is_centered",
+        "surah_heading",
+        "token_range_display",
+        "layout_version",
+    )
+    list_filter = ("layout_version", "line_type", "is_centered", "page__primary_juz")
+    search_fields = (
+        "page__page_number",
+        "line_number",
+        "surah__surah_number",
+        "surah__name_arabic",
+        "first_token__location",
+        "last_token__location",
+        "first_token__ayah__verse_key",
+        "last_token__ayah__verse_key",
+    )
+    list_select_related = (
+        "layout_version",
+        "layout_version__edition",
+        "page",
+        "surah",
+        "first_token",
+        "last_token",
+    )
+    raw_id_fields = ("layout_version", "page", "first_token", "last_token", "surah")
+    list_per_page = 50
+    show_full_result_count = False
+
+    @admin.display(description="Page", ordering="page__page_number")
+    def page_num(self, obj: MushafLine) -> int:
+        return obj.page.page_number
+
+    @admin.display(description="Surah Heading")
+    def surah_heading(self, obj: MushafLine) -> str:
+        if obj.surah_id:
+            return f"{obj.surah.surah_number}. {obj.surah.name_arabic}"
+        return "—"
+
+    @admin.display(description="Token Range")
+    def token_range_display(self, obj: MushafLine) -> str:
+        if obj.first_token_id and obj.last_token_id:
+            return (
+                f"{obj.first_token.location}..{obj.last_token.location} "
+                f"(#{obj.first_global_token_index}..#{obj.last_global_token_index})"
+            )
+        return "—"
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(RenderProfile)
+class RenderProfileAdmin(admin.ModelAdmin):
+    list_display = (
+        "code",
+        "version",
+        "reading_mode",
+        "rendering_engine",
+        "algorithm_version",
+        "script_variant",
+        "layout_version",
+        "font_pack",
+        "is_private_research_only",
+        "distribution_eligible",
+        "validation_status",
+        "is_active",
+    )
+    list_filter = (
+        "corpus",
+        "reading_mode",
+        "rendering_engine",
+        "validation_status",
+        "is_private_research_only",
+        "distribution_eligible",
+        "is_active",
+    )
+    search_fields = ("code", "version", "display_name", "algorithm_version", "profile_sha256")
+    list_select_related = (
+        "corpus",
+        "script_variant",
+        "layout_version",
+        "layout_version__edition",
+        "font_pack",
+        "surah_header_pack",
+        "juz_header_pack",
+    )
+    raw_id_fields = ("script_variant", "layout_version", "font_pack", "surah_header_pack", "juz_header_pack")
+    list_per_page = 50
+
+    def get_readonly_fields(self, request, obj=None):
+        base = ["created_at", "profile_sha256", "required_assets_json", "renderer_config_json"]
+        if obj is not None and obj.is_immutable():
+            return base + [
+                "code",
+                "version",
+                "corpus",
+                "reading_mode",
+                "script_variant",
+                "layout_version",
+                "font_pack",
+                "surah_header_pack",
+                "juz_header_pack",
+                "rendering_engine",
+                "algorithm_version",
+                "is_private_research_only",
+                "validation_status",
+            ]
+        return base
+
+    def has_delete_permission(self, request, obj=None):
+        if obj is not None and obj.is_immutable():
+            return False
+        return super().has_delete_permission(request, obj=obj)
+
+
+@admin.register(ContentReleaseMushafLayout)
+class ContentReleaseMushafLayoutAdmin(admin.ModelAdmin):
+    list_display = (
+        "release",
+        "edition_code",
+        "pinned_layout_version",
+        "pinned_page_count",
+        "pinned_line_count",
+        "pinned_covered_token_count",
+        "pinned_distribution_eligible",
+        "pinned_at",
+    )
+    list_filter = ("edition_code", "pinned_distribution_eligible")
+    search_fields = ("release__release_id", "edition_code", "pinned_layout_version", "pinned_content_sha256")
+    list_select_related = ("release", "layout_version", "layout_version__edition")
+    raw_id_fields = ("release", "layout_version")
+    readonly_fields = (
+        "edition_code",
+        "pinned_layout_version",
+        "pinned_layout_source_sha256",
+        "pinned_content_sha256",
+        "pinned_page_count",
+        "pinned_line_count",
+        "pinned_covered_token_count",
+        "pinned_distribution_eligible",
+        "pinned_attribution_json",
+        "pinned_at",
+    )
+
+
+@admin.register(ContentReleaseRenderProfile)
+class ContentReleaseRenderProfileAdmin(admin.ModelAdmin):
+    list_display = (
+        "release",
+        "profile_code",
+        "pinned_profile_version",
+        "pinned_reading_mode",
+        "pinned_rendering_engine",
+        "pinned_algorithm_version",
+        "pinned_distribution_eligible",
+        "pinned_at",
+    )
+    list_filter = ("pinned_reading_mode", "pinned_rendering_engine", "pinned_distribution_eligible")
+    search_fields = ("release__release_id", "profile_code", "pinned_profile_version", "pinned_profile_sha256")
+    list_select_related = ("release", "render_profile")
+    raw_id_fields = ("release", "render_profile")
+    readonly_fields = (
+        "profile_code",
+        "pinned_profile_version",
+        "pinned_reading_mode",
+        "pinned_rendering_engine",
+        "pinned_algorithm_version",
+        "pinned_profile_sha256",
+        "pinned_distribution_eligible",
+        "pinned_inputs_snapshot_json",
+        "pinned_at",
+    )

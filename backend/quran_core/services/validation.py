@@ -671,6 +671,67 @@ def validate_release_integrity(
                 )
                 break
 
+    layout_pins = list(
+        release.mushaf_layout_pins.select_related(
+            "layout_version", "layout_version__edition", "layout_version__source_version"
+        )
+    )
+    for lpin in layout_pins:
+        lv = lpin.layout_version
+        if lv.edition.corpus_id != release.corpus_id:
+            add_err(
+                "RELEASE_MUSHAF_LAYOUT_CORPUS_MISMATCH",
+                f"MushafLayoutVersion {lv} belongs to a different corpus than release '{release.release_id}'.",
+            )
+        if lv.validation_status != "validated":
+            add_err(
+                "RELEASE_MUSHAF_LAYOUT_NOT_VALIDATED",
+                f"MushafLayoutVersion {lv} is not validated ({lv.validation_status}).",
+            )
+        if lpin.pinned_content_sha256 != lv.content_sha256:
+            add_err(
+                "RELEASE_MUSHAF_LAYOUT_DIGEST_MISMATCH",
+                f"MushafLayoutVersion pin {lpin.pk} content digest differs from MushafLayoutVersion.",
+            )
+        if require_public_rights and (
+            not lpin.pinned_distribution_eligible or not lv.source_version.rights_cleared
+        ):
+            add_err(
+                "RELEASE_MUSHAF_LAYOUT_RIGHTS_UNRESOLVED",
+                f"MushafLayoutVersion {lv} is not cleared for public distribution.",
+            )
+
+    render_profile_pins = list(
+        release.render_profile_pins.select_related(
+            "render_profile",
+            "render_profile__script_variant",
+            "render_profile__font_pack",
+            "render_profile__layout_version",
+        )
+    )
+    for rpin in render_profile_pins:
+        rp = rpin.render_profile
+        if rp.corpus_id != release.corpus_id:
+            add_err(
+                "RELEASE_RENDER_PROFILE_CORPUS_MISMATCH",
+                f"RenderProfile {rp} belongs to a different corpus than release '{release.release_id}'.",
+            )
+        if rp.validation_status != "validated":
+            add_err(
+                "RELEASE_RENDER_PROFILE_NOT_VALIDATED",
+                f"RenderProfile {rp} is not validated ({rp.validation_status}).",
+            )
+        if rpin.pinned_profile_sha256 != rp.profile_sha256:
+            add_err(
+                "RELEASE_RENDER_PROFILE_DIGEST_MISMATCH",
+                f"RenderProfile pin {rpin.pk} profile digest differs from RenderProfile.",
+            )
+        if require_public_rights and (rp.is_private_research_only or not rpin.pinned_distribution_eligible):
+            add_err(
+                "RELEASE_RENDER_PROFILE_NOT_PUBLIC_ELIGIBLE",
+                f"RenderProfile {rp} is restricted/private or lacks public distribution clearance.",
+            )
+
     corpus_report = None
     if validate_corpus:
         corpus_report = validate_corpus_integrity(
@@ -705,6 +766,8 @@ def validate_release_integrity(
             "script_variants": len(script_pins),
             "search_profiles": len(search_pins),
             "mutashabihat_datasets": len(mutashabihat_pins),
+            "mushaf_layouts": len(layout_pins),
+            "render_profiles": len(render_profile_pins),
         },
         "corpus_validation": corpus_report,
         "error_count": len(errors),
