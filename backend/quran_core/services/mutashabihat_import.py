@@ -810,7 +810,7 @@ def import_mutashabihat_dataset(
                         occ_anomalies.append("exact_duplicate_occurrence")
                         match_kind = "exact_duplicate"
                         jacc = None
-                        o_status = "needs_review"
+                        o_status = "duplicate_quarantined"
                     elif not occ_valid:
                         stats["oob_occurrence_ranges"] += 1
                         if wt == occ_end_pos:
@@ -1020,7 +1020,7 @@ def import_mutashabihat_dataset(
             rows = occs_by_pid.get(p.id, [])
             norm_rows = [
                 r for r in rows
-                if r[2] and not r[3] and r[4] not in {"rejected", "excluded", "blocked", "superseded"}
+                if r[2] and not r[3] and r[4] not in {"rejected", "excluded", "duplicate_quarantined", "blocked", "superseded"}
             ]
             appr_rows = [r for r in rows if r[2] and not r[3] and r[4] == "approved"]
             p.raw_occurrence_count = len(rows)
@@ -1048,6 +1048,14 @@ def import_mutashabihat_dataset(
 
         stats["raw_occurrences_imported"] = len(occ_staging_meta)
         stats["distinct_referenced_ayahs_in_phrases"] = len(referenced_ayah_keys)
+        stats["valid_distinct_occurrences_on_valid_source_phrases"] = sum(
+            1 for om in occ_staging_meta
+            if om["occ_valid"] and not om["is_dup"] and om["phrase"].source_range_valid
+        )
+        stats["valid_distinct_occurrences_on_blocked_source_phrases"] = sum(
+            1 for om in occ_staging_meta
+            if om["occ_valid"] and not om["is_dup"] and not om["phrase"].source_range_valid
+        )
 
         summary = {
             **stats,

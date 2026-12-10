@@ -334,6 +334,7 @@ class EditorialCorrection(models.Model):
 
     ACTIONS = [
         ("confirm_source_relationship", "Confirm Source-Backed Relationship"),
+        ("verify_upstream_approval", "Record Verified Upstream Scholarly Approval"),
         ("confirm_source_range", "Confirm Authoritative Source Range"),
         ("replace_range", "Replace Word Range"),
         ("include_source_occ", "Include Omitted Source Occurrence"),
@@ -2507,13 +2508,17 @@ class MutashabihatPhraseQuerySet(models.QuerySet):
             raise ImmutableRecordError(
                 f"MutashabihatPhrase provenance field(s) ({cols}) are immutable and cannot be bulk-updated."
             )
-        if kwargs.get("review_status") == "approved" or (
-            self.GUARDED_REVIEW_KEYS.intersection(kwargs.keys())
-            and "review_status" in kwargs
+        if (
+            kwargs.get("review_status") == "approved"
+            or "approval_source" in kwargs
+            or (
+                self.GUARDED_REVIEW_KEYS.intersection(kwargs.keys())
+                and "review_status" in kwargs
+            )
         ):
             raise ImmutableRecordError(
-                "MutashabihatPhrase editorial status/range changes cannot bypass validation via bulk update; "
-                "use editorial workflow services."
+                "MutashabihatPhrase editorial status/approval provenance/range changes cannot bypass validation "
+                "via bulk update; use editorial workflow services."
             )
         return super().update(**kwargs)
 
@@ -2524,9 +2529,10 @@ class MutashabihatPhraseQuerySet(models.QuerySet):
             raise ImmutableRecordError(
                 f"MutashabihatPhrase provenance field(s) ({cols}) are immutable and cannot be bulk-updated."
             )
-        if "review_status" in fields:
+        if "review_status" in fields or "approval_source" in fields:
             raise ImmutableRecordError(
-                "MutashabihatPhrase.review_status cannot be changed via bulk_update; use editorial services."
+                "MutashabihatPhrase.review_status and approval_source cannot be changed via bulk_update; "
+                "use editorial services."
             )
         return super().bulk_update(objs, fields, batch_size=batch_size)
 
@@ -2564,12 +2570,14 @@ class MutashabihatOccurrenceQuerySet(models.QuerySet):
             raise ImmutableRecordError(
                 f"MutashabihatOccurrence provenance field(s) ({cols}) are immutable and cannot be bulk-updated."
             )
-        if kwargs.get("review_status") == "approved" or (
-            "range_valid" in kwargs and kwargs.get("range_valid") is True
+        if (
+            kwargs.get("review_status") == "approved"
+            or "approval_source" in kwargs
+            or ("range_valid" in kwargs and kwargs.get("range_valid") is True)
         ):
             raise ImmutableRecordError(
-                "MutashabihatOccurrence editorial approvals and range validity cannot bypass validation "
-                "via bulk update; use editorial workflow services."
+                "MutashabihatOccurrence editorial approvals, approval provenance, and range validity cannot bypass "
+                "validation via bulk update; use editorial workflow services."
             )
         return super().update(**kwargs)
 
@@ -2580,10 +2588,10 @@ class MutashabihatOccurrenceQuerySet(models.QuerySet):
             raise ImmutableRecordError(
                 f"MutashabihatOccurrence provenance field(s) ({cols}) are immutable and cannot be bulk-updated."
             )
-        if "review_status" in fields or "range_valid" in fields:
+        if "review_status" in fields or "range_valid" in fields or "approval_source" in fields:
             raise ImmutableRecordError(
-                "MutashabihatOccurrence.review_status and range_valid cannot be modified via bulk_update; "
-                "use editorial services."
+                "MutashabihatOccurrence.review_status, approval_source, and range_valid cannot be modified "
+                "via bulk_update; use editorial services."
             )
         return super().bulk_update(objs, fields, batch_size=batch_size)
 
@@ -2610,6 +2618,12 @@ class MutashabihatPhrase(models.Model):
         ("blocked", "Blocked (Structurally Invalid Source Range)"),
         ("superseded", "Superseded"),
     ]
+    APPROVAL_SOURCES = [
+        ("unverified", "Unverified / Imported"),
+        ("verified_upstream", "Verified Upstream Scholarly Approval"),
+        ("local_editorial", "Local Editorial / Scholarly Approval"),
+    ]
+    APPROVED_PROVENANCE_SOURCES = frozenset({"verified_upstream", "local_editorial"})
     IMMUTABLE_PROVENANCE_FIELDS = (
         "corpus_id",
         "source_version_id",
@@ -2702,6 +2716,12 @@ class MutashabihatPhrase(models.Model):
         default="staged",
         db_index=True,
     )
+    approval_source = models.CharField(
+        max_length=32,
+        choices=APPROVAL_SOURCES,
+        default="unverified",
+        db_index=True,
+    )
     reviewed_by = models.CharField(max_length=80, blank=True, default="")
     reviewed_at = models.DateTimeField(null=True, blank=True)
     review_notes = models.TextField(blank=True, default="")
@@ -2721,6 +2741,12 @@ class MutashabihatPhrase(models.Model):
         ordering = ["corpus_id", "source_version_id", "external_phrase_id"]
         verbose_name = "Mutashabihat Phrase"
         verbose_name_plural = "Mutashabihat Phrases"
+        permissions = [
+            ("review_mutashabihat", "Can perform editorial review actions on Mutashabihat phrases"),
+            ("approve_mutashabihat", "Can approve Mutashabihat phrases for publication"),
+            ("verify_upstream_mutashabihat", "Can record verified upstream scholarly approval provenance"),
+            ("view_private_mutashabihat_preview", "Can inspect private-preview staged Mutashabihat relationships"),
+        ]
         constraints = [
             UniqueConstraint(
                 fields=["corpus", "source_version", "external_phrase_id"],
@@ -2755,9 +2781,17 @@ class MutashabihatPhrase(models.Model):
                         & Q(source_start_token__isnull=False)
                         & Q(source_end_token__isnull=False)
                         & ~Q(reviewed_by="")
+                        & Q(approval_source__in=["verified_upstream", "local_editorial"])
                     )
                 ),
                 name="ck_mut_phrase_approved_requires_valid_tokens",
+            ),
+            CheckConstraint(
+                condition=(
+                    Q(review_status="approved")
+                    | Q(approval_source="unverified")
+                ),
+                name="ck_mut_phrase_unapproved_must_be_unverified",
             ),
         ]
         indexes = [
@@ -2777,9 +2811,18 @@ class MutashabihatPhrase(models.Model):
         return f"{self.corpus.code}:{self.source_version.version_label}:phrase:{self.external_phrase_id}"
 
     @property
+    def editorial_revision_number(self) -> int:
+        return self.applied_correction.revision_number if self.applied_correction_id else 0
+
+    @property
+    def editorial_revision_id(self) -> str:
+        return f"{self.public_id}@rev:{self.editorial_revision_number}"
+
+    @property
     def is_public_eligible(self) -> bool:
         return (
             self.review_status == "approved"
+            and self.approval_source in self.APPROVED_PROVENANCE_SOURCES
             and self.source_range_valid
             and self.source_start_token_id is not None
             and self.source_end_token_id is not None
@@ -2846,6 +2889,14 @@ class MutashabihatPhrase(models.Model):
                 raise ValidationError(
                     {"reviewed_by": "Explicit reviewer attribution (reviewed_by) is required to approve a phrase."}
                 )
+            if self.approval_source not in self.APPROVED_PROVENANCE_SOURCES:
+                raise ValidationError(
+                    {"approval_source": "Approved phrases must declare verified_upstream or local_editorial approval_source."}
+                )
+        elif self.approval_source != "unverified":
+            raise ValidationError(
+                {"approval_source": "Non-approved phrases must have approval_source='unverified'."}
+            )
 
     def save(self, *args, **kwargs):
         self.clean()
@@ -2879,9 +2930,16 @@ class MutashabihatOccurrence(models.Model):
         ("approved", "Approved"),
         ("rejected", "Rejected"),
         ("excluded", "Excluded"),
+        ("duplicate_quarantined", "Quarantined (Exact Duplicate)"),
         ("blocked", "Blocked (Structurally Invalid Range)"),
         ("superseded", "Superseded"),
     ]
+    APPROVAL_SOURCES = [
+        ("unverified", "Unverified / Imported"),
+        ("verified_upstream", "Verified Upstream Scholarly Approval"),
+        ("local_editorial", "Local Editorial / Scholarly Approval"),
+    ]
+    APPROVED_PROVENANCE_SOURCES = frozenset({"verified_upstream", "local_editorial"})
     MATCH_KINDS = [
         ("exact_uthmani", "Exact Uthmani Match"),
         ("exact_consonantal", "Exact Consonantal Match"),
@@ -2978,9 +3036,15 @@ class MutashabihatOccurrence(models.Model):
     anomaly_flags = models.JSONField(default=list, blank=True)
     # Editorial lifecycle & attribution
     review_status = models.CharField(
-        max_length=20,
+        max_length=24,
         choices=REVIEW_STATES,
         default="staged",
+        db_index=True,
+    )
+    approval_source = models.CharField(
+        max_length=32,
+        choices=APPROVAL_SOURCES,
+        default="unverified",
         db_index=True,
     )
     reviewed_by = models.CharField(max_length=80, blank=True, default="")
@@ -3002,6 +3066,10 @@ class MutashabihatOccurrence(models.Model):
         ordering = ["phrase_id", "ayah__number_in_corpus", "word_from", "word_to", "raw_sequence_index"]
         verbose_name = "Mutashabihat Occurrence"
         verbose_name_plural = "Mutashabihat Occurrences"
+        permissions = [
+            ("review_mutashabihat_occurrence", "Can perform editorial review actions on Mutashabihat occurrences"),
+            ("approve_mutashabihat_occurrence", "Can approve Mutashabihat occurrences for publication"),
+        ]
         constraints = [
             UniqueConstraint(
                 fields=["phrase", "ayah", "raw_sequence_index"],
@@ -3010,7 +3078,7 @@ class MutashabihatOccurrence(models.Model):
             ),
             UniqueConstraint(
                 fields=["phrase", "ayah", "word_from", "word_to"],
-                condition=Q(is_exact_duplicate=False) & ~Q(review_status__in=["rejected", "excluded", "superseded"]),
+                condition=Q(is_exact_duplicate=False) & ~Q(review_status__in=["rejected", "excluded", "duplicate_quarantined", "superseded"]),
                 name="uq_mut_occ_active_distinct_range",
             ),
             CheckConstraint(
@@ -3043,9 +3111,17 @@ class MutashabihatOccurrence(models.Model):
                         & Q(start_token__isnull=False)
                         & Q(end_token__isnull=False)
                         & ~Q(reviewed_by="")
+                        & Q(approval_source__in=["verified_upstream", "local_editorial"])
                     )
                 ),
                 name="ck_mut_occ_approved_requires_valid_tokens",
+            ),
+            CheckConstraint(
+                condition=(
+                    Q(review_status="approved")
+                    | Q(approval_source="unverified")
+                ),
+                name="ck_mut_occ_unapproved_must_be_unverified",
             ),
         ]
         indexes = [
@@ -3066,21 +3142,51 @@ class MutashabihatOccurrence(models.Model):
         )
 
     @property
-    def public_id(self) -> str:
-        base = (
+    def stable_occurrence_id(self) -> str:
+        """Strictly immutable source/editorial occurrence identity independent of effective range & DB PKs."""
+        origin = "ed" if self.is_editorial_addition else "raw"
+        return (
             f"{self.corpus.code}:{self.source_version.version_label}:"
-            f"phrase:{self.phrase.external_phrase_id}:occ:{self.ayah.verse_key}:{self.word_from}-{self.word_to}"
+            f"phrase:{self.phrase.external_phrase_id}:occ:{self.ayah.verse_key}:"
+            f"{origin}:{self.raw_sequence_index}:{self.original_word_from}-{self.original_word_to}"
         )
-        if self.is_exact_duplicate:
-            return f"{base}:dup{self.raw_sequence_index}"
-        return base
+
+    @property
+    def public_id(self) -> str:
+        """Stable public occurrence identifier (never changes when effective word range is corrected)."""
+        return self.stable_occurrence_id
+
+    @property
+    def raw_duplicate_id(self) -> str | None:
+        """Explicit raw duplicate identity linking a duplicate row to its primary immutable source occurrence."""
+        if not self.is_exact_duplicate:
+            return None
+        if self.duplicate_of_id:
+            return f"{self.stable_occurrence_id}::dup_of::{self.duplicate_of.stable_occurrence_id}"
+        return f"{self.stable_occurrence_id}::dup_unlinked"
+
+    @property
+    def effective_range_id(self) -> str:
+        """Current effective canonical range descriptor (distinct from immutable occurrence identity)."""
+        return f"{self.ayah.verse_key}:{self.word_from}-{self.word_to}"
+
+    @property
+    def editorial_revision_number(self) -> int:
+        return self.applied_correction.revision_number if self.applied_correction_id else 0
+
+    @property
+    def editorial_revision_id(self) -> str:
+        return f"{self.stable_occurrence_id}@rev:{self.editorial_revision_number}"
+
+    def published_occurrence_id(self, release_id: str) -> str:
+        return f"{release_id}::{self.editorial_revision_id}"
 
     @property
     def is_private_preview_eligible(self) -> bool:
         return (
             self.range_valid
             and not self.is_exact_duplicate
-            and self.review_status not in {"rejected", "excluded", "blocked", "superseded"}
+            and self.review_status not in {"rejected", "excluded", "duplicate_quarantined", "blocked", "superseded"}
             and self.start_token_id is not None
             and self.end_token_id is not None
         )
@@ -3089,6 +3195,7 @@ class MutashabihatOccurrence(models.Model):
     def is_public_eligible(self) -> bool:
         return (
             self.review_status == "approved"
+            and self.approval_source in self.APPROVED_PROVENANCE_SOURCES
             and self.range_valid
             and not self.is_exact_duplicate
             and self.start_token_id is not None
@@ -3161,6 +3268,14 @@ class MutashabihatOccurrence(models.Model):
                 raise ValidationError(
                     {"reviewed_by": "Explicit reviewer attribution (reviewed_by) is required to approve an occurrence."}
                 )
+            if self.approval_source not in self.APPROVED_PROVENANCE_SOURCES:
+                raise ValidationError(
+                    {"approval_source": "Approved occurrences must declare verified_upstream or local_editorial approval_source."}
+                )
+        elif self.approval_source != "unverified":
+            raise ValidationError(
+                {"approval_source": "Non-approved occurrences must have approval_source='unverified'."}
+            )
 
     def save(self, *args, **kwargs):
         self.clean()

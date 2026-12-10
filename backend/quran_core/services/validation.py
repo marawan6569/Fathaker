@@ -631,13 +631,21 @@ def validate_release_integrity(
                 f"Mutashabihat SourceVersion '{sv}' is not cleared for public release "
                 f"(status={sv.rights_status}).",
             )
-        # Verify frozen relationship invariants (at least 2 occurrences per phrase, valid token bounds)
+        # Verify frozen relationship invariants (at least 2 occurrences per phrase, valid token bounds,
+        # explicit approval provenance, and stable occurrence identities)
+        valid_sources = {"verified_upstream", "local_editorial"}
         for p_entry in mpin.pinned_relationships_json:
             occs = p_entry.get("occurrences", [])
             if len(occs) < 2:
                 add_err(
                     "RELEASE_MUTASHABIHAT_PHRASE_UNDER_MIN_OCCURRENCES",
                     f"Pinned phrase {p_entry.get('external_phrase_id')} has fewer than 2 approved occurrences.",
+                )
+                break
+            if p_entry.get("approval_source") not in valid_sources:
+                add_err(
+                    "RELEASE_MUTASHABIHAT_PHRASE_UNVERIFIED_PROVENANCE",
+                    f"Pinned phrase {p_entry.get('external_phrase_id')} lacks verified approval_source.",
                 )
                 break
             if (
@@ -648,6 +656,18 @@ def validate_release_integrity(
                 add_err(
                     "RELEASE_MUTASHABIHAT_PHRASE_COUNTERS_OR_TOKENS_INVALID",
                     f"Pinned phrase {p_entry.get('external_phrase_id')} has invalid tokens or counters.",
+                )
+                break
+            if any(
+                o.get("approval_source") not in valid_sources
+                or not o.get("stable_occurrence_id")
+                or not o.get("published_occurrence_id")
+                for o in occs
+            ):
+                add_err(
+                    "RELEASE_MUTASHABIHAT_OCC_PROVENANCE_OR_IDENTITY_INVALID",
+                    f"Pinned phrase {p_entry.get('external_phrase_id')} contains an occurrence without "
+                    "verified approval_source or stable/published identity.",
                 )
                 break
 

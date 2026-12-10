@@ -5,10 +5,11 @@
 <div style="max-width: 960px;">
   <h1>{{ title }}</h1>
   <p style="background:#fff3cd;border:1px solid #ffeeba;padding:10px 14px;border-radius:4px;">
-    <strong>Editorial Attribution Required:</strong>
-    Reviewer identity (<code>{{ request.user.get_username }}</code>), rationale, and supporting evidence
-    will be recorded in the append-only <code>EditorialCorrection</code> ledger. Original upstream
-    <code>RawSourceRecord</code> evidence is never altered.
+    <strong>Authenticated Editorial Attribution &amp; Evidence Required:</strong>
+    Reviewer identity is locked to your authenticated account (<code>{{ request.user.get_username }}</code>, user #{{ request.user.pk }})
+    and cannot be overridden through form fields. Account authentication verifies authorization only and does
+    <strong>not</strong> by itself establish scholarly qualifications — document the scholarly basis and authoritative references below.
+    Original upstream <code>RawSourceRecord</code> evidence is never altered.
   </p>
 
   <form method="post" style="margin-top:16px;">
@@ -30,11 +31,15 @@
         <label for="id_new_word_to"><strong>New Word To:</strong></label>
         <input id="id_new_word_to" type="number" name="new_word_to" min="1" required value="{{ default_word_to|default:'' }}" />
       </div>
+      {% if can_approve_after_correction %}
       <div class="form-row">
         <label for="id_approve_after_correction"><strong>Approve after verified correction:</strong></label>
         <input id="id_approve_after_correction" type="checkbox" name="approve_after_correction" value="1" />
         <span class="help">Leave unchecked to stage the corrected range as <code>needs_review</code>.</span>
       </div>
+      {% else %}
+      <p class="help">Your account has review/triage permission only; the corrected range will be staged as <code>needs_review</code> pending approval.</p>
+      {% endif %}
     </fieldset>
     {% endif %}
 

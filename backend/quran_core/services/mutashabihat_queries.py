@@ -25,6 +25,8 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
+from django.conf import settings
+from django.core.exceptions import PermissionDenied
 from django.db.models import Q
 
 from verses.models import Phrase as LegacyPhrase
@@ -56,6 +58,7 @@ from .search import (
 )
 
 VALID_VISIBILITIES = frozenset({"public_eligible", "private_preview", "all_raw"})
+PERM_VIEW_PRIVATE_PREVIEW = "quran_core.view_private_mutashabihat_preview"
 
 
 def _validate_visibility(visibility: str) -> str:
@@ -66,16 +69,82 @@ def _validate_visibility(visibility: str) -> str:
     return visibility
 
 
+def assert_visibility_authorized(
+    visibility: str,
+    *,
+    actor=None,
+    allow_private_preview: bool = False,
+) -> str:
+    """Enforce strict isolation between public-eligible and private-preview/raw visibility modes.
+
+    - `public_eligible` (default everywhere): always permitted; fails closed on unapproved data.
+    - `private_preview` / `all_raw`: refused with `PermissionDenied` unless EITHER:
+      1. `actor` is an authenticated, active user holding `quran_core.view_private_mutashabihat_preview`, OR
+      2. `allow_private_preview=True` is explicitly passed by a trusted server-side private tool in a
+         non-production environment (`settings.PRODUCTION` is False).
+    """
+    _validate_visibility(visibility)
+    if visibility == "public_eligible":
+        return visibility
+
+    if actor is not None and not isinstance(actor, str):
+        if (
+            getattr(actor, "is_authenticated", False)
+            and getattr(actor, "is_active", False)
+            and callable(getattr(actor, "has_perm", None))
+            and actor.has_perm(PERM_VIEW_PRIVATE_PREVIEW)
+        ):
+            return visibility
+        raise PermissionDenied(
+            f"User lacks '{PERM_VIEW_PRIVATE_PREVIEW}' permission required for visibility='{visibility}'."
+        )
+
+    is_production = bool(getattr(settings, "PRODUCTION", False))
+    if allow_private_preview and not is_production:
+        return visibility
+
+    raise PermissionDenied(
+        f"Visibility mode '{visibility}' is restricted to authorized editorial users "
+        f"('{PERM_VIEW_PRIVATE_PREVIEW}') or explicit private non-production tooling; "
+        "untrusted callers must use 'public_eligible'."
+    )
+
+
+def resolve_public_api_visibility(requested_visibility: str | None = None, *, actor=None) -> str:
+    """Fail-closed visibility resolver for public-facing endpoints.
+
+    Untrusted client visibility parameters can NEVER escalate a public endpoint into
+    `private_preview` or `all_raw`; only an authenticated editorial user with
+    `quran_core.view_private_mutashabihat_preview` may request `private_preview`.
+    """
+    if not requested_visibility or requested_visibility == "public_eligible":
+        return "public_eligible"
+    _validate_visibility(requested_visibility)
+    if actor is not None and not isinstance(actor, str):
+        if (
+            getattr(actor, "is_authenticated", False)
+            and getattr(actor, "is_active", False)
+            and callable(getattr(actor, "has_perm", None))
+            and actor.has_perm(PERM_VIEW_PRIVATE_PREVIEW)
+        ):
+            return requested_visibility
+    raise PermissionDenied(
+        f"Public endpoint refused untrusted visibility escalation to '{requested_visibility}'."
+    )
+
+
 def _filter_occurrences_by_visibility(qs, visibility: str):
     _validate_visibility(visibility)
     if visibility == "public_eligible":
         return qs.filter(
             review_status="approved",
+            approval_source__in=list(MutashabihatOccurrence.APPROVED_PROVENANCE_SOURCES),
             range_valid=True,
             is_exact_duplicate=False,
             start_token__isnull=False,
             end_token__isnull=False,
             phrase__review_status="approved",
+            phrase__approval_source__in=list(MutashabihatPhrase.APPROVED_PROVENANCE_SOURCES),
             phrase__source_range_valid=True,
             phrase__source_start_token__isnull=False,
             phrase__source_end_token__isnull=False,
@@ -87,7 +156,7 @@ def _filter_occurrences_by_visibility(qs, visibility: str):
             is_exact_duplicate=False,
             start_token__isnull=False,
             end_token__isnull=False,
-        ).exclude(review_status__in=["rejected", "excluded", "blocked", "superseded"])
+        ).exclude(review_status__in=["rejected", "excluded", "duplicate_quarantined", "blocked", "superseded"])
     return qs
 
 
@@ -96,6 +165,7 @@ def _filter_phrases_by_visibility(qs, visibility: str):
     if visibility == "public_eligible":
         return qs.filter(
             review_status="approved",
+            approval_source__in=list(MutashabihatPhrase.APPROVED_PROVENANCE_SOURCES),
             source_range_valid=True,
             source_start_token__isnull=False,
             source_end_token__isnull=False,
@@ -348,9 +418,18 @@ def _serialize_occurrence(
         else (None, [], [])
     )
     return {
-        "occurrence_public_id": occ.public_id,
+        "occurrence_public_id": occ.stable_occurrence_id,
+        "stable_occurrence_id": occ.stable_occurrence_id,
+        "raw_duplicate_id": occ.raw_duplicate_id,
+        "duplicate_of_stable_id": occ.duplicate_of.stable_occurrence_id if occ.duplicate_of_id else None,
+        "effective_range_id": occ.effective_range_id,
+        "editorial_revision_number": occ.editorial_revision_number,
+        "editorial_revision_id": occ.editorial_revision_id,
         "external_phrase_id": occ.phrase.external_phrase_id,
         "phrase_public_id": occ.phrase.public_id,
+        "phrase_source_range_valid": occ.phrase.source_range_valid,
+        "phrase_review_status": occ.phrase.review_status,
+        "belongs_to_blocked_source_phrase": not occ.phrase.source_range_valid,
         "ayah_key": occ.ayah.verse_key,
         "legacy_verse_pk": occ.ayah.legacy_verse_pk,
         "surah_number": occ.ayah.surah.surah_number,
@@ -377,6 +456,7 @@ def _serialize_occurrence(
         "match_kind": occ.match_kind,
         "jaccard_word_overlap": occ.jaccard_word_overlap,
         "review_status": occ.review_status,
+        "approval_source": occ.approval_source,
         "is_private_preview_eligible": occ.is_private_preview_eligible,
         "is_public_eligible": occ.is_public_eligible,
         "anomaly_flags": occ.anomaly_flags,
@@ -416,6 +496,7 @@ def get_source_occurrence_details(
             "source_ayah__surah",
             "source_start_token",
             "source_end_token",
+            "applied_correction",
         )
         .first()
     )
@@ -433,11 +514,17 @@ def get_source_occurrence_details(
     )
     src_occs = list(
         MutashabihatOccurrence.objects.filter(phrase=phrase, ayah=phrase.source_ayah)
-        .select_related("phrase", "ayah", "ayah__surah", "start_token", "end_token")
+        .select_related(
+            "corpus", "source_version", "phrase", "phrase__corpus", "phrase__source_version",
+            "ayah", "ayah__surah", "start_token", "end_token", "applied_correction",
+            "duplicate_of", "duplicate_of__corpus", "duplicate_of__source_version",
+            "duplicate_of__phrase", "duplicate_of__ayah",
+        )
         .order_by("word_from", "word_to", "raw_sequence_index")
     )
     return {
         "phrase_public_id": phrase.public_id,
+        "phrase_editorial_revision_id": phrase.editorial_revision_id,
         "external_phrase_id": phrase.external_phrase_id,
         "source_version": str(sv),
         "source_ayah_key": phrase.source_ayah.verse_key,
@@ -447,6 +534,7 @@ def get_source_occurrence_details(
         "original_source_range": [phrase.original_source_word_from, phrase.original_source_word_to],
         "effective_source_range": [phrase.source_word_from, phrase.source_word_to],
         "source_range_valid": phrase.source_range_valid,
+        "source_highlight_blocked": not phrase.source_range_valid,
         "source_start_location": phrase.source_start_token.location if phrase.source_start_token_id else None,
         "source_end_location": phrase.source_end_token.location if phrase.source_end_token_id else None,
         "source_token_locations": src_locs,
@@ -458,6 +546,7 @@ def get_source_occurrence_details(
         "has_source_range_disagreement": phrase.has_source_range_disagreement,
         "source_range_disagreement_kind": phrase.source_range_disagreement_kind,
         "review_status": phrase.review_status,
+        "approval_source": phrase.approval_source,
         "is_public_eligible": phrase.is_public_eligible,
         "counters": get_phrase_counters(phrase),
         "source_ayah_occurrences": [_serialize_occurrence(o, text_map, script_sv) for o in src_occs],
@@ -473,9 +562,11 @@ def get_occurrences_for_phrase(
     version_label: str | None = None,
     visibility: str = "public_eligible",
     script_code: str = "qpc_hafs",
+    actor=None,
+    allow_private_preview: bool = False,
 ) -> dict:
     """Return a phrase group with all its occurrences under the requested visibility mode."""
-    _validate_visibility(visibility)
+    assert_visibility_authorized(visibility, actor=actor, allow_private_preview=allow_private_preview)
     sv = resolve_mutashabihat_source_version(corpus, source_version=source_version, version_label=version_label)
     phrase = (
         MutashabihatPhrase.objects.filter(
@@ -490,6 +581,7 @@ def get_occurrences_for_phrase(
             "source_ayah__surah",
             "source_start_token",
             "source_end_token",
+            "applied_correction",
         )
         .first()
     )
@@ -510,6 +602,12 @@ def get_occurrences_for_phrase(
             "ayah__surah",
             "start_token",
             "end_token",
+            "applied_correction",
+            "duplicate_of",
+            "duplicate_of__corpus",
+            "duplicate_of__source_version",
+            "duplicate_of__phrase",
+            "duplicate_of__ayah",
         )
         .order_by("ayah__number_in_corpus", "word_from", "word_to", "raw_sequence_index"),
         visibility,
@@ -532,15 +630,18 @@ def get_occurrences_for_phrase(
         "visibility": visibility,
         "is_private_preview_mode": visibility == "private_preview",
         "phrase_public_id": phrase.public_id,
+        "phrase_editorial_revision_id": phrase.editorial_revision_id,
         "external_phrase_id": phrase.external_phrase_id,
         "source_version": str(sv),
         "source_ayah_key": phrase.source_ayah.verse_key,
         "source_range": [phrase.source_word_from, phrase.source_word_to],
         "source_range_valid": phrase.source_range_valid,
+        "source_highlight_blocked": not phrase.source_range_valid,
         "source_token_locations": src_locs,
         "source_global_token_indices": src_gidxs,
         "source_text_raw": src_text,
         "review_status": phrase.review_status,
+        "approval_source": phrase.approval_source,
         "is_public_eligible": phrase.is_public_eligible,
         "counters": get_phrase_counters(phrase),
         "returned_occurrence_count": len(occs),
@@ -558,9 +659,11 @@ def get_phrases_for_ayah(
     visibility: str = "public_eligible",
     script_code: str = "qpc_hafs",
     include_omitted_source_phrases: bool = True,
+    actor=None,
+    allow_private_preview: bool = False,
 ) -> dict:
     """Return ALL phrase groups related to an ayah (preserving overlapping & multiple occurrences)."""
-    _validate_visibility(visibility)
+    assert_visibility_authorized(visibility, actor=actor, allow_private_preview=allow_private_preview)
     sv = resolve_mutashabihat_source_version(corpus, source_version=source_version, version_label=version_label)
     ayah = Ayah.objects.filter(corpus=corpus, verse_key=verse_key).select_related("surah").first()
     if ayah is None:
@@ -578,10 +681,17 @@ def get_phrases_for_ayah(
             "phrase__source_ayah__surah",
             "phrase__source_start_token",
             "phrase__source_end_token",
+            "phrase__applied_correction",
             "ayah",
             "ayah__surah",
             "start_token",
             "end_token",
+            "applied_correction",
+            "duplicate_of",
+            "duplicate_of__corpus",
+            "duplicate_of__source_version",
+            "duplicate_of__phrase",
+            "duplicate_of__ayah",
         )
         .order_by("phrase__external_phrase_id", "word_from", "word_to", "raw_sequence_index"),
         visibility,
@@ -603,7 +713,10 @@ def get_phrases_for_ayah(
                 corpus=corpus,
                 source_version=sv,
                 source_ayah=ayah,
-            ).select_related("corpus", "source_version", "source_ayah", "source_ayah__surah", "source_start_token", "source_end_token"),
+            ).select_related(
+                "corpus", "source_version", "source_ayah", "source_ayah__surah",
+                "source_start_token", "source_end_token", "applied_correction",
+            ),
             visibility,
         ):
             if p.external_phrase_id not in phrases_by_ext:
@@ -629,14 +742,17 @@ def get_phrases_for_ayah(
         )
         groups.append({
             "phrase_public_id": p.public_id,
+            "phrase_editorial_revision_id": p.editorial_revision_id,
             "external_phrase_id": p.external_phrase_id,
             "source_ayah_key": p.source_ayah.verse_key,
             "source_range": [p.source_word_from, p.source_word_to],
             "source_range_valid": p.source_range_valid,
+            "source_highlight_blocked": not p.source_range_valid,
             "source_token_locations": src_locs,
             "source_global_token_indices": src_gidxs,
             "source_text_raw": src_text,
             "review_status": p.review_status,
+            "approval_source": p.approval_source,
             "is_public_eligible": p.is_public_eligible,
             "source_only_omitted_from_occurrences": ext_pid in omitted_source_phrase_ids,
             "has_source_range_disagreement": p.has_source_range_disagreement,
@@ -669,9 +785,11 @@ def get_distinct_occurrences_in_ayah(
     version_label: str | None = None,
     visibility: str = "public_eligible",
     script_code: str = "qpc_hafs",
+    actor=None,
+    allow_private_preview: bool = False,
 ) -> list[dict]:
     """Return every distinct occurrence within an ayah (preserving multiple occurrences of the same phrase)."""
-    _validate_visibility(visibility)
+    assert_visibility_authorized(visibility, actor=actor, allow_private_preview=allow_private_preview)
     sv = resolve_mutashabihat_source_version(corpus, source_version=source_version, version_label=version_label)
     ayah = Ayah.objects.filter(corpus=corpus, verse_key=verse_key).select_related("surah").first()
     if ayah is None:
@@ -679,7 +797,12 @@ def get_distinct_occurrences_in_ayah(
 
     occ_qs = _filter_occurrences_by_visibility(
         MutashabihatOccurrence.objects.filter(corpus=corpus, source_version=sv, ayah=ayah)
-        .select_related("corpus", "source_version", "phrase", "phrase__corpus", "phrase__source_version", "ayah", "ayah__surah", "start_token", "end_token")
+        .select_related(
+            "corpus", "source_version", "phrase", "phrase__corpus", "phrase__source_version",
+            "ayah", "ayah__surah", "start_token", "end_token", "applied_correction",
+            "duplicate_of", "duplicate_of__corpus", "duplicate_of__source_version",
+            "duplicate_of__phrase", "duplicate_of__ayah",
+        )
         .order_by("word_from", "word_to", "phrase__external_phrase_id", "raw_sequence_index"),
         visibility,
     )
@@ -697,9 +820,11 @@ def get_relationships_for_token(
     version_label: str | None = None,
     visibility: str = "public_eligible",
     script_code: str = "qpc_hafs",
+    actor=None,
+    allow_private_preview: bool = False,
 ) -> dict:
     """Word-level reverse lookup returning ALL overlapping phrase occurrences covering a canonical word."""
-    _validate_visibility(visibility)
+    assert_visibility_authorized(visibility, actor=actor, allow_private_preview=allow_private_preview)
     sv = resolve_mutashabihat_source_version(corpus, source_version=source_version, version_label=version_label)
     tok = (
         QuranToken.objects.filter(corpus=corpus, location=token_location)
@@ -733,7 +858,12 @@ def get_relationships_for_token(
             word_from__lte=tok.position_in_ayah,
             word_to__gte=tok.position_in_ayah,
         )
-        .select_related("corpus", "source_version", "phrase", "phrase__corpus", "phrase__source_version", "ayah", "ayah__surah", "start_token", "end_token")
+        .select_related(
+            "corpus", "source_version", "phrase", "phrase__corpus", "phrase__source_version",
+            "ayah", "ayah__surah", "start_token", "end_token", "applied_correction",
+            "duplicate_of", "duplicate_of__corpus", "duplicate_of__source_version",
+            "duplicate_of__phrase", "duplicate_of__ayah",
+        )
         .order_by("phrase__external_phrase_id", "word_from", "word_to"),
         visibility,
     )
@@ -771,9 +901,11 @@ def get_phrases_overlapping_token_range(
     version_label: str | None = None,
     visibility: str = "public_eligible",
     script_code: str = "qpc_hafs",
+    actor=None,
+    allow_private_preview: bool = False,
 ) -> dict:
     """Return all phrase occurrences intersecting semantic token range `[word_from..word_to]` in an ayah."""
-    _validate_visibility(visibility)
+    assert_visibility_authorized(visibility, actor=actor, allow_private_preview=allow_private_preview)
     sv = resolve_mutashabihat_source_version(corpus, source_version=source_version, version_label=version_label)
     ayah = Ayah.objects.filter(corpus=corpus, verse_key=verse_key).select_related("surah").first()
     if ayah is None:
@@ -793,7 +925,12 @@ def get_phrases_overlapping_token_range(
             word_from__lte=word_to,
             word_to__gte=word_from,
         )
-        .select_related("corpus", "source_version", "phrase", "phrase__corpus", "phrase__source_version", "ayah", "ayah__surah", "start_token", "end_token")
+        .select_related(
+            "corpus", "source_version", "phrase", "phrase__corpus", "phrase__source_version",
+            "ayah", "ayah__surah", "start_token", "end_token", "applied_correction",
+            "duplicate_of", "duplicate_of__corpus", "duplicate_of__source_version",
+            "duplicate_of__phrase", "duplicate_of__ayah",
+        )
         .order_by("phrase__external_phrase_id", "word_from", "word_to"),
         visibility,
     )
@@ -818,14 +955,19 @@ def build_mutashabihat_reverse_index(
     source_version: SourceVersion | None = None,
     version_label: str | None = None,
     visibility: str = "public_eligible",
+    actor=None,
+    allow_private_preview: bool = False,
 ) -> dict:
     """Build deterministic reverse index: ayah -> phrases, token_location -> occurrences, phrase -> occurrences."""
-    _validate_visibility(visibility)
+    assert_visibility_authorized(visibility, actor=actor, allow_private_preview=allow_private_preview)
     sv = resolve_mutashabihat_source_version(corpus, source_version=source_version, version_label=version_label)
 
     occ_qs = _filter_occurrences_by_visibility(
         MutashabihatOccurrence.objects.filter(corpus=corpus, source_version=sv, range_valid=True)
-        .select_related("phrase", "ayah", "ayah__surah", "start_token", "end_token")
+        .select_related(
+            "corpus", "source_version", "phrase", "phrase__source_ayah",
+            "ayah", "ayah__surah", "start_token", "end_token", "applied_correction",
+        )
         .order_by("phrase__external_phrase_id", "ayah__number_in_corpus", "word_from", "word_to"),
         visibility,
     )
@@ -839,6 +981,8 @@ def build_mutashabihat_reverse_index(
         ext_pid = o.phrase.external_phrase_id
         vk = o.ayah.verse_key
         entry = {
+            "stable_occurrence_id": o.stable_occurrence_id,
+            "editorial_revision_id": o.editorial_revision_id,
             "external_phrase_id": ext_pid,
             "ayah_key": vk,
             "word_from": o.word_from,
@@ -849,15 +993,19 @@ def build_mutashabihat_reverse_index(
             "end_global_token_index": o.end_global_token_index,
             "match_kind": o.match_kind,
             "review_status": o.review_status,
+            "approval_source": o.approval_source,
+            "belongs_to_blocked_source_phrase": not o.phrase.source_range_valid,
         }
         by_ayah[vk].append(entry)
         for pos in range(o.word_from, o.word_to + 1):
             by_token_location[f"{vk}:{pos}"].append({
+                "stable_occurrence_id": o.stable_occurrence_id,
                 "external_phrase_id": ext_pid,
                 "word_from": o.word_from,
                 "word_to": o.word_to,
                 "start_global_token_index": o.start_global_token_index,
                 "end_global_token_index": o.end_global_token_index,
+                "belongs_to_blocked_source_phrase": not o.phrase.source_range_valid,
             })
 
         p_key = str(ext_pid)
@@ -868,10 +1016,13 @@ def build_mutashabihat_reverse_index(
                 "source_word_from": o.phrase.source_word_from,
                 "source_word_to": o.phrase.source_word_to,
                 "source_range_valid": o.phrase.source_range_valid,
+                "source_highlight_blocked": not o.phrase.source_range_valid,
                 "review_status": o.phrase.review_status,
+                "approval_source": o.phrase.approval_source,
                 "occurrences": [],
             }
         by_phrase[p_key]["occurrences"].append({
+            "stable_occurrence_id": o.stable_occurrence_id,
             "ayah_key": vk,
             "word_from": o.word_from,
             "word_to": o.word_to,
@@ -884,10 +1035,12 @@ def build_mutashabihat_reverse_index(
         "corpus_code": corpus.code,
         "source_version": str(sv),
         "visibility": visibility,
+        "is_private_preview_mode": visibility == "private_preview",
         "counts": {
             "phrases": len(by_phrase),
             "ayahs": len(by_ayah),
             "occurrences": len(occs),
+            "occurrences_on_blocked_source_phrases": sum(1 for o in occs if not o.phrase.source_range_valid),
             "indexed_token_positions": len(by_token_location),
         },
         "by_ayah": dict(by_ayah),
@@ -902,16 +1055,19 @@ def build_ayah_highlight_contract(
     *,
     source_version: SourceVersion | None = None,
     version_label: str | None = None,
-    visibility: str = "private_preview",
+    visibility: str = "public_eligible",
     script_codes: tuple[str, ...] = ("qpc_hafs", "digital_khatt_v2", "qpc_v2_glyph"),
+    actor=None,
+    allow_private_preview: bool = False,
 ) -> dict:
     """Build renderer-independent highlighting contract anchored strictly to canonical QuranTokens.
 
-    Resolves the exact same verified token identities consistently across every requested
-    ScriptVariant (Unicode and private research QPC V2 glyph) without modifying authoritative
-    Quran text or exposing QPC V2 glyph codes as copyable/searchable text.
+    Defaults to `visibility='public_eligible'` (fails closed). Resolves the exact same verified
+    token identities consistently across every requested ScriptVariant (Unicode and private
+    research QPC V2 glyph) without modifying authoritative Quran text or exposing QPC V2 glyph
+    codes as copyable/searchable text.
     """
-    _validate_visibility(visibility)
+    assert_visibility_authorized(visibility, actor=actor, allow_private_preview=allow_private_preview)
     sv = resolve_mutashabihat_source_version(corpus, source_version=source_version, version_label=version_label)
     ayah = Ayah.objects.filter(corpus=corpus, verse_key=verse_key).select_related("surah").first()
     if ayah is None:
@@ -950,7 +1106,10 @@ def build_ayah_highlight_contract(
     # Fetch highlightable occurrences for this ayah under visibility
     occ_qs = _filter_occurrences_by_visibility(
         MutashabihatOccurrence.objects.filter(corpus=corpus, source_version=sv, ayah=ayah, range_valid=True)
-        .select_related("corpus", "source_version", "phrase", "phrase__source_ayah", "ayah", "start_token", "end_token")
+        .select_related(
+            "corpus", "source_version", "phrase", "phrase__source_ayah",
+            "ayah", "start_token", "end_token", "applied_correction",
+        )
         .order_by("phrase__external_phrase_id", "word_from", "word_to"),
         visibility,
     )
@@ -981,9 +1140,15 @@ def build_ayah_highlight_contract(
             }
 
         hl = {
-            "occurrence_public_id": o.public_id,
+            "occurrence_public_id": o.stable_occurrence_id,
+            "stable_occurrence_id": o.stable_occurrence_id,
+            "effective_range_id": o.effective_range_id,
+            "editorial_revision_id": o.editorial_revision_id,
             "external_phrase_id": o.phrase.external_phrase_id,
             "source_ayah_key": o.phrase.source_ayah.verse_key,
+            "phrase_source_range_valid": o.phrase.source_range_valid,
+            "phrase_review_status": o.phrase.review_status,
+            "belongs_to_blocked_source_phrase": not o.phrase.source_range_valid,
             "word_from": o.word_from,
             "word_to": o.word_to,
             "start_location": o.start_token.location,
@@ -992,6 +1157,7 @@ def build_ayah_highlight_contract(
             "global_token_indices": gidxs,
             "match_kind": o.match_kind,
             "review_status": o.review_status,
+            "approval_source": o.approval_source,
             "is_public_eligible": o.is_public_eligible,
             "resolved_by_script": span_by_script,
         }
@@ -999,9 +1165,10 @@ def build_ayah_highlight_contract(
         for loc in locs:
             token_phrase_membership[loc].append({
                 "external_phrase_id": o.phrase.external_phrase_id,
-                "occurrence_public_id": o.public_id,
+                "occurrence_public_id": o.stable_occurrence_id,
                 "word_from": o.word_from,
                 "word_to": o.word_to,
+                "belongs_to_blocked_source_phrase": not o.phrase.source_range_valid,
             })
 
     return {
@@ -1306,9 +1473,11 @@ def search_ayahs_by_mutashabihat_phrase(
     mode: str = "contains",
     surah_number: int | None = None,
     ayah_range: tuple[int, int] | None = None,
+    actor=None,
+    allow_private_preview: bool = False,
 ) -> list[Ayah]:
     """Canonical phrase-related ayah search in reading order (`number_in_corpus` ascending)."""
-    _validate_visibility(visibility)
+    assert_visibility_authorized(visibility, actor=actor, allow_private_preview=allow_private_preview)
     sv = resolve_mutashabihat_source_version(corpus, source_version=source_version, version_label=version_label)
 
     occ_qs = _filter_occurrences_by_visibility(
@@ -1360,9 +1529,11 @@ def search_mutashabihat_phrases_by_text(
     source_version: SourceVersion | None = None,
     version_label: str | None = None,
     visibility: str = "public_eligible",
+    actor=None,
+    allow_private_preview: bool = False,
 ) -> list[dict]:
     """Find Mutashabihat phrase groups occurring in ayahs matching a text query."""
-    _validate_visibility(visibility)
+    assert_visibility_authorized(visibility, actor=actor, allow_private_preview=allow_private_preview)
     q = text.strip()
     if not q:
         return []
@@ -1515,6 +1686,7 @@ def verify_mutashabihat_search_parity(
                 ext_pid,
                 source_version=sv,
                 visibility="private_preview",
+                allow_private_preview=True,
             )
             public_ayahs = search_ayahs_by_mutashabihat_phrase(
                 corpus,

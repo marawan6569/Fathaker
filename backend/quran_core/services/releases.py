@@ -102,14 +102,17 @@ def pin_search_profile(
 def build_public_mutashabihat_snapshot(
     corpus,
     source_version: SourceVersion,
+    *,
+    release_id: str | None = None,
 ) -> dict:
     """Resolve the exact deterministic public-eligible Mutashabihat relationship snapshot.
 
-    Inclusion policy:
-    - Phrase MUST have `review_status='approved'`, `source_range_valid=True`, and valid
-      non-null canonical start/end tokens.
-    - Occurrences MUST have `review_status='approved'`, `range_valid=True`,
-      `is_exact_duplicate=False`, and valid non-null canonical start/end tokens.
+    Inclusion policy (fails closed; never includes private_preview or unapproved records):
+    - Phrase MUST have `review_status='approved'`, `approval_source in {'verified_upstream',
+      'local_editorial'}`, `source_range_valid=True`, and valid non-null canonical start/end tokens.
+    - Occurrences MUST have `review_status='approved'`, `approval_source in {'verified_upstream',
+      'local_editorial'}`, `range_valid=True`, `is_exact_duplicate=False`, and valid non-null
+      canonical start/end tokens.
     - Only phrase groups with `>= 2` distinct approved occurrences are included.
     - Counters (`surahs_count`, `ayahs_count`, `occurrences_count`) are recomputed strictly
       from the included approved occurrences (never copied from upstream declared counters).
@@ -119,15 +122,19 @@ def build_public_mutashabihat_snapshot(
             corpus=corpus,
             source_version=source_version,
             review_status="approved",
+            approval_source__in=list(MutashabihatPhrase.APPROVED_PROVENANCE_SOURCES),
             source_range_valid=True,
             source_start_token__isnull=False,
             source_end_token__isnull=False,
         )
         .select_related(
+            "corpus",
+            "source_version",
             "source_ayah",
             "source_ayah__surah",
             "source_start_token",
             "source_end_token",
+            "applied_correction",
         )
         .order_by("external_phrase_id")
     )
@@ -140,18 +147,23 @@ def build_public_mutashabihat_snapshot(
                 source_version=source_version,
                 phrase_id__in=phrase_ids,
                 review_status="approved",
+                approval_source__in=list(MutashabihatOccurrence.APPROVED_PROVENANCE_SOURCES),
                 range_valid=True,
                 is_exact_duplicate=False,
                 start_token__isnull=False,
                 end_token__isnull=False,
             )
             .select_related(
+                "corpus",
+                "source_version",
+                "phrase",
                 "ayah",
                 "ayah__surah",
                 "start_token",
                 "end_token",
+                "applied_correction",
             )
-            .order_by("ayah__number_in_corpus", "word_from", "word_to")
+            .order_by("ayah__number_in_corpus", "word_from", "word_to", "raw_sequence_index")
         ):
             occs_by_phrase[occ.phrase_id].append(occ)
 
@@ -177,12 +189,21 @@ def build_public_mutashabihat_snapshot(
             if o.applied_correction_id:
                 applied_correction_ids.add(o.applied_correction_id)
             occ_payloads.append({
-                "occurrence_public_id": o.public_id,
+                "occurrence_public_id": o.stable_occurrence_id,
+                "stable_occurrence_id": o.stable_occurrence_id,
+                "effective_range_id": o.effective_range_id,
+                "editorial_revision_number": o.editorial_revision_number,
+                "editorial_revision_id": o.editorial_revision_id,
+                "published_occurrence_id": (
+                    o.published_occurrence_id(release_id) if release_id else o.editorial_revision_id
+                ),
                 "ayah_key": o.ayah.verse_key,
                 "legacy_verse_pk": o.ayah.legacy_verse_pk,
                 "surah_number": o.ayah.surah.surah_number,
                 "number_in_surah": o.ayah.number_in_surah,
                 "number_in_corpus": o.ayah.number_in_corpus,
+                "original_word_from": o.original_word_from,
+                "original_word_to": o.original_word_to,
                 "word_from": o.word_from,
                 "word_to": o.word_to,
                 "start_location": o.start_token.location,
@@ -190,31 +211,41 @@ def build_public_mutashabihat_snapshot(
                 "start_global_token_index": o.start_token.global_token_index,
                 "end_global_token_index": o.end_token.global_token_index,
                 "is_source_ayah": o.is_source_ayah,
+                "is_editorial_addition": o.is_editorial_addition,
                 "match_kind": o.match_kind,
+                "approval_source": o.approval_source,
                 "reviewed_by": o.reviewed_by,
                 "applied_correction_id": o.applied_correction_id,
             })
 
         relationships.append({
             "phrase_public_id": p.public_id,
+            "phrase_editorial_revision_number": p.editorial_revision_number,
+            "phrase_editorial_revision_id": p.editorial_revision_id,
             "external_phrase_id": p.external_phrase_id,
             "source_ayah_key": p.source_ayah.verse_key,
             "source_legacy_verse_pk": p.source_ayah.legacy_verse_pk,
+            "original_source_word_from": p.original_source_word_from,
+            "original_source_word_to": p.original_source_word_to,
             "source_word_from": p.source_word_from,
             "source_word_to": p.source_word_to,
             "source_start_location": p.source_start_token.location,
             "source_end_location": p.source_end_token.location,
             "source_start_global_token_index": p.source_start_token.global_token_index,
             "source_end_global_token_index": p.source_end_token.global_token_index,
+            "source_in_exported_occurrences": p.source_in_exported_occurrences,
             "surahs_count": len(surah_nums),
             "ayahs_count": len(ayah_keys),
             "occurrences_count": len(occ_payloads),
+            "approval_source": p.approval_source,
             "reviewed_by": p.reviewed_by,
             "applied_correction_id": p.applied_correction_id,
             "occurrences": occ_payloads,
         })
 
     return {
+        "visibility": "public_eligible",
+        "contains_private_preview_data": False,
         "approved_phrase_count": len(relationships),
         "approved_occurrence_count": total_occurrences,
         "distinct_ayah_count": len(distinct_ayah_keys),
@@ -242,7 +273,11 @@ def pin_mutashabihat_snapshot(
             f"(kind='{source_version.resource.resource_kind}')."
         )
 
-    snapshot = build_public_mutashabihat_snapshot(release.corpus, source_version)
+    snapshot = build_public_mutashabihat_snapshot(
+        release.corpus,
+        source_version,
+        release_id=release.release_id,
+    )
     if not allow_empty and snapshot["approved_phrase_count"] == 0:
         raise ReleaseLifecycleError(
             f"Cannot pin empty Mutashabihat snapshot from '{source_version}' when allow_empty=False."

@@ -153,8 +153,19 @@ def validate_mutashabihat_integrity(
             if p.review_status == "approved":
                 add_err("PHRASE_INVALID_APPROVED", f"Invalid Phrase #{p.external_phrase_id} cannot be approved.")
 
-        if p.review_status == "approved" and not (p.reviewed_by or "").strip():
-            add_err("PHRASE_APPROVED_NO_REVIEWER", f"Approved Phrase #{p.external_phrase_id} lacks reviewed_by.")
+        if p.review_status == "approved":
+            if not (p.reviewed_by or "").strip():
+                add_err("PHRASE_APPROVED_NO_REVIEWER", f"Approved Phrase #{p.external_phrase_id} lacks reviewed_by.")
+            if p.approval_source not in MutashabihatPhrase.APPROVED_PROVENANCE_SOURCES:
+                add_err(
+                    "PHRASE_APPROVED_INVALID_PROVENANCE",
+                    f"Approved Phrase #{p.external_phrase_id} lacks verified_upstream/local_editorial approval_source.",
+                )
+        elif p.approval_source != "unverified":
+            add_err(
+                "PHRASE_UNAPPROVED_NON_UNVERIFIED_PROVENANCE",
+                f"Unapproved Phrase #{p.external_phrase_id} has approval_source='{p.approval_source}'.",
+            )
 
     # 2. Validate MutashabihatOccurrence rows
     occs = list(
@@ -212,14 +223,25 @@ def validate_mutashabihat_integrity(
                 add_err("OCC_DUPLICATE_APPROVED", f"Exact duplicate Occurrence pk={o.pk} cannot be approved.")
             if not o.duplicate_of_id:
                 add_err("OCC_DUPLICATE_MISSING_LINK", f"Exact duplicate Occurrence pk={o.pk} lacks duplicate_of.")
-        elif o.review_status not in {"rejected", "excluded", "superseded"}:
+        elif o.review_status not in {"rejected", "excluded", "duplicate_quarantined", "superseded"}:
             rk = (o.phrase_id, o.ayah_id, o.word_from, o.word_to)
             if rk in active_ranges_seen:
                 add_err("OCC_UNMARKED_DUPLICATE", f"Duplicate active range detected for phrase={o.phrase_id}, ayah={o.ayah.verse_key}.")
             active_ranges_seen.add(rk)
 
-        if o.review_status == "approved" and not (o.reviewed_by or "").strip():
-            add_err("OCC_APPROVED_NO_REVIEWER", f"Approved Occurrence pk={o.pk} lacks reviewed_by.")
+        if o.review_status == "approved":
+            if not (o.reviewed_by or "").strip():
+                add_err("OCC_APPROVED_NO_REVIEWER", f"Approved Occurrence pk={o.pk} lacks reviewed_by.")
+            if o.approval_source not in MutashabihatOccurrence.APPROVED_PROVENANCE_SOURCES:
+                add_err(
+                    "OCC_APPROVED_INVALID_PROVENANCE",
+                    f"Approved Occurrence pk={o.pk} lacks verified_upstream/local_editorial approval_source.",
+                )
+        elif o.approval_source != "unverified":
+            add_err(
+                "OCC_UNAPPROVED_NON_UNVERIFIED_PROVENANCE",
+                f"Unapproved Occurrence pk={o.pk} has approval_source='{o.approval_source}'.",
+            )
 
     # 3. Verify derived phrase counters match actual DB rows
     for p in phrases:
@@ -227,7 +249,7 @@ def validate_mutashabihat_integrity(
         norm_rows = [
             r for r in rows
             if r.range_valid and not r.is_exact_duplicate
-            and r.review_status not in {"rejected", "excluded", "blocked", "superseded"}
+            and r.review_status not in {"rejected", "excluded", "duplicate_quarantined", "blocked", "superseded"}
         ]
         appr_rows = [
             r for r in rows
@@ -261,6 +283,11 @@ def validate_mutashabihat_integrity(
         )
 
     elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+    occ_review_counts = Counter(o.review_status for o in occs)
+    phrase_review_counts = Counter(p.review_status for p in phrases)
+    valid_distinct_all = [o for o in occs if o.range_valid and not o.is_exact_duplicate]
+    valid_on_valid_src = [o for o in valid_distinct_all if o.phrase.source_range_valid]
+    valid_on_blocked_src = [o for o in valid_distinct_all if not o.phrase.source_range_valid]
     return {
         "status": "PASS" if not errors else "FAIL",
         "corpus_code": corpus.code,
@@ -271,16 +298,31 @@ def validate_mutashabihat_integrity(
             "phrases_source_valid": sum(1 for p in phrases if p.source_range_valid),
             "phrases_source_invalid_quarantined": sum(1 for p in phrases if not p.source_range_valid),
             "phrases_approved": sum(1 for p in phrases if p.review_status == "approved"),
-            "phrases_public_eligible": sum(1 for p in phrases if p.is_public_eligible),
-            "occurrences_total": len(occs),
-            "occurrences_valid_distinct": sum(
-                1 for o in occs if o.range_valid and not o.is_exact_duplicate
+            "phrases_approved_verified_upstream": sum(
+                1 for p in phrases if p.review_status == "approved" and p.approval_source == "verified_upstream"
             ),
+            "phrases_approved_local_editorial": sum(
+                1 for p in phrases if p.review_status == "approved" and p.approval_source == "local_editorial"
+            ),
+            "phrases_public_eligible": sum(1 for p in phrases if p.is_public_eligible),
+            "phrase_review_status_breakdown": dict(sorted(phrase_review_counts.items())),
+            "occurrences_total": len(occs),
+            "occurrences_valid_distinct": len(valid_distinct_all),
+            "occurrences_valid_distinct_on_valid_source_phrases": len(valid_on_valid_src),
+            "occurrences_valid_distinct_on_blocked_source_phrases": len(valid_on_blocked_src),
+            "occurrences_structurally_highlightable": len(valid_distinct_all),
             "occurrences_private_preview_eligible": sum(1 for o in occs if o.is_private_preview_eligible),
             "occurrences_invalid_quarantined": sum(1 for o in occs if not o.range_valid),
             "occurrences_exact_duplicates": sum(1 for o in occs if o.is_exact_duplicate),
             "occurrences_approved": sum(1 for o in occs if o.review_status == "approved"),
+            "occurrences_approved_verified_upstream": sum(
+                1 for o in occs if o.review_status == "approved" and o.approval_source == "verified_upstream"
+            ),
+            "occurrences_approved_local_editorial": sum(
+                1 for o in occs if o.review_status == "approved" and o.approval_source == "local_editorial"
+            ),
             "occurrences_public_eligible": sum(1 for o in occs if o.is_public_eligible),
+            "occurrence_review_status_breakdown": dict(sorted(occ_review_counts.items())),
             "raw_phrase_records": raw_phrase_count,
             "raw_occurrence_records": raw_occ_count,
         },
@@ -599,6 +641,10 @@ def build_discrepancy_reconciliation_ledger(
     union_flagged_occs = set().union(*affected_occ_ids_by_cat.values()) if affected_occ_ids_by_cat else set()
 
     elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
+    valid_on_valid_src_count = sum(1 for o in valid_distinct_occs if o.phrase.source_range_valid)
+    valid_on_blocked_src_count = sum(1 for o in valid_distinct_occs if not o.phrase.source_range_valid)
+    occ_status_breakdown = dict(sorted(Counter(o.review_status for o in occs).items()))
+    phrase_status_breakdown = dict(sorted(Counter(p.review_status for p in phrases).items()))
     return {
         "corpus_code": corpus.code,
         "source_version": str(sv),
@@ -606,6 +652,16 @@ def build_discrepancy_reconciliation_ledger(
             "total_phrases": len(phrases),
             "total_raw_occurrences": len(occs),
             "valid_distinct_occurrences": len(valid_distinct_occs),
+            "valid_distinct_occurrences_on_valid_source_phrases": valid_on_valid_src_count,
+            "valid_distinct_occurrences_on_blocked_source_phrases": valid_on_blocked_src_count,
+            "structurally_highlightable_occurrences": len(valid_distinct_occs),
+            "private_preview_eligible_occurrences": sum(1 for o in occs if o.is_private_preview_eligible),
+            "editorially_approved_phrases": sum(1 for p in phrases if p.review_status == "approved"),
+            "editorially_approved_occurrences": sum(1 for o in occs if o.review_status == "approved"),
+            "public_publication_eligible_phrases": sum(1 for p in phrases if p.is_public_eligible),
+            "public_publication_eligible_occurrences": sum(1 for o in occs if o.is_public_eligible),
+            "phrase_review_status_breakdown": phrase_status_breakdown,
+            "occurrence_review_status_breakdown": occ_status_breakdown,
             "oob_ranges_total": len(oob_ranges),
             "oob_sources": sum(1 for x in oob_ranges if x["role"] == "source"),
             "oob_occurrences": sum(1 for x in oob_ranges if x["role"] == "occurrence"),

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied
 from django.shortcuts import render
 from django.utils.html import format_html, format_html_join
 
@@ -1048,12 +1049,14 @@ class MutashabihatPhraseAdmin(admin.ModelAdmin):
         "counters_summary",
         "discrepancy_summary",
         "review_status",
+        "approval_source",
         "publication_eligibility_badge",
         "reviewed_by",
     )
     list_filter = (
         "source_version",
         "review_status",
+        "approval_source",
         PhraseDiscrepancyCategoryFilter,
         "source_range_valid",
         "has_source_range_disagreement",
@@ -1122,6 +1125,7 @@ class MutashabihatPhraseAdmin(admin.ModelAdmin):
         "has_duplicate_occurrences",
         "anomaly_flags",
         "review_status",
+        "approval_source",
         "reviewed_by",
         "reviewed_at",
         "applied_correction",
@@ -1147,6 +1151,20 @@ class MutashabihatPhraseAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+    def has_review_mutashabihat_permission(self, request) -> bool:
+        return bool(
+            request.user.is_authenticated
+            and request.user.is_active
+            and request.user.has_perm("quran_core.review_mutashabihat")
+        )
+
+    def has_approve_mutashabihat_permission(self, request) -> bool:
+        return bool(
+            request.user.is_authenticated
+            and request.user.is_active
+            and request.user.has_perm("quran_core.approve_mutashabihat")
+        )
 
     @admin.display(description="Version")
     def source_version_short(self, obj: MutashabihatPhrase) -> str:
@@ -1293,18 +1311,33 @@ class MutashabihatPhraseAdmin(admin.ModelAdmin):
         *,
         action_name: str,
         title: str,
+        required_perm: str,
         allow_range_inputs: bool = False,
         handler=None,
     ):
+        if not (request.user.is_authenticated and request.user.is_active and request.user.has_perm(required_perm)):
+            raise PermissionDenied(
+                f"Account '{request.user.get_username()}' lacks required permission '{required_perm}'."
+            )
+
         if request.POST.get("apply_confirmed") == "1":
+            if allow_range_inputs and request.POST.get("approve_after_correction") == "1":
+                if not self.has_approve_mutashabihat_permission(request):
+                    raise PermissionDenied(
+                        f"Account '{request.user.get_username()}' lacks 'quran_core.approve_mutashabihat' "
+                        "required to approve after range correction."
+                    )
             reason = request.POST.get("reason", "").strip()
             evidence = request.POST.get("supporting_evidence", "").strip()
-            reviewer = request.user.get_username()
+            # Always bind reviewer identity strictly to request.user (never form input!)
+            reviewer_user = request.user
             ok = 0
             for phrase in queryset.select_related("source_ayah", "source_version", "source_version__resource"):
                 try:
-                    handler(phrase, reviewer, reason, evidence, request.POST)
+                    handler(phrase, reviewer_user, reason, evidence, request.POST)
                     ok += 1
+                except PermissionDenied:
+                    raise
                 except Exception as exc:
                     self.message_user(
                         request,
@@ -1314,7 +1347,7 @@ class MutashabihatPhraseAdmin(admin.ModelAdmin):
             if ok:
                 self.message_user(
                     request,
-                    f"Recorded editorial action '{action_name}' on {ok} phrase(s) by reviewer '{reviewer}'.",
+                    f"Recorded editorial action '{action_name}' on {ok} phrase(s) by authenticated reviewer '{reviewer_user.get_username()}'.",
                     level=messages.SUCCESS,
                 )
             return None
@@ -1339,6 +1372,7 @@ class MutashabihatPhraseAdmin(admin.ModelAdmin):
                 "queryset": queryset,
                 "preview_rows": preview_rows,
                 "allow_range_inputs": allow_range_inputs,
+                "can_approve_after_correction": self.has_approve_mutashabihat_permission(request),
                 "default_word_from": first_p.source_word_from if (allow_range_inputs and first_p) else "",
                 "default_word_to": (
                     min(first_p.source_word_to, first_p.source_ayah.semantic_words_count)
@@ -1348,19 +1382,26 @@ class MutashabihatPhraseAdmin(admin.ModelAdmin):
             },
         )
 
-    @admin.action(description="Confirm source-backed phrase relationship (with confirmation & evidence)")
+    @admin.action(
+        description="Confirm source-backed phrase relationship (with confirmation & evidence)",
+        permissions=["approve_mutashabihat"],
+    )
     def action_confirm_phrases(self, request, queryset):
         return self._run_phrase_confirmation_action(
             request,
             queryset,
             action_name="action_confirm_phrases",
             title="Confirm Source-Backed Mutashabihat Phrases",
-            handler=lambda p, rev, rsn, ev, post: confirm_phrase_relationship(
-                p, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            required_perm="quran_core.approve_mutashabihat",
+            handler=lambda p, user, rsn, ev, post: confirm_phrase_relationship(
+                p, reviewer_user=user, reason=rsn, supporting_evidence=ev
             ),
         )
 
-    @admin.action(description="Apply authoritative source word-range correction (with confirmation)")
+    @admin.action(
+        description="Apply authoritative source word-range correction (with confirmation)",
+        permissions=["review_mutashabihat"],
+    )
     def action_correct_source_range(self, request, queryset):
         if queryset.count() != 1:
             self.message_user(
@@ -1374,39 +1415,48 @@ class MutashabihatPhraseAdmin(admin.ModelAdmin):
             queryset,
             action_name="action_correct_source_range",
             title="Apply Authoritative Source Range Correction",
+            required_perm="quran_core.review_mutashabihat",
             allow_range_inputs=True,
-            handler=lambda p, rev, rsn, ev, post: apply_phrase_source_range_correction(
+            handler=lambda p, user, rsn, ev, post: apply_phrase_source_range_correction(
                 p,
                 new_word_from=int(post.get("new_word_from", 0)),
                 new_word_to=int(post.get("new_word_to", 0)),
-                reviewer_id=rev,
+                reviewer_user=user,
                 reason=rsn,
                 supporting_evidence=ev,
                 approve=post.get("approve_after_correction") == "1",
             ),
         )
 
-    @admin.action(description="Defer selected phrases for further review (with confirmation)")
+    @admin.action(
+        description="Defer selected phrases for further review (with confirmation)",
+        permissions=["review_mutashabihat"],
+    )
     def action_defer_phrases(self, request, queryset):
         return self._run_phrase_confirmation_action(
             request,
             queryset,
             action_name="action_defer_phrases",
             title="Defer Mutashabihat Phrases for Further Review",
-            handler=lambda p, rev, rsn, ev, post: defer_review(
-                p, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            required_perm="quran_core.review_mutashabihat",
+            handler=lambda p, user, rsn, ev, post: defer_review(
+                p, reviewer_user=user, reason=rsn, supporting_evidence=ev
             ),
         )
 
-    @admin.action(description="Reject selected phrases (with confirmation & evidence)")
+    @admin.action(
+        description="Reject selected phrases (with confirmation & evidence)",
+        permissions=["review_mutashabihat"],
+    )
     def action_reject_phrases(self, request, queryset):
         return self._run_phrase_confirmation_action(
             request,
             queryset,
             action_name="action_reject_phrases",
             title="Reject Unsupported Mutashabihat Phrases",
-            handler=lambda p, rev, rsn, ev, post: reject_relationship(
-                p, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            required_perm="quran_core.review_mutashabihat",
+            handler=lambda p, user, rsn, ev, post: reject_relationship(
+                p, reviewer_user=user, reason=rsn, supporting_evidence=ev
             ),
         )
 
@@ -1423,12 +1473,14 @@ class MutashabihatOccurrenceAdmin(admin.ModelAdmin):
         "is_exact_duplicate",
         "match_kind",
         "review_status",
+        "approval_source",
         "publication_eligibility_badge",
         "reviewed_by",
     )
     list_filter = (
         "source_version",
         "review_status",
+        "approval_source",
         OccurrenceDiscrepancyCategoryFilter,
         "range_valid",
         "is_exact_duplicate",
@@ -1491,11 +1543,13 @@ class MutashabihatOccurrenceAdmin(admin.ModelAdmin):
         "jaccard_word_overlap",
         "anomaly_flags",
         "review_status",
+        "approval_source",
         "reviewed_by",
         "reviewed_at",
         "applied_correction",
         "created_at",
         "updated_at",
+        "stable_occurrence_id_display",
         "publication_eligibility_badge",
         "source_vs_occurrence_comparison_panel",
         "canonical_tokens_panel",
@@ -1518,6 +1572,26 @@ class MutashabihatOccurrenceAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+    def has_review_mutashabihat_occurrence_permission(self, request) -> bool:
+        return bool(
+            request.user.is_authenticated
+            and request.user.is_active
+            and request.user.has_perm("quran_core.review_mutashabihat_occurrence")
+        )
+
+    def has_approve_mutashabihat_occurrence_permission(self, request) -> bool:
+        return bool(
+            request.user.is_authenticated
+            and request.user.is_active
+            and request.user.has_perm("quran_core.approve_mutashabihat_occurrence")
+        )
+
+    @admin.display(description="Stable Identity & Revision")
+    def stable_occurrence_id_display(self, obj: MutashabihatOccurrence) -> str:
+        if obj is None or obj.pk is None:
+            return "—"
+        return f"{obj.stable_occurrence_id} (rev={obj.editorial_revision_number}, effective={obj.effective_range_id})"
 
     @admin.display(description="Phrase #", ordering="phrase__external_phrase_id")
     def phrase_ext_id(self, obj: MutashabihatOccurrence) -> int:
@@ -1619,18 +1693,33 @@ class MutashabihatOccurrenceAdmin(admin.ModelAdmin):
         *,
         action_name: str,
         title: str,
+        required_perm: str,
         allow_range_inputs: bool = False,
         handler=None,
     ):
+        if not (request.user.is_authenticated and request.user.is_active and request.user.has_perm(required_perm)):
+            raise PermissionDenied(
+                f"Account '{request.user.get_username()}' lacks required permission '{required_perm}'."
+            )
+
         if request.POST.get("apply_confirmed") == "1":
+            if allow_range_inputs and request.POST.get("approve_after_correction") == "1":
+                if not self.has_approve_mutashabihat_occurrence_permission(request):
+                    raise PermissionDenied(
+                        f"Account '{request.user.get_username()}' lacks 'quran_core.approve_mutashabihat_occurrence' "
+                        "required to approve after range correction."
+                    )
             reason = request.POST.get("reason", "").strip()
             evidence = request.POST.get("supporting_evidence", "").strip()
-            reviewer = request.user.get_username()
+            # Always bind reviewer identity strictly to request.user (never form input!)
+            reviewer_user = request.user
             ok = 0
             for occ in queryset.select_related("phrase", "ayah", "source_version", "source_version__resource"):
                 try:
-                    handler(occ, reviewer, reason, evidence, request.POST)
+                    handler(occ, reviewer_user, reason, evidence, request.POST)
                     ok += 1
+                except PermissionDenied:
+                    raise
                 except Exception as exc:
                     self.message_user(
                         request,
@@ -1640,7 +1729,7 @@ class MutashabihatOccurrenceAdmin(admin.ModelAdmin):
             if ok:
                 self.message_user(
                     request,
-                    f"Recorded editorial action '{action_name}' on {ok} occurrence(s) by reviewer '{reviewer}'.",
+                    f"Recorded editorial action '{action_name}' on {ok} occurrence(s) by authenticated reviewer '{reviewer_user.get_username()}'.",
                     level=messages.SUCCESS,
                 )
             return None
@@ -1665,6 +1754,7 @@ class MutashabihatOccurrenceAdmin(admin.ModelAdmin):
                 "queryset": queryset,
                 "preview_rows": preview_rows,
                 "allow_range_inputs": allow_range_inputs,
+                "can_approve_after_correction": self.has_approve_mutashabihat_occurrence_permission(request),
                 "default_word_from": first_o.word_from if (allow_range_inputs and first_o) else "",
                 "default_word_to": (
                     min(first_o.word_to, first_o.ayah.semantic_words_count)
@@ -1674,19 +1764,26 @@ class MutashabihatOccurrenceAdmin(admin.ModelAdmin):
             },
         )
 
-    @admin.action(description="Confirm occurrence relationship (with confirmation & evidence)")
+    @admin.action(
+        description="Confirm occurrence relationship (with confirmation & evidence)",
+        permissions=["approve_mutashabihat_occurrence"],
+    )
     def action_confirm_occurrences(self, request, queryset):
         return self._run_occ_confirmation_action(
             request,
             queryset,
             action_name="action_confirm_occurrences",
             title="Confirm Mutashabihat Occurrences",
-            handler=lambda o, rev, rsn, ev, post: confirm_occurrence_relationship(
-                o, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            required_perm="quran_core.approve_mutashabihat_occurrence",
+            handler=lambda o, user, rsn, ev, post: confirm_occurrence_relationship(
+                o, reviewer_user=user, reason=rsn, supporting_evidence=ev
             ),
         )
 
-    @admin.action(description="Apply authoritative occurrence range correction (with confirmation)")
+    @admin.action(
+        description="Apply authoritative occurrence range correction (with confirmation)",
+        permissions=["review_mutashabihat_occurrence"],
+    )
     def action_correct_occurrence_range(self, request, queryset):
         if queryset.count() != 1:
             self.message_user(
@@ -1700,62 +1797,79 @@ class MutashabihatOccurrenceAdmin(admin.ModelAdmin):
             queryset,
             action_name="action_correct_occurrence_range",
             title="Apply Authoritative Occurrence Range Correction",
+            required_perm="quran_core.review_mutashabihat_occurrence",
             allow_range_inputs=True,
-            handler=lambda o, rev, rsn, ev, post: apply_occurrence_range_correction(
+            handler=lambda o, user, rsn, ev, post: apply_occurrence_range_correction(
                 o,
                 new_word_from=int(post.get("new_word_from", 0)),
                 new_word_to=int(post.get("new_word_to", 0)),
-                reviewer_id=rev,
+                reviewer_user=user,
                 reason=rsn,
                 supporting_evidence=ev,
                 approve=post.get("approve_after_correction") == "1",
             ),
         )
 
-    @admin.action(description="Exclude selected invalid/unwanted occurrences (with confirmation)")
+    @admin.action(
+        description="Exclude selected invalid/unwanted occurrences (with confirmation)",
+        permissions=["review_mutashabihat_occurrence"],
+    )
     def action_exclude_occurrences(self, request, queryset):
         return self._run_occ_confirmation_action(
             request,
             queryset,
             action_name="action_exclude_occurrences",
             title="Exclude Mutashabihat Occurrences From Publication",
-            handler=lambda o, rev, rsn, ev, post: exclude_occurrence(
-                o, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            required_perm="quran_core.review_mutashabihat_occurrence",
+            handler=lambda o, user, rsn, ev, post: exclude_occurrence(
+                o, reviewer_user=user, reason=rsn, supporting_evidence=ev
             ),
         )
 
-    @admin.action(description="Resolve exact duplicate occurrences (deduplicate_publish)")
+    @admin.action(
+        description="Resolve exact duplicate occurrences (deduplicate_publish)",
+        permissions=["review_mutashabihat_occurrence"],
+    )
     def action_resolve_duplicates(self, request, queryset):
         return self._run_occ_confirmation_action(
             request,
             queryset,
             action_name="action_resolve_duplicates",
             title="Resolve Exact Duplicate Occurrences",
-            handler=lambda o, rev, rsn, ev, post: resolve_duplicate_occurrence(
-                o, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            required_perm="quran_core.review_mutashabihat_occurrence",
+            handler=lambda o, user, rsn, ev, post: resolve_duplicate_occurrence(
+                o, reviewer_user=user, reason=rsn, supporting_evidence=ev
             ),
         )
 
-    @admin.action(description="Defer selected occurrences for further review")
+    @admin.action(
+        description="Defer selected occurrences for further review",
+        permissions=["review_mutashabihat_occurrence"],
+    )
     def action_defer_occurrences(self, request, queryset):
         return self._run_occ_confirmation_action(
             request,
             queryset,
             action_name="action_defer_occurrences",
             title="Defer Mutashabihat Occurrences",
-            handler=lambda o, rev, rsn, ev, post: defer_review(
-                o, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            required_perm="quran_core.review_mutashabihat_occurrence",
+            handler=lambda o, user, rsn, ev, post: defer_review(
+                o, reviewer_user=user, reason=rsn, supporting_evidence=ev
             ),
         )
 
-    @admin.action(description="Reject selected occurrences (with confirmation & evidence)")
+    @admin.action(
+        description="Reject selected occurrences (with confirmation & evidence)",
+        permissions=["review_mutashabihat_occurrence"],
+    )
     def action_reject_occurrences(self, request, queryset):
         return self._run_occ_confirmation_action(
             request,
             queryset,
             action_name="action_reject_occurrences",
             title="Reject Unsupported Mutashabihat Occurrences",
-            handler=lambda o, rev, rsn, ev, post: reject_relationship(
-                o, reviewer_id=rev, reason=rsn, supporting_evidence=ev
+            required_perm="quran_core.review_mutashabihat_occurrence",
+            handler=lambda o, user, rsn, ev, post: reject_relationship(
+                o, reviewer_user=user, reason=rsn, supporting_evidence=ev
             ),
         )

@@ -8,9 +8,10 @@ import tempfile
 from pathlib import Path
 
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ValidationError
+from django.contrib.auth.models import AnonymousUser, Permission
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError
-from django.test import Client, TestCase
+from django.test import Client, TestCase, override_settings
 from django.urls import reverse
 
 from quran_core.exceptions import (
@@ -47,6 +48,7 @@ from quran_core.services.mutashabihat_editorial import (
     exclude_occurrence,
     get_editorial_history,
     include_omitted_source_occurrence,
+    record_verified_upstream_approval,
     reject_relationship,
     resolve_duplicate_occurrence,
     supersede_editorial_decision,
@@ -64,6 +66,7 @@ from quran_core.services.mutashabihat_queries import (
     get_relationships_for_token,
     get_source_occurrence_details,
     inspect_mutashabihat_source_version,
+    resolve_public_api_visibility,
     search_ayahs_by_mutashabihat_phrase,
     search_mutashabihat_phrases_by_text,
 )
@@ -302,6 +305,50 @@ class MutashabihatPhase3Tests(TestCase):
         self.tmpdir = tempfile.TemporaryDirectory()
         self.tmp = Path(self.tmpdir.name)
 
+        User = get_user_model()
+        perms = {
+            p.codename: p
+            for p in Permission.objects.filter(
+                content_type__app_label="quran_core",
+                codename__in=[
+                    "view_mutashabihatphrase",
+                    "change_mutashabihatphrase",
+                    "view_mutashabihatoccurrence",
+                    "change_mutashabihatoccurrence",
+                    "review_mutashabihat",
+                    "approve_mutashabihat",
+                    "verify_upstream_mutashabihat",
+                    "view_private_mutashabihat_preview",
+                    "review_mutashabihat_occurrence",
+                    "approve_mutashabihat_occurrence",
+                ],
+            )
+        }
+        self.scholar_ali = User.objects.create_user("ustadh-ali", "ali@example.com", "pw123456!", is_staff=True)
+        self.scholar_ali.user_permissions.add(*perms.values())
+
+        self.scholar_omar = User.objects.create_user("ustadh-omar", "omar@example.com", "pw123456!", is_staff=True)
+        self.scholar_omar.user_permissions.add(*perms.values())
+
+        self.triage_only = User.objects.create_user("triage_editor", "triage@example.com", "pw123456!", is_staff=True)
+        self.triage_only.user_permissions.add(
+            perms["view_mutashabihatphrase"],
+            perms["change_mutashabihatphrase"],
+            perms["view_mutashabihatoccurrence"],
+            perms["change_mutashabihatoccurrence"],
+            perms["review_mutashabihat"],
+            perms["review_mutashabihat_occurrence"],
+            perms["view_private_mutashabihat_preview"],
+        )
+
+        self.unprivileged_staff = User.objects.create_user("plain_staff", "plain@example.com", "pw123456!", is_staff=True)
+        self.unprivileged_staff.user_permissions.add(
+            perms["view_mutashabihatphrase"],
+            perms["change_mutashabihatphrase"],
+            perms["view_mutashabihatoccurrence"],
+            perms["change_mutashabihatoccurrence"],
+        )
+
     def tearDown(self):
         self.tmpdir.cleanup()
 
@@ -475,9 +522,9 @@ class MutashabihatPhase3Tests(TestCase):
 
         # Cannot approve OOB phrase or OOB occurrence
         with self.assertRaises(EditorialWorkflowError):
-            confirm_phrase_relationship(p12210, reviewer_id="scholar1", reason="test", supporting_evidence="ev")
+            confirm_phrase_relationship(p12210, reviewer_user=self.scholar_ali, reason="test", supporting_evidence="ev")
         with self.assertRaises(EditorialWorkflowError):
-            confirm_occurrence_relationship(o4970_bad, reviewer_id="scholar1", reason="test", supporting_evidence="ev")
+            confirm_occurrence_relationship(o4970_bad, reviewer_user=self.scholar_ali, reason="test", supporting_evidence="ev")
 
         # Cannot anchor an end-marker token on phrase or occurrence
         end_tok = QuranToken.objects.get(ayah=self.ayahs["1:1"], token_kind="end_marker")
@@ -521,7 +568,7 @@ class MutashabihatPhase3Tests(TestCase):
         # End-marker exclusion on editorial range correction service
         with self.assertRaises(MutashabihatIntegrityError):
             apply_phrase_source_range_correction(
-                p12210, new_word_from=3, new_word_to=6, reviewer_id="scholar1",
+                p12210, new_word_from=3, new_word_to=6, reviewer_user=self.scholar_ali,
                 reason="attempt end marker", supporting_evidence="ev",
             )
 
@@ -538,9 +585,12 @@ class MutashabihatPhase3Tests(TestCase):
         self.assertEqual(s["exact_duplicates_total"], 1)
         self.assertEqual(s["distinct_multi_occ_same_ayah_total"], 1)
         self.assertEqual(s["omitted_sources_total"], 1)
+        self.assertEqual(s["occurrence_review_status_breakdown"].get("duplicate_quarantined"), 1)
 
         # Word-level reverse lookup on 2:1:2 returns ALL 5 overlapping phrases (never collapses to 1!)
-        tok_rel = get_relationships_for_token(self.corpus, "2:1:2", visibility="private_preview")
+        tok_rel = get_relationships_for_token(
+            self.corpus, "2:1:2", visibility="private_preview", actor=self.scholar_ali
+        )
         self.assertEqual(tok_rel["overlap_depth"], 5)
         self.assertEqual(tok_rel["overlapping_external_phrase_ids"], [50, 1782, 7060, 9001, 12210])
 
@@ -549,36 +599,47 @@ class MutashabihatPhase3Tests(TestCase):
         self.assertEqual(tok_rel_pub["overlap_depth"], 0)
 
         # End-marker lookup returns 0 relationships
-        end_rel = get_relationships_for_token(self.corpus, "2:1:6", visibility="private_preview")
+        end_rel = get_relationships_for_token(
+            self.corpus, "2:1:6", visibility="private_preview", actor=self.scholar_ali
+        )
         self.assertEqual(end_rel["overlap_depth"], 0)
         self.assertEqual(end_rel["token_kind"], "end_marker")
 
         # Range overlap query on 2:1 [4..5] finds Phrase 50's second occurrence in 2:1 (and excludes OOB 4970)
-        rng_hits = get_phrases_overlapping_token_range(self.corpus, "2:1", 4, 5, visibility="private_preview")
+        rng_hits = get_phrases_overlapping_token_range(
+            self.corpus, "2:1", 4, 5, visibility="private_preview", actor=self.scholar_ali
+        )
         self.assertEqual(rng_hits["matching_external_phrase_ids"], [50])
 
         # Distinct occurrences within 2:1 preserve BOTH Phrase 50 spans ([1,2] and [4,5])
-        distinct_2_1 = get_distinct_occurrences_in_ayah(self.corpus, "2:1", visibility="private_preview")
+        distinct_2_1 = get_distinct_occurrences_in_ayah(
+            self.corpus, "2:1", visibility="private_preview", actor=self.scholar_ali
+        )
         p50_ranges = [[o["word_from"], o["word_to"]] for o in distinct_2_1 if o["external_phrase_id"] == 50]
         self.assertEqual(p50_ranges, [[1, 2], [4, 5]])
 
         # Exact duplicate Phrase 75 @ 2:2 is preserved in raw/all_raw, excluded from private_preview, and cannot be approved
-        all_p75 = get_occurrences_for_phrase(self.corpus, 75, visibility="all_raw")
-        preview_p75 = get_occurrences_for_phrase(self.corpus, 75, visibility="private_preview")
+        all_p75 = get_occurrences_for_phrase(self.corpus, 75, visibility="all_raw", actor=self.scholar_ali)
+        preview_p75 = get_occurrences_for_phrase(
+            self.corpus, 75, visibility="private_preview", actor=self.scholar_ali
+        )
         self.assertEqual(all_p75["returned_occurrence_count"], 3)
         self.assertEqual(preview_p75["returned_occurrence_count"], 2)
         dup_occ = MutashabihatOccurrence.objects.get(phrase__external_phrase_id=75, is_exact_duplicate=True)
+        self.assertEqual(dup_occ.review_status, "duplicate_quarantined")
         with self.assertRaises(EditorialWorkflowError):
-            confirm_occurrence_relationship(dup_occ, reviewer_id="scholar1", reason="bad", supporting_evidence="ev")
+            confirm_occurrence_relationship(dup_occ, reviewer_user=self.scholar_ali, reason="bad", supporting_evidence="ev")
 
         # Omitted source Phrase 1782 @ 1:1 is surfaced distinctly in get_phrases_for_ayah
-        ayah_1_1 = get_phrases_for_ayah(self.corpus, "1:1", visibility="private_preview")
+        ayah_1_1 = get_phrases_for_ayah(self.corpus, "1:1", visibility="private_preview", actor=self.scholar_ali)
         p1782_entry = next(p for p in ayah_1_1["phrases"] if p["external_phrase_id"] == 1782)
         self.assertTrue(p1782_entry["source_only_omitted_from_occurrences"])
         self.assertEqual(p1782_entry["occurrences_in_ayah"], [])
 
         # Reverse index uses canonical public identifiers (never DB PKs)
-        rev_idx = build_mutashabihat_reverse_index(self.corpus, visibility="private_preview")
+        rev_idx = build_mutashabihat_reverse_index(
+            self.corpus, visibility="private_preview", actor=self.scholar_ali
+        )
         self.assertIn("2:1:2", rev_idx["by_token_location"])
         self.assertEqual(len(rev_idx["by_token_location"]["2:1:2"]), 5)
 
@@ -608,6 +669,7 @@ class MutashabihatPhase3Tests(TestCase):
         hl = build_ayah_highlight_contract(
             self.corpus, "3:1", visibility="private_preview",
             script_codes=("qpc_hafs", "digital_khatt_v2", "qpc_v2_glyph"),
+            actor=self.scholar_ali,
         )
         self.assertEqual(len(hl["highlights"]), 1)
         span = hl["highlights"][0]
@@ -627,21 +689,22 @@ class MutashabihatPhase3Tests(TestCase):
         p50_occs = list(p50.occurrences.order_by("ayah__number_in_corpus", "word_from"))
         self.assertEqual(len(p50_occs), 3)
 
-        # Automated/agent reviewer IDs are strictly forbidden
-        for bad_rev in ("", "auto", "coding-agent", "similarity-score", "bot"):
-            with self.assertRaises(EditorialWorkflowError):
-                confirm_phrase_relationship(p50, reviewer_id=bad_rev, reason="r", supporting_evidence="e")
+        # String-only / unauthenticated reviewer IDs are strictly forbidden (PermissionDenied)
+        for bad_rev in ("", "auto", "coding-agent", "similarity-score", "bot", "dr-fake-string"):
+            with self.assertRaises(PermissionDenied):
+                confirm_phrase_relationship(p50, reviewer_user=bad_rev, reason="r", supporting_evidence="e")
 
         # Approve phrase + ONLY 1 occurrence -> partial group (< 2 approved) MUST stay non-public!
-        confirm_phrase_relationship(p50, reviewer_id="ustadh-ali", reason="Verified", supporting_evidence="Mushaf 1421H")
-        confirm_occurrence_relationship(p50_occs[0], reviewer_id="ustadh-ali", reason="Source occ", supporting_evidence="Mushaf 1421H")
+        confirm_phrase_relationship(p50, reviewer_user=self.scholar_ali, reason="Verified", supporting_evidence="Mushaf 1421H")
+        confirm_occurrence_relationship(p50_occs[0], reviewer_user=self.scholar_ali, reason="Source occ", supporting_evidence="Mushaf 1421H")
         p50.refresh_from_db()
         self.assertEqual(p50.approved_occurrence_count, 1)
+        self.assertEqual(p50.approval_source, "local_editorial")
         self.assertFalse(p50.is_public_eligible)
         self.assertEqual(get_occurrences_for_phrase(self.corpus, 50, visibility="public_eligible")["returned_occurrence_count"], 0)
 
         # Approve 2nd occurrence (leaving 3rd unapproved) -> public-eligible with strictly 2 occurrences!
-        confirm_occurrence_relationship(p50_occs[1], reviewer_id="ustadh-ali", reason="2nd occ", supporting_evidence="Mushaf 1421H")
+        confirm_occurrence_relationship(p50_occs[1], reviewer_user=self.scholar_ali, reason="2nd occ", supporting_evidence="Mushaf 1421H")
         p50.refresh_from_db()
         self.assertEqual(p50.approved_occurrence_count, 2)
         self.assertTrue(p50.is_public_eligible)
@@ -652,19 +715,21 @@ class MutashabihatPhase3Tests(TestCase):
         # Range correction on OOB Phrase 12210 preserves original_source_word_to=6 untouched
         p12210 = MutashabihatPhrase.objects.get(external_phrase_id=12210)
         apply_phrase_source_range_correction(
-            p12210, new_word_from=3, new_word_to=5, reviewer_id="ustadh-ali",
+            p12210, new_word_from=3, new_word_to=5, reviewer_user=self.scholar_ali,
             reason="Exclude end marker per ayah[source.key]", supporting_evidence="QUL ayah[1:1]=[3,5]", approve=True,
         )
         p12210.refresh_from_db()
         self.assertEqual((p12210.original_source_word_from, p12210.original_source_word_to), (3, 6))
         self.assertEqual((p12210.source_word_from, p12210.source_word_to), (3, 5))
         self.assertTrue(p12210.source_range_valid)
+        self.assertEqual(p12210.approval_source, "local_editorial")
 
         # Supersede decision creates r2 pointing supersedes=r1 and marks r1 superseded
         p12210, corr2 = supersede_editorial_decision(
-            p12210, new_review_status="deferred", reviewer_id="ustadh-omar",
+            p12210, new_review_status="deferred", reviewer_user=self.scholar_omar,
             reason="Hold for second committee pass", supporting_evidence="Committee log #12",
         )
+        self.assertEqual(p12210.approval_source, "unverified")
         hist = get_editorial_history(p12210)
         self.assertEqual(len(hist), 2)
         self.assertEqual(hist[0]["review_status"], "superseded")
@@ -673,26 +738,26 @@ class MutashabihatPhase3Tests(TestCase):
 
         # Resolve duplicate, exclude invalid occurrence, include omitted source 1782, defer & reject
         dup = MutashabihatOccurrence.objects.get(phrase__external_phrase_id=75, is_exact_duplicate=True)
-        resolve_duplicate_occurrence(dup, reviewer_id="ustadh-ali", reason="Duplicate", supporting_evidence="Raw JSON")
+        resolve_duplicate_occurrence(dup, reviewer_user=self.scholar_ali, reason="Duplicate", supporting_evidence="Raw JSON")
         dup.refresh_from_db()
         self.assertEqual(dup.review_status, "excluded")
 
         bad4970 = MutashabihatOccurrence.objects.get(phrase__external_phrase_id=4970, ayah=self.ayahs["2:1"])
-        exclude_occurrence(bad4970, reviewer_id="ustadh-ali", reason="OOB beyond ayah", supporting_evidence="5 semantic words")
+        exclude_occurrence(bad4970, reviewer_user=self.scholar_ali, reason="OOB beyond ayah", supporting_evidence="5 semantic words")
         bad4970.refresh_from_db()
         self.assertEqual(bad4970.review_status, "excluded")
 
         p1782 = MutashabihatPhrase.objects.get(external_phrase_id=1782)
         added_occ, _ = include_omitted_source_occurrence(
-            p1782, reviewer_id="ustadh-ali", reason="Restore documented source", supporting_evidence="QUL source 1:1 [2..3]", approve=True
+            p1782, reviewer_user=self.scholar_ali, reason="Restore documented source", supporting_evidence="QUL source 1:1 [2..3]", approve=True
         )
         self.assertTrue(added_occ.is_editorial_addition)
         self.assertEqual(added_occ.ayah.verse_key, "1:1")
 
         p876 = MutashabihatPhrase.objects.get(external_phrase_id=876)
-        defer_review(p876, reviewer_id="ustadh-ali", reason="Needs scholarly review")
+        defer_review(p876, reviewer_user=self.scholar_ali, reason="Needs scholarly review")
         self.assertEqual(p876.review_status, "deferred")
-        reject_relationship(p876, reviewer_id="ustadh-omar", reason="Unrelated", supporting_evidence="Zero lexical overlap")
+        reject_relationship(p876, reviewer_user=self.scholar_omar, reason="Unrelated", supporting_evidence="Zero lexical overlap")
         self.assertEqual(p876.review_status, "rejected")
 
         # Validate entire corpus post-editorial workflow
@@ -734,9 +799,9 @@ class MutashabihatPhase3Tests(TestCase):
         # Approve Phrase 50 + 2 of its 3 occurrences in v1, then pin & publish Release R1
         p50_v1 = MutashabihatPhrase.objects.get(source_version=sv1, external_phrase_id=50)
         occs_v1 = list(p50_v1.occurrences.order_by("ayah__number_in_corpus", "word_from"))
-        confirm_phrase_relationship(p50_v1, reviewer_id="scholar1", reason="r1", supporting_evidence="e1")
-        confirm_occurrence_relationship(occs_v1[0], reviewer_id="scholar1", reason="r1", supporting_evidence="e1")
-        confirm_occurrence_relationship(occs_v1[1], reviewer_id="scholar1", reason="r1", supporting_evidence="e1")
+        confirm_phrase_relationship(p50_v1, reviewer_user=self.scholar_ali, reason="r1", supporting_evidence="e1")
+        confirm_occurrence_relationship(occs_v1[0], reviewer_user=self.scholar_ali, reason="r1", supporting_evidence="e1")
+        confirm_occurrence_relationship(occs_v1[1], reviewer_user=self.scholar_ali, reason="r1", supporting_evidence="e1")
 
         r1 = ContentRelease.objects.create(release_id="r1-mut", corpus=self.corpus)
         pin_source_version(r1, sv1)
@@ -757,8 +822,8 @@ class MutashabihatPhase3Tests(TestCase):
         )
 
         # Later editorial approval of 3rd occurrence AND rejection of 1st occurrence MUST NOT alter published R1!
-        confirm_occurrence_relationship(occs_v1[2], reviewer_id="scholar2", reason="add 3rd", supporting_evidence="e2")
-        reject_relationship(occs_v1[0], reviewer_id="scholar2", reason="revoke 1st", supporting_evidence="e3")
+        confirm_occurrence_relationship(occs_v1[2], reviewer_user=self.scholar_omar, reason="add 3rd", supporting_evidence="e2")
+        reject_relationship(occs_v1[0], reviewer_user=self.scholar_omar, reason="revoke 1st", supporting_evidence="e3")
 
         verify_release_reproducibility(r1)
         resolved_r1_after = resolve_release_inputs(r1)
@@ -842,14 +907,16 @@ class MutashabihatPhase3Tests(TestCase):
         spv = self.corpus.search_profile_versions.get(pk=sp_res["profile_version_id"])
 
         # Canonical phrase search returns reading-order distinct ayahs in private_preview, 0 in public_eligible
-        prev_hits = search_ayahs_by_mutashabihat_phrase(self.corpus, 50, visibility="private_preview")
+        prev_hits = search_ayahs_by_mutashabihat_phrase(
+            self.corpus, 50, visibility="private_preview", actor=self.scholar_ali
+        )
         self.assertEqual([a.verse_key for a in prev_hits], ["1:1", "2:1"])
         pub_hits = search_ayahs_by_mutashabihat_phrase(self.corpus, 50, visibility="public_eligible")
         self.assertEqual(pub_hits, [])
 
         # Text-to-phrase search via Uthmani folded profile
         txt_hits = search_mutashabihat_phrases_by_text(
-            self.corpus, spv, text="دون الله", strategy="folded", visibility="private_preview"
+            self.corpus, spv, text="دون الله", strategy="folded", visibility="private_preview", actor=self.scholar_ali
         )
         self.assertIn(50, [x["external_phrase_id"] for x in txt_hits])
 
@@ -889,7 +956,7 @@ class MutashabihatPhase3Tests(TestCase):
             {"action": "action_confirm_phrases", "_selected_action": [str(p50.pk)]},
         )
         self.assertEqual(r_step1.status_code, 200)
-        self.assertContains(r_step1, "Editorial Attribution Required")
+        self.assertContains(r_step1, "Authenticated Editorial Attribution")
         p50.refresh_from_db()
         self.assertNotEqual(p50.review_status, "approved")
 
@@ -908,6 +975,7 @@ class MutashabihatPhase3Tests(TestCase):
         self.assertEqual(r_step2.status_code, 200)
         p50.refresh_from_db()
         self.assertEqual(p50.review_status, "approved")
+        self.assertEqual(p50.approval_source, "local_editorial")
         self.assertEqual(p50.reviewed_by, "editor_admin")
         self.assertEqual(
             EditorialCorrection.objects.filter(target_key="phrase:50", reviewer_id="editor_admin").count(), 1
@@ -924,13 +992,13 @@ class MutashabihatPhase3Tests(TestCase):
         # Reject invalid out-of-bounds range correction
         with self.assertRaises(MutashabihatIntegrityError):
             apply_occurrence_range_correction(
-                bad4970, new_word_from=4, new_word_to=6, reviewer_id="scholar1",
+                bad4970, new_word_from=4, new_word_to=6, reviewer_user=self.scholar_ali,
                 reason="attempt end marker", supporting_evidence="ev",
             )
 
         # Apply valid canonical range correction preserving original_word_from/to=[4,7]
         apply_occurrence_range_correction(
-            bad4970, new_word_from=4, new_word_to=5, reviewer_id="scholar1",
+            bad4970, new_word_from=4, new_word_to=5, reviewer_user=self.scholar_ali,
             reason="Verified canonical range in 2:1", supporting_evidence="Mushaf 1421H", approve=True,
         )
         bad4970.refresh_from_db()
@@ -938,6 +1006,7 @@ class MutashabihatPhase3Tests(TestCase):
         self.assertEqual((bad4970.original_word_from, bad4970.original_word_to), (4, 7))
         self.assertEqual((bad4970.word_from, bad4970.word_to), (4, 5))
         self.assertEqual(bad4970.review_status, "approved")
+        self.assertEqual(bad4970.approval_source, "local_editorial")
 
         # Verify bulk_update guards on both MutashabihatPhrase and MutashabihatOccurrence
         p50 = MutashabihatPhrase.objects.get(external_phrase_id=50)
@@ -1008,3 +1077,405 @@ class MutashabihatPhase3Tests(TestCase):
         self.assertEqual(comp["legacy_frontend_highlighting_reproduction"]["total_accounted"], 17)
         self.assertEqual(comp["separated_eligibility_metrics"]["structurally_highlightable_distinct_occurrences"], 15)
         self.assertEqual(comp["separated_eligibility_metrics"]["public_eligible_occurrences"], 0)
+
+    def test_11_upstream_approval_vs_local_editorial_provenance(self):
+        p_file, pv_file = self._build_rich_phrases_fixture()
+        res = import_mutashabihat_dataset(
+            self.corpus, phrases_path=p_file, phrase_verses_path=pv_file, version_label="v1"
+        )
+        sv = SourceVersion.objects.get(pk=res["source_version_id"])
+
+        # All imported records default to unverified (NEVER auto-approved from QUL export)
+        self.assertEqual(MutashabihatPhrase.objects.filter(approval_source="unverified").count(), 8)
+        self.assertEqual(MutashabihatOccurrence.objects.filter(approval_source="unverified").count(), 17)
+
+        # Bare "included in QUL export" claim is rejected as insufficient scholarly evidence
+        with self.assertRaises(EditorialWorkflowError):
+            record_verified_upstream_approval(
+                sv,
+                reviewer_user=self.scholar_ali,
+                upstream_authority="QUL",
+                supporting_evidence="Included in QUL export",
+                reason="Bulk accept",
+                phrase_ids=[50],
+            )
+
+        # User lacking verify_upstream_mutashabihat permission is denied
+        with self.assertRaises(PermissionDenied):
+            record_verified_upstream_approval(
+                sv,
+                reviewer_user=self.triage_only,
+                upstream_authority="KFGQPC Scientific Committee Attestation #2026-04",
+                supporting_evidence="Signed committee attestation URL https://example.org/attestation/2026-04",
+                reason="Apply verified upstream attestation",
+                phrase_ids=[50],
+            )
+
+        # Record verified upstream approval across [50 (clean), 7060 (disagreement), 12210 (OOB), 75 (dup + low overlap)]
+        up_res = record_verified_upstream_approval(
+            sv,
+            reviewer_user=self.scholar_ali,
+            upstream_authority="KFGQPC Scientific Committee Attestation #2026-04",
+            upstream_reviewer_id="committee-chair-ref-1448",
+            supporting_evidence="Signed scholarly attestation covering clean exact groups (Ref #2026-04, SHA256 verified).",
+            reason="Verified upstream scholarly approval for clean non-discrepancy phrase groups",
+            phrase_ids=[50, 7060, 12210, 75],
+            exclude_discrepancies=True,
+        )
+        # Phrase 50 approved via verified_upstream; 7060 (disagreement) & 12210 (OOB) skipped!
+        self.assertIn(50, up_res["approved_phrases"])
+        self.assertNotIn(7060, up_res["approved_phrases"])
+        self.assertNotIn(12210, up_res["approved_phrases"])
+        p50 = MutashabihatPhrase.objects.get(external_phrase_id=50)
+        self.assertEqual(p50.review_status, "approved")
+        self.assertEqual(p50.approval_source, "verified_upstream")
+        self.assertEqual(p50.occurrences.filter(approval_source="verified_upstream").count(), 3)
+        # Exact duplicate on Phrase 75 remains unverified/quarantined
+        dup75 = MutashabihatOccurrence.objects.get(phrase__external_phrase_id=75, is_exact_duplicate=True)
+        self.assertEqual(dup75.approval_source, "unverified")
+        self.assertEqual(dup75.review_status, "duplicate_quarantined")
+
+        # Contrast with local editorial approval on Phrase 9001
+        p9001 = MutashabihatPhrase.objects.get(external_phrase_id=9001)
+        confirm_phrase_relationship(
+            p9001, reviewer_user=self.scholar_omar,
+            reason="Local committee review", supporting_evidence="Direct Mushaf 1421H check",
+        )
+        p9001.refresh_from_db()
+        self.assertEqual(p9001.approval_source, "local_editorial")
+
+        # DB/model constraint forbids approved without approval_source or non-approved with verified_upstream
+        p50.approval_source = "unverified"
+        with self.assertRaises(ValidationError):
+            p50.save()
+        p7060 = MutashabihatPhrase.objects.get(external_phrase_id=7060)
+        p7060.approval_source = "verified_upstream"
+        with self.assertRaises(ValidationError):
+            p7060.save()
+
+        # Verify validation & frozen release snapshot preserve approval_source provenance
+        val = validate_mutashabihat_integrity(self.corpus, version_label="v1")
+        self.assertEqual(val["status"], "PASS")
+        self.assertEqual(val["counts"]["phrases_approved_verified_upstream"], 2)  # 50 and 75 (75 has no phrase-level source disagreement)
+        self.assertEqual(val["counts"]["phrases_approved_local_editorial"], 1)  # 9001
+
+        r1 = ContentRelease.objects.create(release_id="r-prov-1", corpus=self.corpus)
+        pin_source_version(r1, sv)
+        mpin = pin_mutashabihat_snapshot(r1, sv, allow_empty=False)
+        p50_pin = next(x for x in mpin.pinned_relationships_json if x["external_phrase_id"] == 50)
+        self.assertEqual(p50_pin["approval_source"], "verified_upstream")
+        self.assertTrue(all(o["approval_source"] == "verified_upstream" for o in p50_pin["occurrences"]))
+
+    def test_12_editorial_identity_authorization_and_admin_impersonation_guard(self):
+        p_file, pv_file = self._build_rich_phrases_fixture()
+        import_mutashabihat_dataset(
+            self.corpus, phrases_path=p_file, phrase_verses_path=pv_file, version_label="v1"
+        )
+        p50 = MutashabihatPhrase.objects.get(external_phrase_id=50)
+        o50 = p50.occurrences.first()
+
+        # 1. Anonymous, None, plain strings, inactive user, and unprivileged staff all rejected
+        User = get_user_model()
+        inactive_scholar = User.objects.create_user("inactive_ed", "i@example.com", "pw123!", is_staff=True, is_active=False)
+        inactive_scholar.user_permissions.set(self.scholar_ali.user_permissions.all())
+
+        for bad_actor in (None, AnonymousUser(), "ustadh-ali", "bot", inactive_scholar, self.unprivileged_staff, self.triage_only):
+            with self.assertRaises(PermissionDenied):
+                confirm_phrase_relationship(p50, reviewer_user=bad_actor, reason="r", supporting_evidence="e")
+            with self.assertRaises(PermissionDenied):
+                confirm_occurrence_relationship(o50, reviewer_user=bad_actor, reason="r", supporting_evidence="e")
+
+        # 2. Bot-named superuser is still rejected by editorial attribution guard
+        bot_su = User.objects.create_superuser("bot", "bot@example.com", "pw123!")
+        with self.assertRaises(EditorialWorkflowError):
+            confirm_phrase_relationship(p50, reviewer_user=bot_su, reason="r", supporting_evidence="e")
+
+        # 3. Django Admin enforces permissions (HTTP 403 on unauthorized direct POST)
+        triage_client = Client()
+        triage_client.force_login(self.triage_only)
+        # Triage-only user lacks approve_mutashabihat -> action_confirm_phrases not offered and direct POST rejected
+        r_forbid = triage_client.post(
+            reverse("admin:quran_core_mutashabihatphrase_changelist"),
+            {
+                "action": "action_confirm_phrases",
+                "_selected_action": [str(p50.pk)],
+                "apply_confirmed": "1",
+                "reason": "Attempt escalate",
+                "supporting_evidence": "None",
+            },
+        )
+        self.assertIn(r_forbid.status_code, (302, 403))
+        p50.refresh_from_db()
+        self.assertNotEqual(p50.review_status, "approved")
+
+        # Triage-only user CAN range-correct into needs_review, but CANNOT force approve_after_correction=1 (HTTP 403!)
+        r_escalate = triage_client.post(
+            reverse("admin:quran_core_mutashabihatphrase_changelist"),
+            {
+                "action": "action_correct_source_range",
+                "_selected_action": [str(p50.pk)],
+                "apply_confirmed": "1",
+                "new_word_from": "1",
+                "new_word_to": "2",
+                "approve_after_correction": "1",
+                "reason": "Escalation test",
+                "supporting_evidence": "Ev",
+            },
+        )
+        self.assertEqual(r_escalate.status_code, 403)
+        p50.refresh_from_db()
+        self.assertNotEqual(p50.review_status, "approved")
+
+        # 4. Spoofed reviewed_by / reviewer_id form fields in Admin POST are completely ignored!
+        ali_client = Client()
+        ali_client.force_login(self.scholar_ali)
+        r_ok = ali_client.post(
+            reverse("admin:quran_core_mutashabihatphrase_changelist"),
+            {
+                "action": "action_confirm_phrases",
+                "_selected_action": [str(p50.pk)],
+                "apply_confirmed": "1",
+                "reviewed_by": "impersonated_mufti",
+                "reviewer_id": "impersonated_mufti",
+                "reason": "Verified against 1421H Mushaf",
+                "supporting_evidence": "Direct token inspection 1:1:1..1:1:2",
+            },
+            follow=True,
+        )
+        self.assertEqual(r_ok.status_code, 200)
+        p50.refresh_from_db()
+        self.assertEqual(p50.review_status, "approved")
+        self.assertEqual(p50.reviewed_by, "ustadh-ali")
+        corr = p50.applied_correction
+        self.assertEqual(corr.reviewer_id, "ustadh-ali")
+        self.assertEqual(corr.replacement_value_json["authenticated_user_id"], self.scholar_ali.pk)
+        self.assertIn("verifies account authorization only", corr.replacement_value_json["authorization_note"].lower())
+
+    def test_13_stable_occurrence_identity_across_correction_duplicate_and_rollback(self):
+        p_file, pv_file = self._build_rich_phrases_fixture()
+        res = import_mutashabihat_dataset(
+            self.corpus, phrases_path=p_file, phrase_verses_path=pv_file, version_label="v1"
+        )
+        sv = SourceVersion.objects.get(pk=res["source_version_id"])
+
+        p50 = MutashabihatPhrase.objects.get(external_phrase_id=50)
+        o_target = MutashabihatOccurrence.objects.get(phrase=p50, ayah=self.ayahs["2:1"], original_word_from=1, original_word_to=2)
+        o_other = MutashabihatOccurrence.objects.get(phrase=p50, ayah=self.ayahs["1:1"])
+
+        # Capture immutable identity BEFORE any editorial modification (strictly PK-free canonical format)
+        orig_stable_id = o_target.stable_occurrence_id
+        self.assertEqual(orig_stable_id, "test-hafs:v1:phrase:50:occ:2:1:raw:0:1-2")
+        self.assertEqual(o_target.public_id, orig_stable_id)
+        self.assertEqual(o_target.editorial_revision_id, f"{orig_stable_id}@rev:0")
+        self.assertEqual(o_target.effective_range_id, "2:1:1-2")
+
+        # Approve and publish Release R1 at range [1..2]
+        confirm_phrase_relationship(p50, reviewer_user=self.scholar_ali, reason="r1", supporting_evidence="ev1")
+        confirm_occurrence_relationship(o_other, reviewer_user=self.scholar_ali, reason="r1", supporting_evidence="ev1")
+        confirm_occurrence_relationship(o_target, reviewer_user=self.scholar_ali, reason="r1", supporting_evidence="ev1")
+        o_target.refresh_from_db()
+        self.assertEqual(o_target.stable_occurrence_id, orig_stable_id)
+        self.assertEqual(o_target.editorial_revision_id, f"{orig_stable_id}@rev:1")
+
+        r1 = ContentRelease.objects.create(release_id="rel-id-1", corpus=self.corpus)
+        pin_source_version(r1, sv)
+        pin_mutashabihat_snapshot(r1, sv, allow_empty=False)
+        validate_release(r1, require_public_rights=False, validate_corpus=False)
+        approve_release(r1)
+        ch = ReleaseChannel.objects.create(code="id-ch", corpus=self.corpus)
+        publish_release(r1, channel=ch, actor="owner", validate_corpus=False)
+
+        # Range-correct o_target from [1..2] to [1..3] -> stable_occurrence_id MUST NOT CHANGE!
+        apply_occurrence_range_correction(
+            o_target, new_word_from=1, new_word_to=3, reviewer_user=self.scholar_omar,
+            reason="Extend span to word 3", supporting_evidence="Committee decision #9", approve=True,
+        )
+        o_target.refresh_from_db()
+        self.assertEqual(o_target.stable_occurrence_id, orig_stable_id)
+        self.assertEqual(o_target.public_id, orig_stable_id)
+        self.assertEqual(o_target.effective_range_id, "2:1:1-3")
+        self.assertEqual(o_target.editorial_revision_id, f"{orig_stable_id}@rev:2")
+
+        # Publish R2 with updated range [1..3]@rev:2
+        r2 = ContentRelease.objects.create(release_id="rel-id-2", corpus=self.corpus, predecessor=r1)
+        pin_source_version(r2, sv)
+        pin_mutashabihat_snapshot(r2, sv, allow_empty=False)
+        validate_release(r2, require_public_rights=False, validate_corpus=False)
+        approve_release(r2)
+        publish_release(r2, channel=ch, actor="owner", validate_corpus=False)
+
+        # Rollback channel to R1 and build restorative release R3
+        rollback_channel(ch, r1, actor="owner", reason="Restore R1")
+        r3 = create_restorative_release(r1, "rel-id-3-restored", predecessor=r2)
+        validate_release(r3, require_public_rights=False, validate_corpus=False)
+        approve_release(r3)
+        publish_release(r3, channel=ch, actor="owner", validate_corpus=False)
+
+        r1_occ = next(o for o in resolve_release_inputs(r1)["mutashabihat_datasets"][0]["relationships"][0]["occurrences"] if o["ayah_key"] == "2:1")
+        r2_occ = next(o for o in resolve_release_inputs(r2)["mutashabihat_datasets"][0]["relationships"][0]["occurrences"] if o["ayah_key"] == "2:1")
+        r3_occ = next(o for o in resolve_release_inputs(r3)["mutashabihat_datasets"][0]["relationships"][0]["occurrences"] if o["ayah_key"] == "2:1")
+
+        # Same stable_occurrence_id across R1, R2, and R3; distinct revisions & published IDs!
+        self.assertEqual(r1_occ["stable_occurrence_id"], orig_stable_id)
+        self.assertEqual(r2_occ["stable_occurrence_id"], orig_stable_id)
+        self.assertEqual(r3_occ["stable_occurrence_id"], orig_stable_id)
+        self.assertEqual((r1_occ["word_from"], r1_occ["word_to"]), (1, 2))
+        self.assertEqual((r2_occ["word_from"], r2_occ["word_to"]), (1, 3))
+        self.assertEqual((r3_occ["word_from"], r3_occ["word_to"]), (1, 2))
+        self.assertEqual(r1_occ["published_occurrence_id"], f"rel-id-1::{orig_stable_id}@rev:1")
+        self.assertEqual(r2_occ["published_occurrence_id"], f"rel-id-2::{orig_stable_id}@rev:2")
+        self.assertEqual(r3_occ["published_occurrence_id"], r1_occ["published_occurrence_id"])
+
+        # Raw duplicate identity remains distinct & linked to primary before and after resolution
+        dup = MutashabihatOccurrence.objects.get(phrase__external_phrase_id=75, is_exact_duplicate=True)
+        dup_stable_before = dup.stable_occurrence_id
+        dup_raw_id_before = dup.raw_duplicate_id
+        self.assertIn("::dup_of::", dup_raw_id_before)
+        self.assertNotEqual(dup.stable_occurrence_id, dup.duplicate_of.stable_occurrence_id)
+        resolve_duplicate_occurrence(dup, reviewer_user=self.scholar_ali, reason="Dedup", supporting_evidence="Raw JSON")
+        dup.refresh_from_db()
+        self.assertEqual(dup.stable_occurrence_id, dup_stable_before)
+        self.assertEqual(dup.raw_duplicate_id, dup_raw_id_before)
+        self.assertEqual(dup.editorial_revision_id, f"{dup_stable_before}@rev:1")
+
+    def test_14_group_publication_eligibility_all_five_semantics(self):
+        p_file, pv_file = self._build_rich_phrases_fixture()
+        res = import_mutashabihat_dataset(
+            self.corpus, phrases_path=p_file, phrase_verses_path=pv_file, version_label="v1"
+        )
+        sv = SourceVersion.objects.get(pk=res["source_version_id"])
+
+        # Case 1: Two approved occurrences in DIFFERENT ayahs -> eligible (occ=2, ayah=2)
+        p75 = MutashabihatPhrase.objects.get(external_phrase_id=75)
+        p75_valid = list(p75.occurrences.filter(is_exact_duplicate=False).order_by("ayah__number_in_corpus"))
+        confirm_phrase_relationship(p75, reviewer_user=self.scholar_ali, reason="c1", supporting_evidence="ev")
+        confirm_occurrence_relationship(p75_valid[0], reviewer_user=self.scholar_ali, reason="c1", supporting_evidence="ev")
+        confirm_occurrence_relationship(p75_valid[1], reviewer_user=self.scholar_ali, reason="c1", supporting_evidence="ev")
+        p75.refresh_from_db()
+        self.assertTrue(p75.is_public_eligible)
+        self.assertEqual((p75.approved_occurrence_count, p75.approved_ayah_count), (2, 2))
+
+        # Case 2: Two distinct approved occurrences within the SAME ayah (2:1 [1..2] & [4..5] on Phrase 50)
+        # -> eligible as repeated occurrences within one ayah (occ=2, ayah=1 — distinct counters!)
+        p50 = MutashabihatPhrase.objects.get(external_phrase_id=50)
+        p50_in_2_1 = list(p50.occurrences.filter(ayah=self.ayahs["2:1"]).order_by("word_from"))
+        self.assertEqual(len(p50_in_2_1), 2)
+        confirm_phrase_relationship(p50, reviewer_user=self.scholar_ali, reason="c2", supporting_evidence="ev")
+        confirm_occurrence_relationship(p50_in_2_1[0], reviewer_user=self.scholar_ali, reason="c2", supporting_evidence="ev")
+        confirm_occurrence_relationship(p50_in_2_1[1], reviewer_user=self.scholar_ali, reason="c2", supporting_evidence="ev")
+        p50.refresh_from_db()
+        self.assertTrue(p50.is_public_eligible)
+        self.assertEqual((p50.approved_occurrence_count, p50.approved_ayah_count), (2, 1))
+        # Also covers Case 5 (partially approved: 3rd occurrence in 1:1 is unapproved and excluded!)
+        pub_50 = get_occurrences_for_phrase(self.corpus, 50, visibility="public_eligible")
+        self.assertEqual(pub_50["returned_occurrence_count"], 2)
+        self.assertEqual(pub_50["returned_distinct_ayah_count"], 1)
+
+        # Case 3 & 4: Omitted source (Phrase 1782 @ 1:1 not in exported occurrences; 1 exported occ in 2:1)
+        # -> source is NOT auto-fabricated, AND valid approved phrase with ONLY 1 approved occurrence
+        #    MUST remain NOT public-eligible!
+        p1782 = MutashabihatPhrase.objects.get(external_phrase_id=1782)
+        p1782_occs = list(p1782.occurrences.order_by("ayah__number_in_corpus"))
+        self.assertEqual(len(p1782_occs), 1)
+        self.assertFalse(p1782.source_in_exported_occurrences)
+        confirm_phrase_relationship(p1782, reviewer_user=self.scholar_ali, reason="c3", supporting_evidence="ev")
+        confirm_occurrence_relationship(p1782_occs[0], reviewer_user=self.scholar_ali, reason="c3", supporting_evidence="ev")
+        p1782.refresh_from_db()
+        self.assertEqual(p1782.approved_occurrence_count, 1)
+        self.assertFalse(p1782.is_public_eligible)
+        self.assertEqual(get_occurrences_for_phrase(self.corpus, 1782, visibility="public_eligible")["returned_occurrence_count"], 0)
+
+        # Explicitly adding the omitted source via include_omitted_source_occurrence brings count to 2 -> eligible!
+        added_1782, _ = include_omitted_source_occurrence(
+            p1782, reviewer_user=self.scholar_ali, reason="Add documented source", supporting_evidence="QUL source 1:1 [2..3]", approve=True
+        )
+        p1782.refresh_from_db()
+        self.assertTrue(p1782.is_public_eligible)
+        self.assertFalse(p1782.source_in_exported_occurrences)
+        self.assertEqual(p1782.approved_occurrence_count, 2)
+        self.assertTrue(added_1782.is_editorial_addition)
+
+        # Verify frozen release snapshot honors exact counts across all 3 eligible groups
+        r = ContentRelease.objects.create(release_id="rel-elig-1", corpus=self.corpus)
+        pin_source_version(r, sv)
+        mpin = pin_mutashabihat_snapshot(r, sv, allow_empty=False)
+        by_ext = {x["external_phrase_id"]: x for x in mpin.pinned_relationships_json}
+        self.assertEqual(set(by_ext.keys()), {50, 75, 1782})
+        self.assertEqual((by_ext[50]["occurrences_count"], by_ext[50]["ayahs_count"]), (2, 1))
+        self.assertEqual((by_ext[75]["occurrences_count"], by_ext[75]["ayahs_count"]), (2, 2))
+        self.assertEqual((by_ext[1782]["occurrences_count"], by_ext[1782]["ayahs_count"]), (2, 2))
+        self.assertFalse(by_ext[1782]["source_in_exported_occurrences"])
+
+    def test_15_private_preview_isolation_and_fail_closed_defaults(self):
+        p_file, pv_file = self._build_rich_phrases_fixture()
+        import_mutashabihat_dataset(
+            self.corpus, phrases_path=p_file, phrase_verses_path=pv_file, version_label="v1"
+        )
+
+        # 1. Default visibility fails closed to public_eligible (0 results before approval, incl. highlight contract!)
+        self.assertEqual(get_phrases_for_ayah(self.corpus, "2:1")["occurrence_count_in_ayah"], 0)
+        self.assertEqual(get_occurrences_for_phrase(self.corpus, 50)["returned_occurrence_count"], 0)
+        self.assertEqual(build_ayah_highlight_contract(self.corpus, "2:1")["highlights"], [])
+        self.assertEqual(build_mutashabihat_reverse_index(self.corpus)["counts"]["occurrences"], 0)
+
+        # 2. Untrusted/unauthorized request for private_preview or all_raw is REFUSED (PermissionDenied)
+        with self.assertRaises(PermissionDenied):
+            get_phrases_for_ayah(self.corpus, "2:1", visibility="private_preview")
+        with self.assertRaises(PermissionDenied):
+            build_ayah_highlight_contract(self.corpus, "2:1", visibility="private_preview")
+        with self.assertRaises(PermissionDenied):
+            get_occurrences_for_phrase(self.corpus, 50, visibility="all_raw", actor=self.unprivileged_staff)
+        with self.assertRaises(PermissionDenied):
+            resolve_public_api_visibility("private_preview")
+        with self.assertRaises(PermissionDenied):
+            resolve_public_api_visibility("all_raw", actor=self.unprivileged_staff)
+        self.assertEqual(resolve_public_api_visibility(None), "public_eligible")
+        self.assertEqual(resolve_public_api_visibility("private_preview", actor=self.triage_only), "private_preview")
+
+        # 3. Even allow_private_preview=True is blocked under PRODUCTION=True without authorized actor!
+        with override_settings(PRODUCTION=True):
+            with self.assertRaises(PermissionDenied):
+                get_phrases_for_ayah(self.corpus, "2:1", visibility="private_preview", allow_private_preview=True)
+            # Authorized editorial actor still works explicitly
+            ok_prod = get_phrases_for_ayah(self.corpus, "2:1", visibility="private_preview", actor=self.triage_only)
+            self.assertGreater(ok_prod["occurrence_count_in_ayah"], 0)
+
+        # 4. Blocked source ranges NEVER render as valid highlights; valid occurrences on blocked-source phrases
+        #    are explicitly labeled during private inspection!
+        ayah_1_1 = get_phrases_for_ayah(self.corpus, "1:1", visibility="private_preview", actor=self.triage_only)
+        p12210_grp = next(g for g in ayah_1_1["phrases"] if g["external_phrase_id"] == 12210)
+        self.assertFalse(p12210_grp["source_range_valid"])
+        self.assertTrue(p12210_grp["source_highlight_blocked"])
+        self.assertIsNone(p12210_grp["source_text_raw"])
+        self.assertEqual(p12210_grp["source_token_locations"], [])
+        self.assertTrue(p12210_grp["occurrences_in_ayah"][0]["belongs_to_blocked_source_phrase"])
+        self.assertEqual(p12210_grp["occurrences_in_ayah"][0]["phrase_review_status"], "blocked")
+
+        hl_2_1 = build_ayah_highlight_contract(self.corpus, "2:1", visibility="private_preview", actor=self.triage_only)
+        hl_12210 = next(h for h in hl_2_1["highlights"] if h["external_phrase_id"] == 12210)
+        self.assertTrue(hl_12210["belongs_to_blocked_source_phrase"])
+        self.assertFalse(hl_12210["phrase_source_range_valid"])
+
+    def test_16_audit_and_validation_separated_accounting_and_duplicate_isolation(self):
+        p_file, pv_file = self._build_rich_phrases_fixture()
+        import_mutashabihat_dataset(
+            self.corpus, phrases_path=p_file, phrase_verses_path=pv_file, version_label="v1"
+        )
+        val = validate_mutashabihat_integrity(self.corpus, version_label="v1")
+        self.assertEqual(val["status"], "PASS")
+        c = val["counts"]
+        # 17 raw = 15 valid distinct (13 on valid-source phrases + 2 on blocked-source phrase 12210) + 1 OOB + 1 dup
+        self.assertEqual(c["occurrences_total"], 17)
+        self.assertEqual(c["occurrences_valid_distinct"], 15)
+        self.assertEqual(c["occurrences_valid_distinct_on_valid_source_phrases"], 13)
+        self.assertEqual(c["occurrences_valid_distinct_on_blocked_source_phrases"], 2)
+        self.assertEqual(c["occurrences_structurally_highlightable"], 15)
+        self.assertEqual(c["occurrences_private_preview_eligible"], 15)
+        self.assertEqual(c["occurrences_invalid_quarantined"], 1)
+        self.assertEqual(c["occurrences_exact_duplicates"], 1)
+        self.assertEqual(c["occurrences_approved"], 0)
+        self.assertEqual(c["occurrences_public_eligible"], 0)
+        # Exact duplicate is explicitly accounted under duplicate_quarantined, NOT staged or needs_review!
+        self.assertEqual(c["occurrence_review_status_breakdown"]["duplicate_quarantined"], 1)
+        self.assertEqual(c["occurrence_review_status_breakdown"]["blocked"], 1)
+        self.assertEqual(sum(c["occurrence_review_status_breakdown"].values()), 17)
