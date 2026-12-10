@@ -5,3 +5,6 @@ build/
 static/content/
 src/lib/contracts.generated.ts
 src/lib/validate.generated.js
+src/lib/contracts.v2.generated.ts
+src/lib/validate.v2.generated.js
+src/lib/validate.v2.generated.d.ts

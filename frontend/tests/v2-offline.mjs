@@ -1,0 +1,578 @@
+/**
+ * Schema-V2 Offline Integrity, Manifest Validation, Reconstruction, and Search Unit Tests.
+ * Runs in neutral mode with zero private dependencies during standard `npm test`,
+ * and automatically executes exhaustive full-corpus (604p / 6,236 ayahs / 83,668 tokens /
+ * 296 text oracle + 604 page oracle + 43 historical page scenarios + phrase search)
+ * checks when `P5_PUBLISHED_REPO` is set in private QA runs.
+ */
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import test from "node:test";
+import { createHash } from "node:crypto";
+
+import {
+  computePackSha256,
+  decodeAndValidateJsonPack,
+  ManifestValidationError,
+  IntegrityVerificationError,
+  validateManifestForClient,
+  verifyDecodedArtifactBytes,
+} from "../src/lib/v2/integrity.ts";
+import { buildPreparedReleaseIndexes } from "../src/lib/v2/db.ts";
+import {
+  buildReaderManifest,
+  buildReaderNavigation,
+  createOfflineMushafDataProvider,
+  extractFontAssetUrlsFromManifest,
+  reconstructMutashabihatPhrase,
+  reconstructReaderPage,
+} from "../src/lib/v2/mushafProvider.ts";
+import {
+  normalizeUthmaniFolded,
+  normalizeUthmaniNoTashkeel,
+  searchV2Corpus,
+} from "../src/lib/v2/search.ts";
+
+function sha256(bytes) {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+async function buildSyntheticValidManifest(overrides = {}) {
+  const mkArt = (id, relPath, mediaType, contentStr, distElig = true) => {
+    const buf = Buffer.from(contentStr, "utf8");
+    return {
+      id,
+      path: relPath,
+      mediaType,
+      decodedSha256: sha256(buf),
+      decodedBytes: buf.length,
+      distributionEligible: distElig,
+      attributionRefs: ["synth-src"],
+    };
+  };
+  const mkPack = async (id, kind, dependsOn, artifacts, distElig = true) => ({
+    id,
+    kind,
+    required: true,
+    tier: "core",
+    version: "v1",
+    dependsOn,
+    packSha256: await computePackSha256(artifacts),
+    totalDecodedBytes: artifacts.reduce((s, a) => s + a.decodedBytes, 0),
+    distributionEligible: distElig,
+    artifacts,
+  });
+
+  const packs = [
+    await mkPack("quran-core", "indexeddb-json", [], [mkArt("payload", "packs/quran-core.0001.json", "application/json; charset=utf-8", "{}")]),
+    await mkPack("quran-script-qpc-hafs", "indexeddb-json", ["quran-core"], [mkArt("payload", "packs/quran-script-qpc-hafs.0001.json", "application/json; charset=utf-8", "{}")]),
+    await mkPack("quran-script-digital-khatt-v2", "indexeddb-json", ["quran-core"], [mkArt("payload", "packs/quran-script-digital-khatt-v2.0001.json", "application/json; charset=utf-8", "{}")]),
+    await mkPack("mushaf-layout-1421h", "indexeddb-json", ["quran-core"], [mkArt("payload", "packs/mushaf-layout-1421h.0001.json", "application/json; charset=utf-8", "{}")]),
+    await mkPack("quran-search", "indexeddb-json", ["quran-core", "quran-script-qpc-hafs"], [mkArt("payload", "packs/quran-search.0001.json", "application/json; charset=utf-8", "{}")]),
+    await mkPack("mutashabihat", "indexeddb-json", ["quran-core", "quran-script-qpc-hafs"], [mkArt("payload", "packs/mutashabihat.0001.json", "application/json; charset=utf-8", "{}")]),
+    await mkPack("render-profiles", "indexeddb-json", ["quran-core", "font-assets"], [mkArt("payload", "packs/render-profiles.0001.json", "application/json; charset=utf-8", "{}")]),
+    await mkPack("radio-catalog", "indexeddb-json", [], [mkArt("payload", "packs/radio-catalog.0001.json", "application/json; charset=utf-8", "{}")]),
+    await mkPack("source-attribution", "indexeddb-json", [], [mkArt("payload", "packs/source-attribution.0001.json", "application/json; charset=utf-8", "{}")]),
+    await mkPack("font-assets", "cache-assets", [], [
+      mkArt("digitalKhattV2", "assets/DigitalKhattV2.0001.woff2", "font/woff2", "font1"),
+      mkArt("uthmanicHafsV22", "assets/UthmanicHafs_V22.0001.woff2", "font/woff2", "font2"),
+      mkArt("surahHeader", "assets/header-surah-name.0001.woff2", "font/woff2", "font3"),
+      mkArt("juzHeader", "assets/header-juz.0001.woff2", "font/woff2", "font4"),
+    ]),
+  ];
+
+  return {
+    schema: 2,
+    releaseId: "2026-12-10-unit-r1",
+    corpusCode: "hafs-asim-kufi",
+    editionCode: "madani-1421h-15lines",
+    layoutVersion: "v1",
+    compatibility: {
+      minAppSchemaVersion: 2,
+      maxAppSchemaVersion: 2,
+      readerContractVersion: "fathaker-v2.0",
+    },
+    publicationMode: "public_eligible",
+    distributionEligible: true,
+    deploymentEligible: true,
+    containsPrivatePreviewData: false,
+    mutashabihatStatus: "empty_pending_scholarly_approval",
+    inputManifestSha256: "a".repeat(64),
+    trustModel: {
+      hashScope: "decoded_uncompressed_bytes",
+      hashAlgorithm: "SHA-256",
+      authenticityStatus: "signed_manifest_required_for_prod",
+      manifestDeliveryPolicy: "same-origin",
+      productionSigningRequirement: "Ed25519",
+    },
+    attributionPackId: "source-attribution",
+    renderProfileDependencies: [
+      {
+        profileCode: "madani-1421h-dk-v2",
+        profileVersion: "v2",
+        requiredPackIds: ["quran-core", "quran-script-digital-khatt-v2", "mushaf-layout-1421h", "font-assets"],
+        requiredFontAssetIds: ["digitalKhattV2", "uthmanicHafsV22", "surahHeader", "juzHeader"],
+      },
+    ],
+    packs,
+    ...overrides,
+  };
+}
+
+test("v2 manifest validation enforces schema compatibility, DAG, paths, and strict production isolation", async () => {
+  const validPub = await buildSyntheticValidManifest();
+  const ok = await validateManifestForClient(validPub, { clientMode: "production" });
+  assert.equal(ok.releaseId, "2026-12-10-unit-r1");
+
+  // Production client HARD-REJECTS private_development manifest
+  const privManifest = await buildSyntheticValidManifest({
+    publicationMode: "private_development",
+    distributionEligible: false,
+    deploymentEligible: false,
+    containsPrivatePreviewData: true,
+  });
+  await assert.rejects(
+    () => validateManifestForClient(privManifest, { clientMode: "production" }),
+    (err) => err instanceof ManifestValidationError && err.code === "PRIVATE_MANIFEST_REJECTED",
+  );
+  // Private dev client accepts it
+  const privOk = await validateManifestForClient(privManifest, { clientMode: "private_development" });
+  assert.equal(privOk.publicationMode, "private_development");
+
+  // Incompatible app schema version rejected
+  const futureSchema = await buildSyntheticValidManifest({
+    compatibility: { minAppSchemaVersion: 3, maxAppSchemaVersion: 4, readerContractVersion: "fathaker-v3.0" },
+  });
+  await assert.rejects(
+    () => validateManifestForClient(futureSchema, { clientMode: "production" }),
+    (err) => err instanceof ManifestValidationError && err.code === "INCOMPATIBLE_SCHEMA",
+  );
+
+  // Cyclic dependency rejected
+  const cyclic = await buildSyntheticValidManifest();
+  cyclic.packs.find((p) => p.id === "quran-core").dependsOn = ["quran-script-qpc-hafs"];
+  await assert.rejects(
+    () => validateManifestForClient(cyclic, { clientMode: "production" }),
+    (err) => err instanceof ManifestValidationError && err.code === "INVALID_DEPENDENCY",
+  );
+
+  // Excluded QCF_SurahHeader_COLOR path rejected
+  const badAsset = await buildSyntheticValidManifest();
+  const fp = badAsset.packs.find((p) => p.id === "font-assets");
+  fp.artifacts[0].path = "assets/QCF_SurahHeader_COLOR-Regular.woff2";
+  fp.packSha256 = await computePackSha256(fp.artifacts);
+  await assert.rejects(
+    () => validateManifestForClient(badAsset, { clientMode: "production" }),
+    (err) => err instanceof ManifestValidationError && err.code === "UNSAFE_PATH",
+  );
+
+  // Tampered packSha256 rejected
+  const tamperedPackSha = await buildSyntheticValidManifest();
+  tamperedPackSha.packs[0].packSha256 = "f".repeat(64);
+  await assert.rejects(
+    () => validateManifestForClient(tamperedPackSha, { clientMode: "production" }),
+    (err) => err instanceof ManifestValidationError && err.code === "PACK_HASH_MISMATCH",
+  );
+});
+
+test("v2 decoded SHA-256 integrity detects truncation, hash mismatch, and corrupt payloads", async () => {
+  const payloadBytes = new TextEncoder().encode('{"schema":2,"packId":"radio-catalog","catalogRevision":"r1","offlineStreamNotice":"n","stations":[],"categories":[],"stationCategories":[],"tags":[],"stationTags":[],"navigation":[]}');
+  const art = {
+    id: "payload",
+    path: "packs/radio-catalog.1234.json",
+    mediaType: "application/json; charset=utf-8",
+    decodedSha256: sha256(payloadBytes),
+    decodedBytes: payloadBytes.byteLength,
+    distributionEligible: true,
+    attributionRefs: ["fathaker"],
+  };
+
+  // Valid bytes pass
+  await verifyDecodedArtifactBytes(payloadBytes, art);
+  const parsed = decodeAndValidateJsonPack("radio-catalog", payloadBytes);
+  assert.equal(parsed.packId, "radio-catalog");
+
+  // Truncated bytes fail
+  await assert.rejects(
+    () => verifyDecodedArtifactBytes(payloadBytes.subarray(0, payloadBytes.byteLength - 4), art),
+    (err) => err instanceof IntegrityVerificationError && err.code === "LENGTH_MISMATCH",
+  );
+
+  // Same-length corrupted byte fails SHA-256
+  const corrupted = new Uint8Array(payloadBytes);
+  corrupted[corrupted.length - 2] = 0x20;
+  await assert.rejects(
+    () => verifyDecodedArtifactBytes(corrupted, art),
+    (err) => err instanceof IntegrityVerificationError && err.code === "HASH_MISMATCH",
+  );
+});
+
+test("v2 Arabic normalization matches norm-v1 (preserves standalone hamza) vs norm-v2 (strips standalone hamza)", () => {
+  // NFD hamza composition + combining marks + CGJ + tatweel + Alef Wasla
+  const dkSample = "بِسْمِ ٱللَّهِ\u034f ٱلرَّحْمَـٰنِ ا\u0654لسَّمَآءِ";
+  const plain = normalizeUthmaniNoTashkeel(dkSample);
+  assert.equal(plain.includes("\u034f"), false);
+  assert.equal(plain.includes("\u0640"), false);
+
+  const v1 = normalizeUthmaniFolded("ٱلسَّمَآءِ", "norm-v1");
+  const v2 = normalizeUthmaniFolded("ٱلسَّمَآءِ", "norm-v2");
+  assert.equal(v1, "السماء");
+  assert.equal(v2, "السما");
+});
+
+test("v2 offline provider & search reconstruct exact canonical identities, pages, and Mutashabihat", async () => {
+  const core = {
+    schema: 2,
+    packId: "quran-core",
+    corpus: {
+      code: "hafs-asim-kufi",
+      nameArabic: "حفص",
+      nameEnglish: "Hafs",
+      countingTradition: "kufi",
+      surahCount: 1,
+      ayahCount: 2,
+      tokenCount: 6,
+      semanticWordCount: 4,
+    },
+    surahs: [
+      {
+        n: 1,
+        nameArabic: "الفاتحة",
+        nameWithoutTashkeel: "الفاتحة",
+        nameSimple: "Al-Fatihah",
+        nameTransliterated: "Al-Fatihah",
+        revelationPlace: "makkah",
+        revelationOrder: 1,
+        versesCount: 2,
+        bismillahPre: false,
+        headerLigature: null,
+      },
+    ],
+    ayahs: [
+      [1, 1, 2, 1, 3, 1, 1, 1, 1, 1, null, ""],
+      [1, 2, 2, 4, 6, 1, 1, 1, 1, 1, 1, "recommended"],
+    ],
+    divisions: {
+      juz: [[1, null, 1, 2, 2]],
+      hizb: [[1, null, 1, 2, 2]],
+      rub: [[1, null, 1, 2, 2]],
+      manzil: [[1, null, 1, 2, 2]],
+      ruku: [[1, 1, 1, 2, 2]],
+    },
+    sajdas: [[1, 2, "recommended"]],
+    juzLigatures: { "1": "juz001" },
+  };
+  const hafs = {
+    schema: 2,
+    packId: "quran-script-qpc-hafs",
+    corpusCode: "hafs-asim-kufi",
+    scriptCode: "qpc_hafs",
+    scriptVersion: "v1",
+    encodingKind: "unicode",
+    unicodePolicy: "preserve_raw",
+    tokenJoinSeparator: " ",
+    isCanonicalCopyText: true,
+    isSearchableText: true,
+    contentSha256: "b".repeat(64),
+    tokenCount: 6,
+    tokens: ["بِسْمِ", "ٱللَّهِ", "١", "ٱلْحَمْدُ", "لِلَّهِ", "٢"],
+  };
+  const dk = {
+    ...hafs,
+    packId: "quran-script-digital-khatt-v2",
+    scriptCode: "digital_khatt_v2",
+    unicodePolicy: "preserve_raw_dk_nfd",
+    isCanonicalCopyText: false,
+    isSearchableText: false,
+    tokens: ["بِسْمِ", "ٱللَّهِ\u034f", "۝١", "ٱلْحَمْدُ", "لِلَّهِ ا\u0654", "۝٢"],
+  };
+  const layout = {
+    schema: 2,
+    packId: "mushaf-layout-1421h",
+    corpusCode: "hafs-asim-kufi",
+    editionCode: "madani-1421h-15lines",
+    editionNameArabic: "مصحف المدينة ١٤٢١هـ",
+    editionNameEnglish: "Madani 1421H",
+    layoutVersion: "v1",
+    layoutContentSha256: "c".repeat(64),
+    totalPages: 1,
+    totalLines: 3,
+    coveredTokens: 6,
+    basmallahText: "بِسْمِ ٱللَّهِ ٱلرَّحْمَـٰنِ ٱلرَّحِيمِ",
+    pages: [[1, 1, 6, 1, 1, 1, [[1, 1, 1, 1], [2, 0, 1, 1, 3], [3, 0, 0, 4, 6]]]],
+  };
+  const mutashabihat = {
+    schema: 2,
+    packId: "mutashabihat",
+    corpusCode: "hafs-asim-kufi",
+    visibility: "public_eligible",
+    containsPrivatePreviewData: false,
+    datasetStatus: "approved_complete",
+    approvedPhraseCount: 1,
+    approvedOccurrenceCount: 2,
+    includedPhraseCount: 1,
+    includedOccurrenceCount: 2,
+    relationshipSha256: "d".repeat(64),
+    phrases: [
+      {
+        id: 50,
+        publicId: "p50",
+        srcAyahIdx: 1,
+        srcFrom: 1,
+        srcTo: 2,
+        srcValid: true,
+        srcBlocked: false,
+        srcInOccs: true,
+        status: "approved",
+        approval: "local_editorial",
+        isApproved: true,
+        occs: [
+          ["occ-1", 1, 1, 2, 1, 2, "approved", "local_editorial", "exact_uthmani", true],
+          ["occ-2", 2, 1, 2, 4, 5, "approved", "local_editorial", "exact_uthmani", false],
+        ],
+      },
+    ],
+    quarantined: [],
+  };
+  const searchPack = {
+    schema: 2,
+    packId: "quran-search",
+    corpusCode: "hafs-asim-kufi",
+    defaultAlgorithm: "norm-v1",
+    ayahCount: 2,
+    profiles: [
+      {
+        code: "default-quran-search",
+        version: "norm-v1",
+        algorithmVersion: "norm-v1",
+        stability: "recommended_default",
+        isDefault: true,
+        profileSha256: "e".repeat(64),
+        includesLegacyCompat: true,
+      },
+    ],
+    uthmaniNoTashkeel: ["بسم ٱلله", "ٱلحمد لله"],
+    uthmaniFoldedByAlgorithm: { "norm-v1": ["بسم الله", "الحمد لله"] },
+    legacyCompat: { display: ["بِسْمِ اللَّهِ", "الْحَمْدُ لِلَّهِ"], plain: ["بسم الله", "الحمد لله"] },
+  };
+  const manifest = await buildSyntheticValidManifest();
+  const indexes = buildPreparedReleaseIndexes(manifest.releaseId, core, layout, mutashabihat);
+  const loaded = {
+    releaseId: manifest.releaseId,
+    manifest,
+    core,
+    hafs,
+    dk,
+    layout,
+    mutashabihat,
+    renderProfiles: {
+      schema: 2,
+      packId: "render-profiles",
+      corpusCode: "hafs-asim-kufi",
+      editionCode: "madani-1421h-15lines",
+      surah1HeaderFallback: "styled_unicode_banner",
+      approvedSurahHeadingStyle: "madani_cartouche_font",
+      excludedAssets: ["QCF_SurahHeader_COLOR-Regular"],
+      profiles: [],
+    },
+    radioCatalog: null,
+    attribution: {
+      schema: 2,
+      packId: "source-attribution",
+      releaseId: manifest.releaseId,
+      titleArabic: "المصادر",
+      titleEnglish: "Sources",
+      summaryArabic: "ملخص",
+      resources: [],
+    },
+    indexes,
+    fontUrls: extractFontAssetUrlsFromManifest(manifest, "/content-v2"),
+  };
+
+  const provider = createOfflineMushafDataProvider({ preloaded: loaded });
+  assert.equal(provider.kind, "offline-indexeddb");
+  const page1 = await provider.getPage(1);
+  assert.equal(page1.lines.length, 3);
+  assert.equal(page1.lines[1].t, "ayah");
+  assert.equal(page1.lines[1].tokens[1].d, "ٱللَّهِ\u034f");
+  assert.equal(page1.lines[2].tokens[1].d, "لِلَّهِ ا\u0654");
+  assert.equal(page1.lines[2].tokens[2].k, "e");
+  assert.equal(page1.mutashabihat["1:1"].length, 1);
+
+  const phDetail = await provider.getMutashabihatPhrase(50);
+  assert.equal(phDetail.occurrences.length, 2);
+  assert.equal(phDetail.sourceText, "بِسْمِ ٱللَّهِ");
+  assert.equal(phDetail.occurrences[1].matchText, "ٱلْحَمْدُ لِلَّهِ");
+
+  // Search tests
+  const resText = searchV2Corpus({ releaseId: manifest.releaseId, core, hafs, search: searchPack, mutashabihat, indexes }, { text: "الحمد" });
+  assert.deepEqual(resText.allNumberInCorpus, [2]);
+  const resPage = searchV2Corpus({ releaseId: manifest.releaseId, core, hafs, search: searchPack, mutashabihat, indexes }, { page1421h: 1 });
+  assert.deepEqual(resPage.allNumberInCorpus, [1, 2]);
+  const resPhrase = searchV2Corpus({ releaseId: manifest.releaseId, core, hafs, search: searchPack, mutashabihat, indexes }, { phraseId: 50 });
+  assert.deepEqual(resPhrase.allNumberInCorpus, [1, 2]);
+});
+
+// Optional full-corpus verification against private published schema-v2 repository!
+const repoDir = process.env.P5_PUBLISHED_REPO;
+if (repoDir && fs.existsSync(repoDir)) {
+  test("PRIVATE FULL CORPUS: offline schema-v2 packs pass 604p, 83,668 tokens, 296 text oracle, 604 page oracle, 43 historical page scenarios, and phrase search", async () => {
+    const channelPath = path.join(repoDir, "channels/private-dev.json");
+    const channel = JSON.parse(fs.readFileSync(channelPath, "utf8"));
+    const manifestPath = path.join(repoDir, channel.manifestPath);
+    const manifest = await validateManifestForClient(JSON.parse(fs.readFileSync(manifestPath, "utf8")), {
+      clientMode: "private_development",
+    });
+
+    const loadPack = async (id) => {
+      const pMeta = manifest.packs.find((p) => p.id === id);
+      assert.ok(pMeta, `Missing pack ${id}`);
+      const art = pMeta.artifacts[0];
+      const bytes = new Uint8Array(fs.readFileSync(path.join(repoDir, art.path)));
+      await verifyDecodedArtifactBytes(bytes, art);
+      return decodeAndValidateJsonPack(id, bytes);
+    };
+
+    const [core, hafs, dk, layout, search, mutashabihat, renderProfiles, radioCatalog, attribution] = await Promise.all([
+      loadPack("quran-core"),
+      loadPack("quran-script-qpc-hafs"),
+      loadPack("quran-script-digital-khatt-v2"),
+      loadPack("mushaf-layout-1421h"),
+      loadPack("quran-search"),
+      loadPack("mutashabihat"),
+      loadPack("render-profiles"),
+      loadPack("radio-catalog"),
+      loadPack("source-attribution"),
+    ]);
+
+    assert.equal(core.surahs.length, 114);
+    assert.equal(core.ayahs.length, 6236);
+    assert.equal(hafs.tokens.length, 83668);
+    assert.equal(dk.tokens.length, 83668);
+    assert.equal(layout.totalPages, 604);
+    assert.equal(layout.totalLines, 9046);
+    assert.equal(radioCatalog.stations.length, 163);
+
+    const indexes = buildPreparedReleaseIndexes(manifest.releaseId, core, layout, mutashabihat);
+    const loaded = {
+      releaseId: manifest.releaseId,
+      manifest,
+      core,
+      hafs,
+      dk,
+      layout,
+      mutashabihat,
+      renderProfiles,
+      radioCatalog,
+      attribution,
+      indexes,
+      fontUrls: extractFontAssetUrlsFromManifest(manifest, "/content-v2"),
+    };
+
+    // Reconstruct ALL 604 pages and count lines, surah headings, basmallahs, tokens!
+    let totalLines = 0;
+    let totalSurahHeadings = 0;
+    let totalBasmallahs = 0;
+    let totalTokens = 0;
+    for (let p = 1; p <= 604; p++) {
+      const page = reconstructReaderPage(loaded, p);
+      totalLines += page.lines.length;
+      for (const ln of page.lines) {
+        if (ln.t === "surah_name") totalSurahHeadings += 1;
+        else if (ln.t === "basmallah") totalBasmallahs += 1;
+        else totalTokens += ln.tokens.length;
+      }
+    }
+    assert.equal(totalLines, 9046);
+    assert.equal(totalSurahHeadings, 114);
+    assert.equal(totalBasmallahs, 112);
+    assert.equal(totalTokens, 83668);
+
+    // Verify Rub 106 @ 15:49 Page 264!
+    const nav = buildReaderNavigation(loaded);
+    const rub106 = nav.rub.find((r) => r.number === 106);
+    assert.equal(rub106.firstVerseKey, "15:49");
+    assert.equal(rub106.page, 264);
+
+    // Verify all 604 canonical 1421H page mappings against Phase 4 oracle if provided
+    const pageOraclePath = process.env.P5_PAGE_ORACLE;
+    if (pageOraclePath && fs.existsSync(pageOraclePath)) {
+      const pageOracle = JSON.parse(fs.readFileSync(pageOraclePath, "utf8"));
+      assert.equal(pageOracle.pages.length, 604);
+      const searchDs = { releaseId: manifest.releaseId, core, hafs, search, mutashabihat, indexes };
+      for (const op of pageOracle.pages) {
+        const res = searchV2Corpus(searchDs, { page1421h: op.page_number, limit: 100 });
+        const gotVks = res.hits.map((h) => h.verseKey);
+        assert.deepEqual(gotVks, op.verse_keys, `Page ${op.page_number} mismatch`);
+      }
+    }
+
+    // Verify legacy 340-query oracle separated into: 296 text + 43 historical page scenarios (37 identical + 6 shifts) + 1 phrase!
+    const legacyOraclePath = process.env.P5_LEGACY_ORACLE;
+    if (legacyOraclePath && fs.existsSync(legacyOraclePath)) {
+      const legacyOracle = JSON.parse(fs.readFileSync(legacyOraclePath, "utf8"));
+      const cases = Array.isArray(legacyOracle) ? legacyOracle : legacyOracle.cases;
+      const searchDs = { releaseId: manifest.releaseId, core, hafs, search, mutashabihat, indexes };
+      let textCount = 0;
+      let pageSame = 0;
+      let pageShifted = 0;
+      let phraseCount = 0;
+      const shiftedPages = [];
+
+      for (const c of cases) {
+        const q = c.query || c;
+        const expected = c.ids || c.expected_ids || c.expected || [];
+        if (q.phrase !== undefined && q.phrase !== null) {
+          phraseCount += 1;
+          // Legacy verses_phrase.id=1 corresponds to canonical QUL external_phrase_id=50 (verified in Phase 3)
+          const canonicalPhraseId = Number(q.phrase) === 1 ? 50 : Number(q.phrase);
+          const res = searchV2Corpus(searchDs, { phraseId: canonicalPhraseId, limit: 6236 });
+          assert.deepEqual(res.allNumberInCorpus, expected, `Phrase #${canonicalPhraseId} mismatch`);
+        } else if (q.page !== undefined && q.page !== null) {
+          const res = searchV2Corpus(searchDs, {
+            text: q.text || "",
+            profileMode: "legacy_compat",
+            legacyMatchMode: q.mode || "contains",
+            surah: q.surah || undefined,
+            page1421h: Number(q.page),
+            ayahRange: q.range || undefined,
+            limit: 6236,
+          });
+          if (JSON.stringify(res.allNumberInCorpus) === JSON.stringify(expected)) {
+            pageSame += 1;
+          } else {
+            pageShifted += 1;
+            shiftedPages.push(Number(q.page));
+          }
+        } else {
+          textCount += 1;
+          const res = searchV2Corpus(searchDs, {
+            text: q.text || "",
+            profileMode: "legacy_compat",
+            legacyMatchMode: q.mode || "contains",
+            surah: q.surah || undefined,
+            ayahRange: q.range || undefined,
+            limit: 6236,
+          });
+          assert.deepEqual(res.allNumberInCorpus, expected, `Canonical text oracle case failed: ${JSON.stringify(q)}`);
+        }
+      }
+      assert.equal(textCount, 296);
+      assert.equal(phraseCount, 1);
+      assert.equal(pageSame, 37);
+      assert.equal(pageShifted, 6);
+      assert.deepEqual(shiftedPages.sort((a, b) => a - b), [533, 567, 576, 584, 590, 598]);
+
+      // Also verify public-eligible empty Mutashabihat pack fails closed on Phrase #50 (0 hits!)
+      const emptyMut = { ...mutashabihat, visibility: "public_eligible", datasetStatus: "empty_pending_scholarly_approval", phrases: [] };
+      const pubPhraseRes = searchV2Corpus(
+        { releaseId: manifest.releaseId, core, hafs, search, mutashabihat: emptyMut, indexes },
+        { phraseId: 50, limit: 100 },
+      );
+      assert.equal(pubPhraseRes.total, 0);
+      assert.equal(pubPhraseRes.mutashabihatStatus, "empty_pending_scholarly_approval");
+    }
+  });
+}

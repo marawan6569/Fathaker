@@ -5,6 +5,7 @@
   "compilerOptions": {
     "strict": true,
     "skipLibCheck": true,
-    "checkJs": false
+    "checkJs": false,
+    "allowImportingTsExtensions": true
   }
 }

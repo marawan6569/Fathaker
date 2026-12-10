@@ -1,0 +1,364 @@
+/**
+ * Schema-V2 release manifest validation, trust-boundary checks, and Web Crypto SHA-256 verification.
+ *
+ * Security & integrity boundaries:
+ * - Always hashes the exact DECODED (post-HTTP-decompression) payload bytes via Web Crypto SHA-256
+ *   and compares strictly against `artifact.decodedSha256` and `artifact.decodedBytes`.
+ * - Never compares decoded payload bytes against compressed transport hashes (`compression.gzip`/`brotli`).
+ * - Distinguishes payload integrity (SHA-256) from manifest authenticity (same-origin delivery in dev;
+ *   detached publisher signature required before production rollout).
+ * - Enforces strict clientMode separation: a `production` client HARD-REJECTS `private_development`
+ *   manifests and any manifest with `containsPrivatePreviewData: true` or `distributionEligible: false`,
+ *   with ZERO query-parameter bypass.
+ */
+
+import type {
+  ChannelPointerV2,
+  ManifestV2,
+  MushafLayoutPackV2,
+  MutashabihatPackV2,
+  QuranCorePackV2,
+  QuranScriptPackV2,
+  QuranSearchPackV2,
+  RadioCatalogPackV2,
+  RenderProfilesPackV2,
+  SourceAttributionPackV2,
+} from "../contracts.v2.generated";
+import {
+  validChannelV2,
+  validManifestV2,
+  validMushafLayoutPackV2,
+  validMutashabihatPackV2,
+  validQuranCorePackV2,
+  validQuranScriptPackV2,
+  validQuranSearchPackV2,
+  validRadioCatalogPackV2,
+  validRenderProfilesPackV2,
+  validSourceAttributionPackV2,
+} from "../validate.v2.generated.js";
+
+export const APP_SCHEMA_VERSION = 2;
+export const MAX_RELEASE_TOTAL_BYTES = 32 * 1024 * 1024; // 32 MiB reasonable ceiling for core library
+export const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024; // 16 MiB per single artifact
+
+export type ClientMode = "production" | "private_development";
+export type ManifestPackV2 = ManifestV2["packs"][number];
+export type ManifestArtifactV2 = ManifestPackV2["artifacts"][number];
+
+export class ManifestValidationError extends Error {
+  readonly code:
+    | "INVALID_SCHEMA"
+    | "INCOMPATIBLE_SCHEMA"
+    | "PRIVATE_MANIFEST_REJECTED"
+    | "UNSAFE_PATH"
+    | "INVALID_DEPENDENCY"
+    | "PACK_HASH_MISMATCH"
+    | "SIZE_LIMIT_EXCEEDED"
+    | "EXCLUDED_ASSET";
+
+  constructor(code: ManifestValidationError["code"], message: string) {
+    super(message);
+    this.name = "ManifestValidationError";
+    this.code = code;
+  }
+}
+
+export class IntegrityVerificationError extends Error {
+  readonly code: "LENGTH_MISMATCH" | "HASH_MISMATCH" | "PACK_SCHEMA_INVALID" | "DECODE_ERROR";
+
+  constructor(code: IntegrityVerificationError["code"], message: string) {
+    super(message);
+    this.name = "IntegrityVerificationError";
+    this.code = code;
+  }
+}
+
+export async function sha256Hex(data: Uint8Array): Promise<string> {
+  const buf = new Uint8Array(data.byteLength);
+  buf.set(data);
+  const digest = await crypto.subtle.digest("SHA-256", buf);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/**
+ * Compute canonical JSON SHA-256 matching Python's `canonical_json_sha256`
+ * (`json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))`).
+ */
+export function canonicalJsonString(value: unknown): string {
+  if (value === null || typeof value !== "object") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return "[" + value.map((item) => canonicalJsonString(item)).join(",") + "]";
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  return (
+    "{" +
+    keys.map((k) => JSON.stringify(k) + ":" + canonicalJsonString(obj[k])).join(",") +
+    "}"
+  );
+}
+
+export async function computePackSha256(artifacts: ManifestArtifactV2[]): Promise<string> {
+  const descriptors = artifacts.map((a) => ({
+    decodedBytes: a.decodedBytes,
+    decodedSha256: a.decodedSha256,
+    id: a.id,
+    mediaType: a.mediaType,
+  }));
+  const bytes = new TextEncoder().encode(canonicalJsonString(descriptors));
+  return sha256Hex(bytes);
+}
+
+export function isSafeArtifactPath(relPath: string): boolean {
+  if (!relPath || relPath.startsWith("/") || relPath.includes("..") || relPath.includes("\\")) {
+    return false;
+  }
+  if (relPath.includes("QCF_SurahHeader_COLOR") || relPath.includes("qpc_v2_glyph")) {
+    return false;
+  }
+  return /^(packs|assets)\/[a-zA-Z0-9._-]+$/.test(relPath);
+}
+
+export function resolveSafeContentUrl(baseUrl: string, relPath: string, allowedOrigin?: string): string {
+  if (!isSafeArtifactPath(relPath) && !/^releases\/[a-zA-Z0-9._-]+\/manifest\.json$/.test(relPath) && !/^channels\/[a-zA-Z0-9._-]+\.json$/.test(relPath)) {
+    throw new ManifestValidationError("UNSAFE_PATH", `Rejected unsafe artifact path: ${relPath}`);
+  }
+  const normalizedBase = baseUrl.endsWith("/") ? baseUrl : baseUrl + "/";
+  const originRef = allowedOrigin ?? (typeof location !== "undefined" ? location.origin : "http://127.0.0.1");
+  const resolved = new URL(relPath, new URL(normalizedBase, originRef));
+  if (resolved.origin !== new URL(originRef).origin) {
+    throw new ManifestValidationError(
+      "UNSAFE_PATH",
+      `Rejected cross-origin artifact URL: ${resolved.origin} !== ${new URL(originRef).origin}`,
+    );
+  }
+  return resolved.pathname;
+}
+
+export function validateChannelPointer(
+  raw: unknown,
+  options: { clientMode: ClientMode },
+): ChannelPointerV2 {
+  if (!validChannelV2(raw)) {
+    throw new ManifestValidationError("INVALID_SCHEMA", "Invalid schema-v2 channel pointer.");
+  }
+  const channel = raw as ChannelPointerV2;
+  if (options.clientMode === "production" && channel.publicationMode !== "public_eligible") {
+    throw new ManifestValidationError(
+      "PRIVATE_MANIFEST_REJECTED",
+      "Production client rejected non-public channel pointer.",
+    );
+  }
+  return channel;
+}
+
+export async function validateManifestForClient(
+  raw: unknown,
+  options: { clientMode: ClientMode; expectedSchemaVersion?: number },
+): Promise<ManifestV2> {
+  if (!validManifestV2(raw)) {
+    const schemaNum = (raw as Record<string, unknown> | null)?.schema;
+    if (typeof schemaNum === "number" && schemaNum !== (options.expectedSchemaVersion ?? APP_SCHEMA_VERSION)) {
+      throw new ManifestValidationError(
+        "INCOMPATIBLE_SCHEMA",
+        `Unsupported dataset schema version: ${schemaNum} (supported: ${APP_SCHEMA_VERSION}).`,
+      );
+    }
+    throw new ManifestValidationError("INVALID_SCHEMA", "Release manifest failed schema-v2 validation.");
+  }
+  const manifest = raw as ManifestV2;
+  const appVer = options.expectedSchemaVersion ?? APP_SCHEMA_VERSION;
+
+  // Explicit application/dataset compatibility gate
+  if (
+    appVer < manifest.compatibility.minAppSchemaVersion ||
+    appVer > manifest.compatibility.maxAppSchemaVersion
+  ) {
+    throw new ManifestValidationError(
+      "INCOMPATIBLE_SCHEMA",
+      `Release '${manifest.releaseId}' requires app schema ${manifest.compatibility.minAppSchemaVersion}..${manifest.compatibility.maxAppSchemaVersion} (client is ${appVer}).`,
+    );
+  }
+
+  // Strict production vs private_development boundary (ZERO query-parameter bypass!)
+  if (options.clientMode === "production") {
+    if (
+      manifest.publicationMode !== "public_eligible" ||
+      !manifest.distributionEligible ||
+      !manifest.deploymentEligible ||
+      manifest.containsPrivatePreviewData
+    ) {
+      throw new ManifestValidationError(
+        "PRIVATE_MANIFEST_REJECTED",
+        `Production client refused private or non-public-eligible release '${manifest.releaseId}'.`,
+      );
+    }
+  }
+
+  // Verify unique pack IDs, safe artifact paths, size bounds, packSha256, and acyclic dependency DAG
+  const packMap = new Map<string, ManifestPackV2>();
+  const fontAssetIds = new Set<string>();
+  let totalBytes = 0;
+
+  for (const pack of manifest.packs) {
+    if (packMap.has(pack.id)) {
+      throw new ManifestValidationError("INVALID_DEPENDENCY", `Duplicate pack ID '${pack.id}' in manifest.`);
+    }
+    if (pack.id.includes("qpc-v2") || pack.id.includes("qcf")) {
+      throw new ManifestValidationError("EXCLUDED_ASSET", `Excluded pack '${pack.id}' is prohibited in core library.`);
+    }
+    packMap.set(pack.id, pack);
+
+    let packSum = 0;
+    for (const art of pack.artifacts) {
+      if (!isSafeArtifactPath(art.path)) {
+        throw new ManifestValidationError("UNSAFE_PATH", `Unsafe artifact path '${art.path}' in pack '${pack.id}'.`);
+      }
+      if (art.decodedBytes <= 0 || art.decodedBytes > MAX_ARTIFACT_BYTES) {
+        throw new ManifestValidationError("SIZE_LIMIT_EXCEEDED", `Artifact '${art.path}' exceeds size limit.`);
+      }
+      packSum += art.decodedBytes;
+      if (pack.id === "font-assets") {
+        fontAssetIds.add(art.id);
+      }
+    }
+    if (packSum !== pack.totalDecodedBytes) {
+      throw new ManifestValidationError(
+        "SIZE_LIMIT_EXCEEDED",
+        `Pack '${pack.id}' totalDecodedBytes (${pack.totalDecodedBytes}) != sum of artifacts (${packSum}).`,
+      );
+    }
+    totalBytes += packSum;
+    if (totalBytes > MAX_RELEASE_TOTAL_BYTES) {
+      throw new ManifestValidationError(
+        "SIZE_LIMIT_EXCEEDED",
+        `Release '${manifest.releaseId}' total size (${totalBytes} B) exceeds safety limit (${MAX_RELEASE_TOTAL_BYTES} B).`,
+      );
+    }
+    const expectedPackSha = await computePackSha256(pack.artifacts);
+    if (expectedPackSha !== pack.packSha256) {
+      throw new ManifestValidationError(
+        "PACK_HASH_MISMATCH",
+        `Pack '${pack.id}' packSha256 mismatch: expected ${expectedPackSha}, manifest had ${pack.packSha256}.`,
+      );
+    }
+  }
+
+  // Required core packs check
+  for (const reqPack of [
+    "quran-core",
+    "quran-script-qpc-hafs",
+    "quran-script-digital-khatt-v2",
+    "mushaf-layout-1421h",
+    "quran-search",
+    "mutashabihat",
+    "render-profiles",
+    "font-assets",
+    "source-attribution",
+  ]) {
+    if (!packMap.has(reqPack)) {
+      throw new ManifestValidationError("INVALID_DEPENDENCY", `Manifest missing required core pack '${reqPack}'.`);
+    }
+  }
+
+  // Dependency DAG check (no missing targets, no cycles)
+  const visitState = new Map<string, 1 | 2>();
+  const dfs = (id: string) => {
+    visitState.set(id, 1);
+    const p = packMap.get(id)!;
+    for (const dep of p.dependsOn) {
+      if (!packMap.has(dep)) {
+        throw new ManifestValidationError("INVALID_DEPENDENCY", `Pack '${id}' depends on missing pack '${dep}'.`);
+      }
+      const st = visitState.get(dep);
+      if (st === 1) {
+        throw new ManifestValidationError("INVALID_DEPENDENCY", `Cyclic dependency detected involving '${dep}'.`);
+      }
+      if (!st) dfs(dep);
+    }
+    visitState.set(id, 2);
+  };
+  for (const id of packMap.keys()) {
+    if (!visitState.has(id)) dfs(id);
+  }
+
+  // Render profile dependency check
+  for (const dep of manifest.renderProfileDependencies) {
+    for (const pid of dep.requiredPackIds) {
+      if (!packMap.has(pid)) {
+        throw new ManifestValidationError(
+          "INVALID_DEPENDENCY",
+          `RenderProfile '${dep.profileCode}' requires missing pack '${pid}'.`,
+        );
+      }
+    }
+    for (const fid of dep.requiredFontAssetIds) {
+      if (!fontAssetIds.has(fid)) {
+        throw new ManifestValidationError(
+          "INVALID_DEPENDENCY",
+          `RenderProfile '${dep.profileCode}' requires missing font asset '${fid}'.`,
+        );
+      }
+    }
+  }
+
+  return manifest;
+}
+
+export async function verifyDecodedArtifactBytes(
+  bytes: Uint8Array,
+  artifact: ManifestArtifactV2,
+): Promise<void> {
+  if (bytes.byteLength !== artifact.decodedBytes) {
+    throw new IntegrityVerificationError(
+      "LENGTH_MISMATCH",
+      `Artifact '${artifact.path}' byte length mismatch: expected ${artifact.decodedBytes}, got ${bytes.byteLength}.`,
+    );
+  }
+  const actualSha = await sha256Hex(bytes);
+  if (actualSha !== artifact.decodedSha256) {
+    throw new IntegrityVerificationError(
+      "HASH_MISMATCH",
+      `Artifact '${artifact.path}' SHA-256 mismatch: expected ${artifact.decodedSha256}, got ${actualSha}.`,
+    );
+  }
+}
+
+export type AnyJsonPackV2 =
+  | QuranCorePackV2
+  | QuranScriptPackV2
+  | MushafLayoutPackV2
+  | QuranSearchPackV2
+  | MutashabihatPackV2
+  | RenderProfilesPackV2
+  | RadioCatalogPackV2
+  | SourceAttributionPackV2;
+
+export function decodeAndValidateJsonPack(packId: string, bytes: Uint8Array): AnyJsonPackV2 {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+  } catch (err) {
+    throw new IntegrityVerificationError(
+      "DECODE_ERROR",
+      `Failed to decode UTF-8 JSON for pack '${packId}': ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+  let ok = false;
+  if (packId === "quran-core") ok = validQuranCorePackV2(parsed);
+  else if (packId.startsWith("quran-script-")) ok = validQuranScriptPackV2(parsed);
+  else if (packId === "mushaf-layout-1421h") ok = validMushafLayoutPackV2(parsed);
+  else if (packId === "quran-search") ok = validQuranSearchPackV2(parsed);
+  else if (packId === "mutashabihat") ok = validMutashabihatPackV2(parsed);
+  else if (packId === "render-profiles") ok = validRenderProfilesPackV2(parsed);
+  else if (packId === "radio-catalog") ok = validRadioCatalogPackV2(parsed);
+  else if (packId === "source-attribution") ok = validSourceAttributionPackV2(parsed);
+  else throw new IntegrityVerificationError("PACK_SCHEMA_INVALID", `Unknown JSON packId '${packId}'.`);
+
+  if (!ok) {
+    throw new IntegrityVerificationError("PACK_SCHEMA_INVALID", `Pack '${packId}' failed schema-v2 validation.`);
+  }
+  return parsed as AnyJsonPackV2;
+}
