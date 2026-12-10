@@ -6,6 +6,7 @@
     MushafDataProvider,
     PrintedRendererKind,
     ReadingMode,
+    SurahHeaderStyle,
   } from "../src/lib/mushaf/types";
 
   const params = new URLSearchParams(
@@ -16,6 +17,18 @@
     params.get("mode") === "flexible" ? "flexible" : "printed";
   const initialRenderer: PrintedRendererKind =
     params.get("renderer") === "qpc_v2_research" ? "qpc_v2_research" : "digital_khatt_v2";
+  const VALID_HEADER_STYLES: SurahHeaderStyle[] = [
+    "current_default",
+    "madani_cartouche_font",
+    "madani_cartouche_svg",
+    "simple_svg",
+  ];
+  const paramHeaderStyle = params.get("headerStyle") as SurahHeaderStyle | null;
+  let surahHeaderStyle = $state<SurahHeaderStyle>(
+    paramHeaderStyle && VALID_HEADER_STYLES.includes(paramHeaderStyle)
+      ? paramHeaderStyle
+      : "current_default",
+  );
   const initialVerseKey = params.get("ayah") || null;
   const initialDark = params.get("theme") === "dark";
   const fixtureMode = params.get("fixture") === "memory";
@@ -174,6 +187,10 @@
           uthmanicHafsV22: "/__mushaf-fonts/UthmanicHafs_V22.woff2",
           surahHeader: "/__mushaf-fonts/header-surah-name.woff2",
           juzHeader: "/__mushaf-fonts/header-juz.woff2",
+          surahHeaderSvgUrl: (surahNum) =>
+            surahNum >= 2
+              ? `/__mushaf-fonts/surah-name-svg/surah-${String(surahNum).padStart(3, "0")}.svg`
+              : null,
           qpcV2PageFontUrl: (pageNum) =>
             simulateQpcMismatch
               ? `/__mushaf-fonts/qpc-v2/p${pageNum === 1 ? 2 : pageNum - 1}.woff2`
@@ -195,6 +212,19 @@
       </div>
     </div>
     <div class="preview-shell-links">
+      <label class="preview-header-style-control">
+        <span class="preview-dev-tag">مقارنة تطويرية مؤقتة · عناوين السور:</span>
+        <select
+          id="preview-surah-header-style"
+          aria-label="نمط عناوين السور للمقارنة التطويرية"
+          bind:value={surahHeaderStyle}
+        >
+          <option value="current_default">الافتراضي الحالي (Font + إطار بسيط)</option>
+          <option value="madani_cartouche_font">المقترح أ: إطار مدني ١٤٢١هـ + Font (62.7 KB)</option>
+          <option value="madani_cartouche_svg">المقترح ب: إطار مدني ١٤٢١هـ + SVG (113 ملفاً)</option>
+          <option value="simple_svg">أساس SVG فقط (بدون إطار مدني)</option>
+        </select>
+      </label>
       <a class="preview-report-link" href="http://127.0.0.1:4195/#p4">
         تقرير المرحلة الرابعة ↗
       </a>
@@ -210,6 +240,7 @@
     {initialRenderer}
     {initialVerseKey}
     {initialDark}
+    {surahHeaderStyle}
     syncUrlHash={!fixtureMode}
     adapters={{
       onPlayAyah: (a) => (adapterEventLog = `رابط الصوت (المرحلة ٦): ${a.verseKey} (${a.legacyVersePk ?? "—"})`),
@@ -261,6 +292,35 @@
     border-radius: 999px;
     background: var(--color-accent-soft, #fcede4);
     color: var(--color-accent, #c45627);
+  }
+  .preview-shell-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .preview-header-style-control {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 10px;
+    border: 1px dashed var(--color-accent, #c45627);
+    background: var(--color-accent-soft, #fcede4);
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--color-ink, #173f39);
+  }
+  .preview-header-style-control select {
+    font: inherit;
+    font-weight: 600;
+    min-block-size: 34px;
+    padding: 4px 8px;
+    border-radius: 8px;
+    border: 1px solid var(--color-border, #d5e1db);
+    background: var(--color-surface, #fff);
+    color: var(--color-ink, #173f39);
   }
   .preview-report-link {
     display: inline-flex;

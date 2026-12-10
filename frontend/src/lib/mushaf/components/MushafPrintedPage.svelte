@@ -12,14 +12,19 @@
     PrintedRendererKind,
     ReaderPageData,
     ReaderToken,
+    SurahHeaderStyle,
   } from "../types";
+  import MushafSurahHeader from "./MushafSurahHeader.svelte";
 
   interface Props {
     pageData: ReaderPageData;
     renderer: PrintedRendererKind;
     fontState: FontReadinessState;
     headerFontReady: boolean;
+    hafsFontReady?: boolean;
     juzFontReady: boolean;
+    surahHeaderStyle?: SurahHeaderStyle;
+    surahHeaderSvgUrl?: (surahNumber: number) => string | null;
     enableJalt?: boolean;
     showMutashabihat?: boolean;
     selectedVerseKey?: string | null;
@@ -36,7 +41,10 @@
     renderer,
     fontState,
     headerFontReady,
+    hafsFontReady = false,
     juzFontReady,
+    surahHeaderStyle = "current_default",
+    surahHeaderSvgUrl,
     enableJalt = true,
     showMutashabihat = true,
     selectedVerseKey = null,
@@ -316,21 +324,16 @@
             role="heading"
             aria-level={2}
           >
-            <div class="mushaf-v2-surah-ornament">
-              {#if headerFontReady && line.headerLigature}
-                <span
-                  class="mushaf-v2-surah-lig-banner"
-                  style:font-family={`"${FONT_FAMILIES.surahHeader}", var(--font-ui)`}
-                  aria-label={`سورة ${line.surahName}`}
-                >
-                  {line.headerLigature}
-                </span>
-              {:else}
-                <span class="mushaf-v2-surah-unicode-banner">
-                  سُورَةُ {line.surahName}
-                </span>
-              {/if}
-            </div>
+            <MushafSurahHeader
+              surahNumber={line.surahNumber}
+              surahName={line.surahName}
+              headerLigature={line.headerLigature}
+              {headerFontReady}
+              {hafsFontReady}
+              surahHeaderSvgUrl={surahHeaderSvgUrl?.(line.surahNumber) ?? null}
+              headerStyle={surahHeaderStyle}
+              compact={pageData.surahs.length >= 2}
+            />
           </div>
         {:else if line.t === "basmallah"}
           <div

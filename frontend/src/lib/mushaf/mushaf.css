@@ -27,6 +27,12 @@
   --mushaf-mut-active-bar: var(--mushaf-primary);
   --mushaf-selected-ayah-bg: rgba(8, 110, 101, 0.09);
   --mushaf-selected-word-bg: rgba(8, 110, 101, 0.24);
+  /* 1421H Madani cartouche tokens (light theme) */
+  --mushaf-cartouche-stroke: #1e6258;
+  --mushaf-cartouche-accent: #b38336;
+  --mushaf-cartouche-band: #edf4ef;
+  --mushaf-cartouche-medallion: #faf6e8;
+  --mushaf-cartouche-center-bg: #fffdf6;
 
   font-family: var(--font-ui, "Noto Sans Arabic", "Segoe UI", Arial, sans-serif);
   color: var(--mushaf-ink);
@@ -47,6 +53,12 @@
   --mushaf-mut-active-bg: rgba(101, 214, 193, 0.22);
   --mushaf-selected-ayah-bg: rgba(101, 214, 193, 0.12);
   --mushaf-selected-word-bg: rgba(101, 214, 193, 0.28);
+  /* 1421H Madani cartouche tokens (dark theme) */
+  --mushaf-cartouche-stroke: #56b5a4;
+  --mushaf-cartouche-accent: #d8b468;
+  --mushaf-cartouche-band: rgba(34, 68, 61, 0.72);
+  --mushaf-cartouche-medallion: rgba(20, 42, 38, 0.92);
+  --mushaf-cartouche-center-bg: rgba(17, 36, 33, 0.96);
 }
 
 .mushaf-v2-root *,
@@ -295,6 +307,118 @@
   font-weight: 700;
   letter-spacing: 0;
   line-height: 1.4;
+}
+
+/* 1421H Madani-inspired architectural Surah cartouche banner */
+.mushaf-v2-madani-cartouche {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: stretch;
+  height: clamp(42px, 9.5vw, 50px);
+  color: var(--mushaf-paper-ink);
+  direction: rtl;
+}
+
+.mushaf-v2-madani-cartouche.is-compact {
+  height: clamp(38px, 8.6vw, 44px);
+}
+
+.mushaf-v2-cartouche-cap {
+  height: 100%;
+  width: auto;
+  aspect-ratio: 64 / 46;
+  display: block;
+  flex-shrink: 0;
+}
+
+.mushaf-v2-cartouche-center {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 6px;
+  background: var(--mushaf-cartouche-band);
+  border-top: 1.4px solid var(--mushaf-cartouche-stroke);
+  border-bottom: 1.4px solid var(--mushaf-cartouche-stroke);
+  margin-inline: -0.5px;
+}
+
+.mushaf-v2-cartouche-center::before,
+.mushaf-v2-cartouche-center::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  height: 1px;
+  background: var(--mushaf-cartouche-accent);
+  opacity: 0.78;
+  pointer-events: none;
+}
+
+.mushaf-v2-cartouche-center::before {
+  top: 3px;
+}
+
+.mushaf-v2-cartouche-center::after {
+  bottom: 3px;
+}
+
+.mushaf-v2-cartouche-inner {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 14px;
+  border-radius: 999px;
+  background: var(--mushaf-cartouche-center-bg);
+  border: 1px solid var(--mushaf-cartouche-stroke);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mushaf-cartouche-accent) 32%, transparent);
+}
+
+.mushaf-v2-madani-cartouche.is-compact .mushaf-v2-cartouche-inner {
+  padding: 0 10px;
+}
+
+.mushaf-v2-surah-lig-madani {
+  font-size: clamp(27px, 5.8vw, 38px);
+  line-height: 1;
+  color: var(--mushaf-paper-ink);
+}
+
+.mushaf-v2-madani-cartouche.is-compact .mushaf-v2-surah-lig-madani {
+  font-size: clamp(24px, 5.2vw, 33px);
+}
+
+.mushaf-v2-surah-calligraphic-fallback {
+  font-size: clamp(21px, 4.8vw, 28px);
+  font-weight: 400;
+  line-height: 1.2;
+  color: var(--mushaf-paper-ink);
+}
+
+/* Theme-adaptive CC BY 4.0 Surah Name SVG via CSS alpha mask (supports Light & Dark with currentColor) */
+.mushaf-v2-surah-svg-mask {
+  display: inline-block;
+  width: clamp(118px, 38vw, 188px);
+  height: clamp(26px, 5.4vw, 34px);
+  background-color: currentColor;
+  -webkit-mask-image: var(--surah-svg-url);
+  mask-image: var(--surah-svg-url);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+}
+
+.mushaf-v2-madani-cartouche.is-compact .mushaf-v2-surah-svg-mask {
+  height: clamp(23px, 4.8vw, 30px);
+}
+
+.mushaf-v2-surah-svg-simple {
+  height: clamp(25px, 5.2vw, 34px);
 }
 
 .mushaf-v2-line-basmallah {

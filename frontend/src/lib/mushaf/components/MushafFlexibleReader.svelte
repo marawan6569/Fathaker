@@ -10,13 +10,17 @@
     ReaderNavigation,
     ReaderPageData,
     ReaderToken,
+    SurahHeaderStyle,
   } from "../types";
+  import MushafSurahHeader from "./MushafSurahHeader.svelte";
 
   interface Props {
     pageData: ReaderPageData;
     navigation?: ReaderNavigation | null;
     fontState: FontReadinessState;
     headerFontReady: boolean;
+    surahHeaderStyle?: SurahHeaderStyle;
+    surahHeaderSvgUrl?: (surahNumber: number) => string | null;
     fontScale?: number;
     showMutashabihat?: boolean;
     selectedVerseKey?: string | null;
@@ -31,6 +35,8 @@
     navigation = null,
     fontState,
     headerFontReady,
+    surahHeaderStyle = "current_default",
+    surahHeaderSvgUrl,
     fontScale = 100,
     showMutashabihat = true,
     selectedVerseKey = null,
@@ -127,20 +133,16 @@
     >
       {#each blocks as block (block.ayah.verseKey)}
         {#if block.showSurahHeader}
-          <div class="mushaf-v2-surah-ornament mushaf-v2-flex-surah" role="heading" aria-level={2}>
-            {#if headerFontReady && block.surahHeaderLigature}
-              <span
-                class="mushaf-v2-surah-lig-banner"
-                style:font-family={`"${FONT_FAMILIES.surahHeader}", var(--font-ui)`}
-                aria-label={`سورة ${block.ayah.surahName}`}
-              >
-                {block.surahHeaderLigature}
-              </span>
-            {:else}
-              <span class="mushaf-v2-surah-unicode-banner">
-                سُورَةُ {block.ayah.surahName}
-              </span>
-            {/if}
+          <div class="mushaf-v2-flex-surah" role="heading" aria-level={2}>
+            <MushafSurahHeader
+              surahNumber={block.ayah.surahNumber}
+              surahName={block.ayah.surahName}
+              headerLigature={block.surahHeaderLigature}
+              {headerFontReady}
+              hafsFontReady={fontState.status === "ready"}
+              surahHeaderSvgUrl={surahHeaderSvgUrl?.(block.ayah.surahNumber) ?? null}
+              headerStyle={surahHeaderStyle}
+            />
           </div>
           {#if block.showBasmallah}
             <div class="mushaf-v2-flex-basmallah" aria-label="بسم الله الرحمن الرحيم">

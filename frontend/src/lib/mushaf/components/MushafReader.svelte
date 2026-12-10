@@ -22,6 +22,7 @@
     ReaderPageData,
     ReaderToken,
     ReadingMode,
+    SurahHeaderStyle,
   } from "../types";
   import MushafFlexibleReader from "./MushafFlexibleReader.svelte";
   import MushafInspectorPanel from "./MushafInspectorPanel.svelte";
@@ -36,6 +37,7 @@
     initialRenderer?: PrintedRendererKind;
     initialVerseKey?: string | null;
     initialDark?: boolean;
+    surahHeaderStyle?: SurahHeaderStyle;
     syncUrlHash?: boolean;
     adapters?: ReaderIntegrationAdapters;
     onTelemetry?: (telemetry: {
@@ -57,6 +59,7 @@
     initialRenderer = "digital_khatt_v2",
     initialVerseKey = null,
     initialDark = false,
+    surahHeaderStyle = "current_default",
     syncUrlHash = true,
     adapters,
     onTelemetry,
@@ -483,7 +486,10 @@
               renderer={printedRenderer}
               fontState={activePrintedFontState}
               {headerFontReady}
+              hafsFontReady={hafsFontState.status === "ready"}
               {juzFontReady}
+              {surahHeaderStyle}
+              surahHeaderSvgUrl={provider.getFontAssetUrls().surahHeaderSvgUrl}
               {enableJalt}
               {showMutashabihat}
               {selectedVerseKey}
@@ -513,6 +519,8 @@
               {navigation}
               fontState={hafsFontState}
               {headerFontReady}
+              {surahHeaderStyle}
+              surahHeaderSvgUrl={provider.getFontAssetUrls().surahHeaderSvgUrl}
               {fontScale}
               {showMutashabihat}
               {selectedVerseKey}
