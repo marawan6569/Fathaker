@@ -3,8 +3,11 @@
 Rules enforced:
 - Preserves exact source code points without NFC/NFKC or mark stripping.
 - Explicitly distinguishes semantic-word-only text, display text with ayah-end marker,
-  canonical Unicode copy text, and page-bound PUA glyph representations.
-- Never exposes PUA glyph code points as searchable or copyable Quran text.
+  canonical Unicode copy text, and page-font-dependent glyph representations (e.g. QPC V2,
+  which uses Arabic Presentation Forms-A U+FC41..U+FCFC bound to per-page fonts).
+- Enforces copy/search eligibility strictly via explicitly registered ScriptVariant encoding
+  semantics (`encoding_kind == 'unicode'`, `is_canonical_copy_text`), NEVER merely by sniffing
+  Unicode PUA code-point ranges.
 - Never silently mixes incompatible script representations across tokens or ayahs.
 """
 
@@ -39,7 +42,7 @@ class AssembledAyah:
     script_code: str
     script_version: str
     encoding_kind: str
-    is_pua: bool
+    is_page_font_glyph: bool
     semantic_words_text: str
     display_text_with_end_marker: str
     end_marker_text: str
@@ -51,6 +54,11 @@ class AssembledAyah:
     has_sajda_mark: bool
     pause_marks_present: tuple[str, ...]
     tokens: tuple[AssembledToken, ...]
+
+    @property
+    def is_pua(self) -> bool:
+        """Backward-compatible alias for `is_page_font_glyph`."""
+        return self.is_page_font_glyph
 
 
 def resolve_script_variant(
@@ -137,18 +145,22 @@ def _build_assembled_ayah(
     semantic_text = sep.join(t.text_raw for t in semantic_tokens)
     end_marker = end_tokens[0].text_raw
     display_with_end = f"{semantic_text}{sep}{end_marker}"
-    is_pua = variant.encoding_kind == "pua_glyph"
+    is_glyph_script = not variant.is_semantic_unicode
 
     has_internal_space = any(" " in t.text_raw for t in semantic_tokens)
     has_rub = any(RUB_MARK in t.text_raw for t in semantic_tokens)
     has_sajda = any(SAJDA_MARK in t.text_raw for t in semantic_tokens)
     pauses = tuple(sorted({ch for t in semantic_tokens for ch in t.text_raw if ch in PAUSE_MARKS}))
 
-    resolved_copy = None if is_pua and copy_text is None else (copy_text if copy_text is not None else semantic_text)
+    resolved_copy = (
+        None
+        if is_glyph_script and copy_text is None
+        else (copy_text if copy_text is not None else semantic_text)
+    )
     resolved_copy_src = (
         copy_source_script
         if copy_text is not None
-        else (f"{variant.code}@{variant.version}" if not is_pua else None)
+        else (f"{variant.code}@{variant.version}" if not is_glyph_script else None)
     )
 
     return AssembledAyah(
@@ -158,7 +170,7 @@ def _build_assembled_ayah(
         script_code=variant.code,
         script_version=variant.version,
         encoding_kind=variant.encoding_kind,
-        is_pua=is_pua,
+        is_page_font_glyph=is_glyph_script,
         semantic_words_text=semantic_text,
         display_text_with_end_marker=display_with_end,
         end_marker_text=end_marker,
@@ -178,11 +190,13 @@ def assemble_ayah_text(
     script_variant: ScriptVariant,
     *,
     include_canonical_copy_for_pua: bool = False,
+    include_canonical_copy_for_glyph: bool = False,
 ) -> AssembledAyah:
     """Assemble one canonical Ayah from a specific ScriptVariant version.
 
-    For PUA glyph scripts, `canonical_copy_text` is `None` by default so PUA codes are
-    never accidentally exposed as copyable text. Pass `include_canonical_copy_for_pua=True`
+    For non-semantic page-font-dependent glyph scripts (e.g. QPC V2), `canonical_copy_text`
+    is `None` by default so glyph code points are never exposed as copyable Unicode text.
+    Pass `include_canonical_copy_for_glyph=True` (or legacy alias `include_canonical_copy_for_pua=True`)
     to explicitly resolve canonical Unicode copy text from the corpus's copy ScriptVariant.
     """
     if script_variant.corpus_id != ayah.corpus_id:
@@ -208,9 +222,10 @@ def assemble_ayah_text(
         for r in rows
     ]
 
+    resolve_copy = include_canonical_copy_for_glyph or include_canonical_copy_for_pua
     copy_text = None
     copy_source = None
-    if script_variant.encoding_kind == "pua_glyph" and include_canonical_copy_for_pua:
+    if not script_variant.is_semantic_unicode and resolve_copy:
         copy_variant = resolve_canonical_copy_script(ayah.corpus)
         copy_assembled = assemble_ayah_text(ayah, copy_variant)
         copy_text = copy_assembled.semantic_words_text
@@ -229,17 +244,20 @@ def get_canonical_copy_text(
     ayah: Ayah,
     *,
     script_variant: ScriptVariant | None = None,
-    allow_pua_fallback: bool = True,
+    allow_pua_fallback: bool | None = None,
+    allow_glyph_fallback: bool = True,
     include_end_marker: bool = False,
 ) -> tuple[str, str]:
-    """Return `(unicode_copy_text, script_label)` guaranteed never to contain PUA glyph codes."""
+    """Return `(unicode_copy_text, script_label)` enforced by explicit ScriptVariant encoding semantics."""
+    effective_fallback = allow_glyph_fallback if allow_pua_fallback is None else allow_pua_fallback
     if script_variant is not None:
         if script_variant.corpus_id != ayah.corpus_id:
             raise ScriptIntegrityError("Cross-corpus copy text request refused.")
-        if script_variant.encoding_kind == "pua_glyph":
-            if not allow_pua_fallback:
+        if not script_variant.is_semantic_unicode:
+            if not effective_fallback:
                 raise ScriptIntegrityError(
-                    f"PUA glyph ScriptVariant '{script_variant}' cannot be exported as copyable Unicode text."
+                    f"Non-semantic page-font-dependent glyph ScriptVariant '{script_variant}' "
+                    f"(encoding_kind='{script_variant.encoding_kind}') cannot be exported as copyable Unicode text."
                 )
             target = resolve_canonical_copy_script(ayah.corpus)
         else:
@@ -256,6 +274,7 @@ def assemble_all_ayahs_for_script(
     script_variant: ScriptVariant,
     *,
     include_canonical_copy_for_pua: bool = False,
+    include_canonical_copy_for_glyph: bool = False,
 ) -> list[AssembledAyah]:
     """Efficiently assemble every Ayah in a corpus for a ScriptVariant in two bounded queries."""
     corpus = script_variant.corpus
@@ -288,9 +307,10 @@ def assemble_all_ayahs_for_script(
             )
         )
 
+    resolve_copy = include_canonical_copy_for_glyph or include_canonical_copy_for_pua
     copy_map: dict[int, str] = {}
     copy_source: str | None = None
-    if script_variant.encoding_kind == "pua_glyph" and include_canonical_copy_for_pua:
+    if not script_variant.is_semantic_unicode and resolve_copy:
         copy_variant = resolve_canonical_copy_script(corpus)
         copy_source = f"{copy_variant.code}@{copy_variant.version}"
         copy_by_ayah: dict[int, list[str]] = defaultdict(list)

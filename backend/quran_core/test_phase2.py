@@ -71,6 +71,7 @@ from .services.scripts import (
     validate_script_variant_integrity,
 )
 from .services.search import (
+    activate_search_profile_version,
     build_search_profile_version,
     normalize_uthmani_folded,
     normalize_uthmani_no_tashkeel,
@@ -518,10 +519,19 @@ class Phase2ScriptIngestionAndAssemblyTests(TestCase):
         self.assertTrue(used_fb)
         self.assertEqual(resolved.pk, sv_hafs.pk)
 
-        # Bulk assembly covers all 4 ayahs
-        all_asm = assemble_all_ayahs_for_script(sv_pua, include_canonical_copy_for_pua=True)
+        # Bulk assembly covers all 4 ayahs and contains ZERO BMP PUA (E000..F8FF) or Presentation Forms-A (FB50..FDFF)
+        all_asm = assemble_all_ayahs_for_script(sv_pua, include_canonical_copy_for_glyph=True)
         self.assertEqual(len(all_asm), 4)
-        self.assertTrue(all(a.canonical_copy_text and not any(0xE000 <= ord(c) <= 0xF8FF for c in a.canonical_copy_text) for a in all_asm))
+        self.assertTrue(
+            all(
+                a.canonical_copy_text
+                and not any(
+                    (0xE000 <= ord(c) <= 0xF8FF) or (0xFB50 <= ord(c) <= 0xFDFF)
+                    for c in a.canonical_copy_text
+                )
+                for a in all_asm
+            )
+        )
 
 
 class Phase2FontCompatibilityTests(TestCase):
@@ -1014,3 +1024,162 @@ class Phase2ReleasePinningAdminAndSafetyTests(TestCase):
         self.assertEqual(vpayload["status"], "PASS")
         self.assertEqual(vpayload["scripts_validated"], 1)
         self.assertEqual(vpayload["script_reports"][0]["counts"]["tokens_total"], 13)
+
+    def test_page_font_glyph_enforced_by_explicit_encoding_not_pua_sniffing(self):
+        r_glyph = import_script_variant("qpc_v2_glyph", qul_root=self.root, strict_expected_counts=False)
+        sv_glyph = ScriptVariant.objects.get(pk=r_glyph["script_variant_id"])
+        self.assertEqual(sv_glyph.encoding_kind, "page_font_glyph")
+        self.assertEqual(sv_glyph.unicode_policy, "page_font_bound_glyph")
+        self.assertTrue(sv_glyph.is_page_font_glyph)
+        self.assertFalse(sv_glyph.is_semantic_unicode)
+        self.assertFalse(sv_glyph.is_canonical_copy_text)
+        self.assertFalse(sv_glyph.is_searchable_text)
+        self.assertFalse(sv_glyph.distribution_eligible)
+
+        # Even though code points are Arabic Presentation Forms-A (U+FC41..U+FC4D, NOT BMP PUA),
+        # explicit encoding_kind rejects copy, search, and single-font compatibility (even with 0 missing cmap!)
+        ayah_1_1 = Ayah.objects.get(corpus=self.corpus, verse_key="1:1")
+        asm = assemble_ayah_text(ayah_1_1, sv_glyph)
+        self.assertTrue(asm.is_page_font_glyph)
+        self.assertIsNone(asm.canonical_copy_text)
+        with self.assertRaises(ScriptIntegrityError):
+            get_canonical_copy_text(ayah_1_1, script_variant=sv_glyph, allow_glyph_fallback=False)
+        with self.assertRaises(SearchProfileError):
+            build_search_profile_version(self.corpus, script_variant=sv_glyph, include_legacy_compat=False)
+
+        # Single font covering U+FC41..U+FC4D -> 0 missing cmap slots, YET marked INCOMPATIBLE!
+        glyph_cps = {
+            ord(ch)
+            for txt in TokenScriptText.objects.filter(script_variant=sv_glyph).values_list("text_raw", flat=True)
+            for ch in txt
+        }
+        colliding_ttf = _build_synthetic_ttf(self.root / "colliding_unicode.ttf", glyph_cps)
+        font_sv = _make_source_version(
+            "font-colliding-test", "v1", "7" * 64,
+            resource_kind="font_binary", rights_status="cleared_with_attribution",
+            rights_cleared=True, license_evidence="OFL",
+        )
+        font_pack = AssetPack.objects.create(
+            code="font-colliding-unicode", version="1.0", pack_tier="tier1_essential",
+            asset_kind="font_binary", manifest_sha256="8" * 64,
+            source_version=font_sv, distribution_approved=True,
+        )
+        res = verify_single_font_compatibility(sv_glyph, font_pack, colliding_ttf, record=True)
+        self.assertTrue(res["cmap_coverage_passed"])
+        self.assertEqual(res["missing_codepoints_count"], 0)
+        self.assertFalse(res["encoding_compatible"])
+        self.assertEqual(res["compatibility_status"], "incompatible")
+        self.assertFalse(res["distribution_eligible"])
+
+    def test_experimental_search_algorithm_never_silently_activates_as_default(self):
+        # self.spv1 (norm-v1) is already active default from setUp
+        self.spv1.refresh_from_db()
+        self.assertTrue(self.spv1.is_active)
+
+        # Building experimental norm-v2 with default activate=None leaves norm-v1 active!
+        r_v2 = build_search_profile_version(
+            self.corpus,
+            script_variant=self.sv_hafs,
+            algorithm_version="norm-v2",
+            include_legacy_compat=False,
+        )
+        self.assertFalse(r_v2["is_active"])
+        self.assertEqual(r_v2["algorithm_stability"], "experimental")
+        self.spv1.refresh_from_db()
+        spv2 = SearchProfileVersion.objects.get(pk=r_v2["profile_version_id"])
+        self.assertTrue(self.spv1.is_active)
+        self.assertFalse(spv2.is_active)
+
+        # Requesting activation of experimental norm-v2 without explicit opt-in raises SearchProfileError
+        with self.assertRaises(SearchProfileError):
+            build_search_profile_version(
+                self.corpus,
+                script_variant=self.sv_hafs,
+                version_label="norm-v2-explicit-blocked",
+                algorithm_version="norm-v2",
+                include_legacy_compat=False,
+                activate=True,
+            )
+        with self.assertRaises(SearchProfileError):
+            activate_search_profile_version(spv2)
+
+        # Explicit opt-in activation works, and switching back to norm-v1 works cleanly
+        activate_search_profile_version(spv2, allow_experimental=True)
+        self.spv1.refresh_from_db()
+        spv2.refresh_from_db()
+        self.assertFalse(self.spv1.is_active)
+        self.assertTrue(spv2.is_active)
+
+        activate_search_profile_version(self.spv1)
+        self.spv1.refresh_from_db()
+        spv2.refresh_from_db()
+        self.assertTrue(self.spv1.is_active)
+        self.assertFalse(spv2.is_active)
+
+    def test_release_pinned_actual_token_and_search_rows_unchanged_after_newer_imports(self):
+        rel = ContentRelease.objects.create(release_id="phase2-row-immut-r1", corpus=self.corpus)
+        pin_source_version(rel, self.sv_hafs.source_version)
+        pin_script_variant(rel, self.sv_hafs)
+        pin_search_profile(rel, self.spv1)
+        validate_release(rel, require_public_rights=False, strict_corpus_counts=False)
+        approve_release(rel)
+        publish_release(rel, require_public_rights=False, strict_corpus_counts=False)
+
+        resolved_before = resolve_release_inputs(rel)
+        v1_tokens_before = list(
+            TokenScriptText.objects.filter(script_variant=self.sv_hafs)
+            .order_by("token__global_token_index")
+            .values_list("token__location", "text_raw")
+        )
+        v1_search_before = list(
+            AyahSearchProfile.objects.filter(profile_version=self.spv1)
+            .order_by("ayah__number_in_corpus")
+            .values_list(
+                "ayah__verse_key",
+                "uthmani_words_text",
+                "uthmani_no_tashkeel",
+                "uthmani_folded",
+                "derived_sha256",
+            )
+        )
+
+        # Import a newer ScriptVariant v2 with changed text AND build a newer SearchProfileVersion from v2
+        v2_file = self.root / "qpc-hafs-newer-v2.json"
+        v2_payload = json.loads((self.root / "qpc-hafs-word-by-word.json").read_text("utf-8"))
+        v2_payload["1:1:1"]["text"] = "بِسْمِ"
+        v2_file.write_text(json.dumps(v2_payload, ensure_ascii=False), encoding="utf-8")
+        r_sv2 = import_script_variant(
+            "qpc_hafs",
+            source_file=v2_file,
+            version_label="qul-2026-06-01",
+            strict_expected_counts=False,
+        )
+        sv_v2 = ScriptVariant.objects.get(pk=r_sv2["script_variant_id"])
+        build_search_profile_version(
+            self.corpus,
+            script_variant=sv_v2,
+            algorithm_version="norm-v2",
+            include_legacy_compat=False,
+        )
+
+        # Re-read release inputs AND actual DB rows for v1 -> 100% identical!
+        self.assertEqual(resolve_release_inputs(rel), resolved_before)
+        self.assertEqual(verify_release_reproducibility(rel)["manifest_sha256"], rel.manifest_sha256)
+        v1_tokens_after = list(
+            TokenScriptText.objects.filter(script_variant=self.sv_hafs)
+            .order_by("token__global_token_index")
+            .values_list("token__location", "text_raw")
+        )
+        v1_search_after = list(
+            AyahSearchProfile.objects.filter(profile_version=self.spv1)
+            .order_by("ayah__number_in_corpus")
+            .values_list(
+                "ayah__verse_key",
+                "uthmani_words_text",
+                "uthmani_no_tashkeel",
+                "uthmani_folded",
+                "derived_sha256",
+            )
+        )
+        self.assertEqual(v1_tokens_after, v1_tokens_before)
+        self.assertEqual(v1_search_after, v1_search_before)

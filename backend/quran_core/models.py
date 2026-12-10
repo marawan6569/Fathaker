@@ -1682,13 +1682,16 @@ class ScriptVariant(models.Model):
     """
 
     ENCODING_KINDS = [
-        ("unicode", "Unicode Arabic"),
-        ("pua_glyph", "PUA Glyph"),
+        ("unicode", "Unicode Arabic (Semantic)"),
+        ("page_font_glyph", "Page-Font-Dependent Glyph (Non-Semantic)"),
+        ("pua_glyph", "PUA Glyph (Legacy Alias — Non-Semantic)"),
     ]
+    NON_SEMANTIC_ENCODING_KINDS = frozenset({"page_font_glyph", "pua_glyph"})
     UNICODE_POLICIES = [
         ("preserve_raw", "Preserve Raw Unicode (No NFC/NFKC)"),
         ("preserve_raw_dk_nfd", "Preserve Raw Digital Khatt NFD Hamza"),
-        ("pua_page_bound", "Page-Bound PUA Glyph Codes"),
+        ("page_font_bound_glyph", "Page-Font-Bound Glyph Codes (Non-Semantic)"),
+        ("pua_page_bound", "Page-Bound Glyph Codes (Legacy Alias)"),
     ]
     VALIDATION_STATES = [
         ("staged", "Staged"),
@@ -1722,7 +1725,7 @@ class ScriptVariant(models.Model):
         related_name="script_variants",
     )
     display_name = models.CharField(max_length=120)
-    encoding_kind = models.CharField(max_length=16, choices=ENCODING_KINDS, db_index=True)
+    encoding_kind = models.CharField(max_length=20, choices=ENCODING_KINDS, db_index=True)
     unicode_policy = models.CharField(max_length=32, choices=UNICODE_POLICIES)
     token_join_separator = models.CharField(max_length=4, default=" ")
     end_marker_has_ornament = models.BooleanField(default=False)
@@ -1769,7 +1772,7 @@ class ScriptVariant(models.Model):
             ),
             CheckConstraint(condition=~Q(version=""), name="ck_script_variant_version_nonempty"),
             CheckConstraint(
-                condition=Q(encoding_kind__in=["unicode", "pua_glyph"]),
+                condition=Q(encoding_kind__in=["unicode", "page_font_glyph", "pua_glyph"]),
                 name="ck_script_variant_encoding_valid",
             ),
             CheckConstraint(
@@ -1778,7 +1781,7 @@ class ScriptVariant(models.Model):
             ),
             CheckConstraint(
                 condition=(
-                    ~Q(encoding_kind="pua_glyph")
+                    Q(encoding_kind="unicode")
                     | (Q(is_canonical_copy_text=False) & Q(is_searchable_text=False))
                 ),
                 name="ck_script_variant_pua_not_copy_or_search",
@@ -1791,6 +1794,14 @@ class ScriptVariant(models.Model):
 
     def __str__(self) -> str:
         return f"{self.code}@{self.version} ({self.corpus.code})"
+
+    @property
+    def is_semantic_unicode(self) -> bool:
+        return self.encoding_kind == "unicode"
+
+    @property
+    def is_page_font_glyph(self) -> bool:
+        return self.encoding_kind in self.NON_SEMANTIC_ENCODING_KINDS
 
     def is_pinned_in_locked_release(self) -> bool:
         if self.pk is None:
@@ -1820,10 +1831,15 @@ class ScriptVariant(models.Model):
 
     def clean(self) -> None:
         super().clean()
-        if self.encoding_kind == "pua_glyph":
+        if not self.is_semantic_unicode:
             if self.is_canonical_copy_text or self.is_searchable_text:
                 raise ValidationError(
-                    {"encoding_kind": "PUA glyph scripts cannot be marked as canonical copy text or searchable text."}
+                    {
+                        "encoding_kind": (
+                            "Non-semantic page-font-dependent glyph scripts cannot be marked as "
+                            "canonical copy text or searchable text."
+                        )
+                    }
                 )
         if self.distribution_eligible and self.source_version_id:
             if not self.source_version.rights_cleared:
@@ -1842,9 +1858,9 @@ class ScriptVariant(models.Model):
                 )
 
     def save(self, *args, **kwargs):
-        if self.encoding_kind == "pua_glyph" and (self.is_canonical_copy_text or self.is_searchable_text):
+        if not self.is_semantic_unicode and (self.is_canonical_copy_text or self.is_searchable_text):
             raise ValidationError(
-                {"encoding_kind": "PUA glyph scripts cannot be copyable or searchable."}
+                {"encoding_kind": "Non-semantic page-font-dependent glyph scripts cannot be copyable or searchable."}
             )
         if self.distribution_eligible and self.source_version_id and not self.source_version.rights_cleared:
             raise ValidationError(
@@ -2157,9 +2173,14 @@ class SearchProfileVersion(models.Model):
                 raise ValidationError(
                     {"source_script_variant": "source_script_variant must belong to the same QuranCorpus."}
                 )
-            if not self.source_script_variant.is_searchable_text:
+            if not self.source_script_variant.is_semantic_unicode or not self.source_script_variant.is_searchable_text:
                 raise ValidationError(
-                    {"source_script_variant": "Non-searchable (e.g. PUA glyph) scripts cannot power search profiles."}
+                    {
+                        "source_script_variant": (
+                            "Non-semantic page-font-dependent glyph scripts (e.g. QPC V2) or non-searchable "
+                            "scripts cannot power search profiles."
+                        )
+                    }
                 )
 
     def save(self, *args, **kwargs):

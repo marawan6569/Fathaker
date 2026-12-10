@@ -61,12 +61,29 @@ class Command(BaseCommand):
             help="Build Uthmani-only search profiles without legacy compatibility strings.",
         )
         parser.add_argument(
+            "--activate",
+            action="store_true",
+            help="Explicitly set this SearchProfileVersion as the active default for (corpus, profile_code).",
+        )
+        parser.add_argument(
+            "--no-activate",
+            action="store_true",
+            help="Build without changing the current active SearchProfileVersion.",
+        )
+        parser.add_argument(
+            "--allow-experimental-activate",
+            action="store_true",
+            help="Required alongside --activate when activating an experimental algorithm (e.g. norm-v2).",
+        )
+        parser.add_argument(
             "--report-out",
             default="",
             help="Optional path outside the repository to write the machine-readable JSON report.",
         )
 
     def handle(self, *args, **options):
+        if options["activate"] and options["no_activate"]:
+            raise CommandError("Cannot specify both --activate and --no-activate.")
         try:
             db_info = assert_disposable_database()
         except QuranCoreError as exc:
@@ -89,6 +106,7 @@ class Command(BaseCommand):
                 )
 
         legacy_sqlite = Path(options["legacy_sqlite"]).expanduser().resolve() if options["legacy_sqlite"] else None
+        activate_opt: bool | None = True if options["activate"] else (False if options["no_activate"] else None)
 
         try:
             report = build_search_profile_version(
@@ -100,7 +118,8 @@ class Command(BaseCommand):
                 algorithm_version=options["algorithm"],
                 include_legacy_compat=not options["no_legacy_compat"],
                 legacy_sqlite_path=legacy_sqlite,
-                activate=True,
+                activate=activate_opt,
+                allow_experimental_activation=options["allow_experimental_activate"],
             )
             report["database"] = db_info
         except QuranCoreError as exc:

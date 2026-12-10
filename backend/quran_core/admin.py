@@ -249,8 +249,8 @@ class AyahAdmin(admin.ModelAdmin):
             )
             end_tok = next((t.text_raw for t in toks if t.token.token_kind == "end_marker"), "")
             note = (
-                "PUA glyph (non-copyable / private research only)"
-                if sv.encoding_kind == "pua_glyph"
+                "Page-font-dependent glyph (non-semantic / private research only)"
+                if sv.is_page_font_glyph
                 else ("Canonical copy text" if sv.is_canonical_copy_text else sv.unicode_policy)
             )
             rendered.append((sv.code, sv.version, note, words, end_tok))

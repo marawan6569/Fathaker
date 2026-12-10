@@ -72,9 +72,9 @@ def verify_single_font_compatibility(
     font_cmap = _load_font_cmap(font_path)
     missing = sorted(script_cps - font_cmap)
     cmap_passed = len(missing) == 0
-    # Encoding-kind gate: page-bound glyph scripts (qpc_v2_glyph) are NEVER compatible with a single
-    # Unicode font even if cmap code points happen to overlap (e.g. Arabic Presentation Forms-A U+FC41..U+FCFC).
-    encoding_compatible = script_variant.encoding_kind != "pua_glyph"
+    # Encoding-kind gate: page-font-dependent glyph scripts (e.g. qpc_v2_glyph using Arabic Presentation
+    # Forms-A U+FC41..U+FCFC) are NEVER compatible with a single Unicode font even if cmap code points overlap.
+    encoding_compatible = script_variant.is_semantic_unicode
     compatible = cmap_passed and encoding_compatible
     compat_status = "compatible" if compatible else "incompatible"
     dist_eligible = bool(
@@ -83,9 +83,9 @@ def verify_single_font_compatibility(
 
     if not encoding_compatible and cmap_passed:
         notes = rendering_notes or (
-            "INCOMPATIBLE despite 0 missing cmap codepoints: page-bound glyph script (encoding_kind='pua_glyph') "
-            "cannot be paired with a single-file Unicode font because overlapping U+FCxx presentation slots "
-            "map to unrelated glyphs."
+            "INCOMPATIBLE despite 0 missing cmap codepoints: page-font-dependent glyph script "
+            f"(encoding_kind='{script_variant.encoding_kind}') cannot be paired with a single-file Unicode font "
+            "because overlapping Arabic Presentation Forms-A (U+FC41..U+FCFC) slots map to unrelated glyphs."
         )
     else:
         notes = rendering_notes or (
@@ -152,11 +152,11 @@ def verify_qpc_v2_page_fonts_compatibility(
     record: bool = True,
     page_offset_negative_check: bool = False,
 ) -> dict:
-    """Verify QPC V2 PUA glyph tokens against all 604 page-specific WOFF2 fonts via the audited layout DB."""
+    """Verify QPC V2 page-font-dependent glyph tokens against all 604 page-specific WOFF2 fonts via the audited layout DB."""
     started = time.perf_counter()
-    if script_variant.encoding_kind != "pua_glyph":
+    if not script_variant.is_page_font_glyph:
         raise FontCompatibilityError(
-            f"Expected PUA glyph ScriptVariant for page-specific verification, got '{script_variant}'."
+            f"Expected page-font-dependent glyph ScriptVariant for page-specific verification, got '{script_variant}'."
         )
 
     fonts_dir = Path(fonts_dir).expanduser().resolve(strict=True)
@@ -231,7 +231,8 @@ def verify_qpc_v2_page_fonts_compatibility(
                     "shaping_verified": False,
                     "rendering_quality_status": "prototype_verified",
                     "rendering_notes": (
-                        "604/604 page-specific PUA cmap coverage verified via fontTools against qpc-v2-15-lines.db. "
+                        "604/604 page-specific Arabic Presentation Forms-A (U+FC41..U+FCFC) cmap coverage verified "
+                        "via fontTools against qpc-v2-15-lines.db. Cmap coverage alone does not prove visual fidelity. "
                         "PRIVATE RESEARCH ONLY: KFGQPC Test Font & QUL dataset rights unresolved; distribution disabled."
                     ),
                     "distribution_eligible": False,

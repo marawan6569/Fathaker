@@ -388,9 +388,9 @@ PHASE2_SCRIPT_SPECS: tuple[ScriptResourceSpec, ...] = (
             rights_status="unresolved_gate",
             rights_cleared=False,
         ),
-        display_name="KFGQPC V2 Page-Bound PUA Glyph (Private Research Only)",
-        encoding_kind="pua_glyph",
-        unicode_policy="pua_page_bound",
+        display_name="KFGQPC V2 Page-Font-Dependent Glyph (Arabic Presentation Forms-A — Private Research Only)",
+        encoding_kind="page_font_glyph",
+        unicode_policy="page_font_bound_glyph",
         token_join_separator=" ",
         end_marker_has_ornament=False,
         is_canonical_copy_text=False,
@@ -400,7 +400,8 @@ PHASE2_SCRIPT_SPECS: tuple[ScriptResourceSpec, ...] = (
         recommended_font_pack_code="font-qpc-v2-604-woff2",
         ingestion_decision_note=(
             "Imported strictly for private research and 604-page fontTools compatibility validation. "
-            "PUA glyph codes are blocked from copy/search exposure and disabled for public distribution."
+            "Encodes page-specific word glyphs in Arabic Presentation Forms-A (U+FC41..U+FCFC, NOT Unicode PUA); "
+            "blocked from copy/search by explicit encoding_kind='page_font_glyph' semantics and disabled for public distribution."
         ),
     ),
     ScriptResourceSpec(

@@ -69,11 +69,14 @@ _NFD_HAMZA_COMPOSE_PAIRS = (
 
 _WHITESPACE_RE = re.compile(r"\s+")
 
+DEFAULT_SEARCH_ALGORITHM = "norm-v1"
+
 SEARCH_ALGORITHMS: dict[str, dict] = {
     "norm-v1": {
         "algorithm_version": "norm-v1",
+        "stability": "recommended_default",
         "description": (
-            "Derived Uthmani search normalization v1: composes NFD hamza carriers on derived text only, "
+            "Recommended default Uthmani search normalization v1: composes NFD hamza carriers on derived text only, "
             "strips Unicode Mn combining marks + Quranic ornaments/pause marks/tatweel/CGJ for "
             "uthmani_no_tashkeel, and applies Alef/Alef-Wasla/Alef-Maqsura/Taa-Marbuta/Hamza-carrier "
             "folding for uthmani_folded while preserving standalone hamza (ء)."
@@ -89,9 +92,11 @@ SEARCH_ALGORITHMS: dict[str, dict] = {
     },
     "norm-v2": {
         "algorithm_version": "norm-v2",
+        "stability": "experimental",
         "description": (
-            "Derived Uthmani search normalization v2: extends norm-v1 by also stripping standalone "
-            "Arabic letter hamza (ء) in uthmani_folded for broader hamza-insensitive matching."
+            "Experimental opt-in Uthmani search normalization v2 (never auto-activated as default): "
+            "extends norm-v1 by also stripping standalone Arabic letter hamza (ء) in uthmani_folded "
+            "for broader hamza-insensitive matching (affects 1,996 of 6,236 ayahs)."
         ),
         "compose_nfd_hamza_carriers": True,
         "strip_combining_mn": True,
@@ -191,14 +196,30 @@ def build_search_profile_version(
     script_code: str = "qpc_hafs",
     profile_code: str = "default-quran-search",
     version_label: str | None = None,
-    algorithm_version: str = "norm-v1",
+    algorithm_version: str = DEFAULT_SEARCH_ALGORITHM,
     include_legacy_compat: bool = True,
     legacy_sqlite_path: Path | None = None,
-    activate: bool = True,
+    activate: bool | None = None,
+    allow_experimental_activation: bool = False,
 ) -> dict:
-    """Deterministically build an immutable SearchProfileVersion + AyahSearchProfile rows."""
+    """Deterministically build an immutable SearchProfileVersion + AyahSearchProfile rows.
+
+    Explicit activation policy:
+    - Experimental algorithms (e.g. `norm-v2`) NEVER auto-activate (`activate=None` keeps `is_active=False`),
+      and requesting `activate=True` on an experimental algorithm requires `allow_experimental_activation=True`.
+    - Recommended default algorithms (`norm-v1`) auto-activate on initial build (`activate=None` when no active
+      profile exists yet for `(corpus, profile_code)`), and otherwise leave the existing active profile unchanged
+      unless `activate=True` is explicitly requested.
+    """
     started = time.perf_counter()
     algo_cfg = get_algorithm_config(algorithm_version)
+    is_experimental = algo_cfg.get("stability") == "experimental"
+
+    if activate is True and is_experimental and not allow_experimental_activation:
+        raise SearchProfileError(
+            f"Refusing to activate experimental search algorithm '{algorithm_version}' as default "
+            "without allow_experimental_activation=True."
+        )
 
     if script_variant is None:
         script_variant = (
@@ -213,9 +234,10 @@ def build_search_profile_version(
         )
     if script_variant.corpus_id != corpus.id:
         raise SearchProfileError("ScriptVariant belongs to a different QuranCorpus.")
-    if not script_variant.is_searchable_text or script_variant.encoding_kind == "pua_glyph":
+    if not script_variant.is_semantic_unicode or not script_variant.is_searchable_text:
         raise SearchProfileError(
-            f"ScriptVariant '{script_variant}' is not searchable (encoding_kind='{script_variant.encoding_kind}')."
+            f"ScriptVariant '{script_variant}' is not a searchable semantic Unicode script "
+            f"(encoding_kind='{script_variant.encoding_kind}')."
         )
     if script_variant.validation_status != "validated":
         raise SearchProfileError(
@@ -337,7 +359,15 @@ def build_search_profile_version(
                 "duration_ms": elapsed_ms,
             }
 
-        if activate:
+        has_existing_active = SearchProfileVersion.objects.filter(
+            corpus=corpus, code=profile_code, is_active=True
+        ).exists()
+        if activate is None:
+            should_activate = (not is_experimental) and (not has_existing_active)
+        else:
+            should_activate = bool(activate)
+
+        if should_activate:
             SearchProfileVersion.objects.filter(
                 corpus=corpus, code=profile_code, is_active=True
             ).update(is_active=False)
@@ -354,7 +384,7 @@ def build_search_profile_version(
             ayah_count=len(staged_rows),
             profile_sha256=profile_sha256,
             validation_status="staged",
-            is_active=activate,
+            is_active=should_activate,
         )
 
         AyahSearchProfile.objects.bulk_create(
@@ -392,12 +422,42 @@ def build_search_profile_version(
         "profile_code": spv.code,
         "version": spv.version,
         "algorithm_version": spv.algorithm_version,
+        "algorithm_stability": algo_cfg.get("stability", "unknown"),
+        "is_active": spv.is_active,
         "source_script": str(script_variant),
         "includes_legacy_compat": spv.includes_legacy_compat,
         "ayah_count": spv.ayah_count,
         "profile_sha256": spv.profile_sha256,
         "duration_ms": elapsed_ms,
     }
+
+
+@transaction.atomic
+def activate_search_profile_version(
+    profile_version: SearchProfileVersion,
+    *,
+    allow_experimental: bool = False,
+) -> SearchProfileVersion:
+    """Explicitly select a validated SearchProfileVersion as the active default for `(corpus, code)`."""
+    if profile_version.validation_status != "validated":
+        raise SearchProfileError(
+            f"SearchProfileVersion '{profile_version}' must be 'validated' before activation."
+        )
+    algo_cfg = get_algorithm_config(profile_version.algorithm_version)
+    if algo_cfg.get("stability") == "experimental" and not allow_experimental:
+        raise SearchProfileError(
+            f"Refusing to activate experimental SearchProfileVersion '{profile_version}' "
+            "without allow_experimental=True."
+        )
+    SearchProfileVersion.objects.filter(
+        corpus_id=profile_version.corpus_id,
+        code=profile_version.code,
+        is_active=True,
+    ).exclude(pk=profile_version.pk).update(is_active=False)
+    if not profile_version.is_active:
+        profile_version.is_active = True
+        profile_version.save(update_fields=["is_active"])
+    return profile_version
 
 
 def search_ayahs_legacy_compat(

@@ -527,17 +527,17 @@ def validate_script_variant_integrity(
             "Stored TokenScriptText ordering does not match canonical global_token_index sequence.",
         )
 
-    # Verify PUA isolation invariant
-    if script_variant.encoding_kind == "pua_glyph":
+    # Verify non-semantic page-font-dependent glyph isolation invariant (enforced by explicit encoding_kind!)
+    if script_variant.is_page_font_glyph:
         if script_variant.is_canonical_copy_text or script_variant.is_searchable_text:
             record_error(
-                "PUA_EXPOSED_AS_COPY_OR_SEARCH",
-                "PUA glyph script cannot be marked copyable or searchable.",
+                "NON_SEMANTIC_GLYPH_EXPOSED_AS_COPY_OR_SEARCH",
+                "Page-font-dependent glyph script cannot be marked copyable or searchable.",
             )
         if script_variant.distribution_eligible:
             record_error(
-                "PUA_DISTRIBUTION_GATE_VIOLATION",
-                "PUA glyph script must remain distribution_eligible=False while rights are unresolved.",
+                "NON_SEMANTIC_GLYPH_DISTRIBUTION_GATE_VIOLATION",
+                "Page-font-dependent glyph script must remain distribution_eligible=False while rights are unresolved.",
             )
 
     stored_content_sha256 = _compute_ordered_script_digest(ordered_stored_tuples)
@@ -893,6 +893,36 @@ def register_deferred_script_provenance(
                 raw_payload_sha256=canonical_json_sha256(payload),
                 anomaly_flags=["provenance_only_not_duplicated"],
             )
+            # Preserve exact 15:7 Digital Khatt ayah-by-ayah vs WBW discrepancy verbatim without mutating either source
+            if spec.code == DIGITAL_KHATT_V2_AYAH_SPEC.code:
+                aba_data = _load_json_dict(rf.extracted_path, spec.key)
+                if "15:7" in aba_data:
+                    discrepancy_payload = {
+                        "verse_key": "15:7",
+                        "ayah_by_ayah_resource_code": DIGITAL_KHATT_V2_AYAH_SPEC.code,
+                        "ayah_by_ayah_version_label": DIGITAL_KHATT_V2_AYAH_SPEC.version_label,
+                        "ayah_by_ayah_record": aba_data["15:7"],
+                        "wbw_authoritative_resource_code": PHASE2_SCRIPT_SPEC_MAP["digital_khatt_v2"].resource_spec.code,
+                        "wbw_authoritative_version_label": PHASE2_SCRIPT_SPEC_MAP["digital_khatt_v2"].resource_spec.version_label,
+                        "observed_difference": (
+                            "digital-khatt-v2-script-ayah-by-ayah (27 May 2025) encodes 'لَّوْمَا' without space, "
+                            "whereas all four WBW scripts (28 May 2025: qpc_hafs, uthmani, digital_khatt_v2, qpc_v2_glyph) "
+                            "encode two canonical tokens 15:7:1 ('لَّوْ') and 15:7:2 ('مَا'). "
+                            "Token-based renderer and ayah assembly use the verified WBW lattice; neither source is mutated."
+                        ),
+                        "editorial_status": "recorded_for_phase4_visual_review",
+                    }
+                    RawSourceRecord.objects.create(
+                        import_batch=batch,
+                        record_kind="script_ayah_comparison_discrepancy",
+                        external_key="15:7",
+                        payload_json=discrepancy_payload,
+                        raw_payload_sha256=canonical_json_sha256(discrepancy_payload),
+                        anomaly_flags=[
+                            "dk_ayah_vs_wbw_token_spacing_diff",
+                            "unresolved_editorial_review_phase4",
+                        ],
+                    )
         registered.append({
             "resource_code": spec.code,
             "version_label": sv.version_label,
