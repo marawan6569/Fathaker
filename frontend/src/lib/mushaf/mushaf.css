@@ -285,28 +285,9 @@
   padding: 4px 0;
 }
 
-.mushaf-v2-surah-ornament {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 5px 14px;
-  border: 1px solid var(--mushaf-border);
-  border-radius: 10px;
-  background: var(--mushaf-raised);
-  color: var(--mushaf-ink);
-}
-
 .mushaf-v2-surah-lig-banner {
   font-size: clamp(24px, 5vw, 34px);
   line-height: 1.15;
-}
-
-.mushaf-v2-surah-unicode-banner {
-  font-size: clamp(18px, 4vw, 24px);
-  font-weight: 700;
-  letter-spacing: 0;
-  line-height: 1.4;
 }
 
 /* 1421H Madani-inspired architectural Surah cartouche banner */
@@ -395,30 +376,6 @@
   font-weight: 400;
   line-height: 1.2;
   color: var(--mushaf-paper-ink);
-}
-
-/* Theme-adaptive CC BY 4.0 Surah Name SVG via CSS alpha mask (supports Light & Dark with currentColor) */
-.mushaf-v2-surah-svg-mask {
-  display: inline-block;
-  width: clamp(118px, 38vw, 188px);
-  height: clamp(26px, 5.4vw, 34px);
-  background-color: currentColor;
-  -webkit-mask-image: var(--surah-svg-url);
-  mask-image: var(--surah-svg-url);
-  -webkit-mask-repeat: no-repeat;
-  mask-repeat: no-repeat;
-  -webkit-mask-position: center;
-  mask-position: center;
-  -webkit-mask-size: contain;
-  mask-size: contain;
-}
-
-.mushaf-v2-madani-cartouche.is-compact .mushaf-v2-surah-svg-mask {
-  height: clamp(23px, 4.8vw, 30px);
-}
-
-.mushaf-v2-surah-svg-simple {
-  height: clamp(25px, 5.2vw, 34px);
 }
 
 .mushaf-v2-line-basmallah {

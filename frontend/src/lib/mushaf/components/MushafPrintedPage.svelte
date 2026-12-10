@@ -12,7 +12,6 @@
     PrintedRendererKind,
     ReaderPageData,
     ReaderToken,
-    SurahHeaderStyle,
   } from "../types";
   import MushafSurahHeader from "./MushafSurahHeader.svelte";
 
@@ -23,8 +22,6 @@
     headerFontReady: boolean;
     hafsFontReady?: boolean;
     juzFontReady: boolean;
-    surahHeaderStyle?: SurahHeaderStyle;
-    surahHeaderSvgUrl?: (surahNumber: number) => string | null;
     enableJalt?: boolean;
     showMutashabihat?: boolean;
     selectedVerseKey?: string | null;
@@ -43,8 +40,6 @@
     headerFontReady,
     hafsFontReady = false,
     juzFontReady,
-    surahHeaderStyle = "current_default",
-    surahHeaderSvgUrl,
     enableJalt = true,
     showMutashabihat = true,
     selectedVerseKey = null,
@@ -330,8 +325,6 @@
               headerLigature={line.headerLigature}
               {headerFontReady}
               {hafsFontReady}
-              surahHeaderSvgUrl={surahHeaderSvgUrl?.(line.surahNumber) ?? null}
-              headerStyle={surahHeaderStyle}
               compact={pageData.surahs.length >= 2}
             />
           </div>

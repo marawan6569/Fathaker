@@ -10,7 +10,6 @@
     ReaderNavigation,
     ReaderPageData,
     ReaderToken,
-    SurahHeaderStyle,
   } from "../types";
   import MushafSurahHeader from "./MushafSurahHeader.svelte";
 
@@ -19,8 +18,6 @@
     navigation?: ReaderNavigation | null;
     fontState: FontReadinessState;
     headerFontReady: boolean;
-    surahHeaderStyle?: SurahHeaderStyle;
-    surahHeaderSvgUrl?: (surahNumber: number) => string | null;
     fontScale?: number;
     showMutashabihat?: boolean;
     selectedVerseKey?: string | null;
@@ -35,8 +32,6 @@
     navigation = null,
     fontState,
     headerFontReady,
-    surahHeaderStyle = "current_default",
-    surahHeaderSvgUrl,
     fontScale = 100,
     showMutashabihat = true,
     selectedVerseKey = null,
@@ -140,8 +135,6 @@
               headerLigature={block.surahHeaderLigature}
               {headerFontReady}
               hafsFontReady={fontState.status === "ready"}
-              surahHeaderSvgUrl={surahHeaderSvgUrl?.(block.ayah.surahNumber) ?? null}
-              headerStyle={surahHeaderStyle}
             />
           </div>
           {#if block.showBasmallah}

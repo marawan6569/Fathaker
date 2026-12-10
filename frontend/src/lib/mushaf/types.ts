@@ -6,20 +6,6 @@
 
 export type ReadingMode = "printed" | "flexible";
 export type PrintedRendererKind = "digital_khatt_v2" | "qpc_v2_research";
-
-/**
- * Surah heading presentation variants for owner visual comparison.
- * - "current_default": Existing Phase 4 default (CC BY 4.0 Surah Name Header Font in simple pill + UI fallback for Surah 1).
- * - "madani_cartouche_font": CC BY 4.0 Surah Name Header Font (62.7 KB) inside restrained 1421H Madani geometric cartouche + UthmanicHafs calligraphy for Surah 1.
- * - "madani_cartouche_svg": CC BY 4.0 Surah Name Header SVG (113 files) inside same 1421H Madani cartouche + UthmanicHafs calligraphy for Surah 1.
- * - "simple_svg": CC BY 4.0 Surah Name Header SVG in simple flat box (isolates SVG vs Font without frame).
- * Note: QCF_SurahHeader_COLOR-Regular remains permanently excluded.
- */
-export type SurahHeaderStyle =
-  | "current_default"
-  | "madani_cartouche_font"
-  | "madani_cartouche_svg"
-  | "simple_svg";
 export type VisibilityMode = "public_eligible" | "private_preview";
 
 export interface ReaderRenderProfileMeta {
@@ -320,7 +306,6 @@ export interface MushafFontAssetUrls {
   uthmanicHafsV22: string;
   surahHeader: string;
   juzHeader: string;
-  surahHeaderSvgUrl?: (surahNumber: number) => string | null;
   qpcV2PageFontUrl?: (pageNumber: number) => string;
 }
 

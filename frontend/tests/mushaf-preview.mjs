@@ -80,6 +80,8 @@ async function measureGeometry(page) {
       sheetOverflow,
       ayahLineCount: ayahLines.length,
       totalLineCount: document.querySelectorAll(".mushaf-v2-line").length,
+      surahHeadingCount: document.querySelectorAll(".mushaf-v2-madani-cartouche").length,
+      basmallahCount: document.querySelectorAll(".mushaf-v2-line-basmallah").length,
       totalWords,
       overflowingLines,
       wrappedLines,
@@ -259,8 +261,8 @@ async function main() {
       assert.equal(p1Geom.totalLineCount, 8);
       assert.equal(p1Geom.docOverflow, 0);
       assert.equal(p1Geom.overflowingLines, 0);
-      const surah1FallbackVisible = await page.locator(".mushaf-v2-surah-unicode-banner").isVisible();
-      assert.ok(surah1FallbackVisible, "Surah 1 must use styled Unicode fallback banner");
+      const surah1FallbackVisible = await page.locator(".mushaf-v2-madani-cartouche .mushaf-v2-surah-calligraphic-fallback").isVisible();
+      assert.ok(surah1FallbackVisible, "Surah 1 must use approved UthmanicHafs calligraphic fallback inside Madani cartouche");
       await page.screenshot({ path: path.join(SCREENSHOTS_DIR, "p4_page001_desktop_light.png"), fullPage: false });
 
       // Page 2 (Al-Baqarah opening: Surah 2 CC BY 4.0 header ligature + basm=1 Basmallah + 8 lines)
@@ -577,6 +579,8 @@ async function main() {
       await waitPageReady(page, 1);
 
       let totalLinesRendered = 0;
+      let totalSurahHeadingsRendered = 0;
+      let totalBasmallahsRendered = 0;
       let totalTokensRendered = 0;
       let overflowPages = [];
       let wrappedPages = [];
@@ -597,6 +601,8 @@ async function main() {
         navLatencies.push(performance.now() - t0);
         const g = await measureGeometry(page);
         totalLinesRendered += g.totalLineCount;
+        totalSurahHeadingsRendered += g.surahHeadingCount;
+        totalBasmallahsRendered += g.basmallahCount;
         totalTokensRendered += g.totalWords;
         if (g.docOverflow > 0 || g.sheetOverflow > 0 || g.overflowingLines > 0) {
           overflowPages.push({ page: p, docOverflow: g.docOverflow, sheetOverflow: g.sheetOverflow, overflowingLines: g.overflowingLines });
@@ -621,6 +627,8 @@ async function main() {
       results.tests.fullCorpus604BrowserSweep = {
         status:
           totalLinesRendered === 9046 &&
+          totalSurahHeadingsRendered === 114 &&
+          totalBasmallahsRendered === 112 &&
           totalTokensRendered === 83668 &&
           overflowPages.length === 0 &&
           wrappedPages.length === 0 &&
@@ -629,6 +637,8 @@ async function main() {
             : "FAIL",
         pagesVerified: 604,
         totalLinesRendered,
+        totalSurahHeadingsRendered,
+        totalBasmallahsRendered,
         totalTokensRendered,
         overflowPagesCount: overflowPages.length,
         overflowPagesSample: overflowPages.slice(0, 10),
