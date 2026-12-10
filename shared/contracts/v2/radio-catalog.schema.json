@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fathaker.local/contracts/v2/radio-catalog.schema.json",
+  "title": "Fathaker Schema-V2 Radio Catalog Pack",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "packId",
+    "catalogRevision",
+    "offlineStreamNotice",
+    "stations",
+    "categories",
+    "stationCategories",
+    "tags",
+    "stationTags",
+    "navigation"
+  ],
+  "properties": {
+    "schema": { "const": 2 },
+    "packId": { "const": "radio-catalog" },
+    "catalogRevision": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "offlineStreamNotice": { "type": "string", "minLength": 1 },
+    "stations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "slug", "image", "rank", "likesCount", "viewsCount"],
+        "properties": {
+          "id": { "type": "integer", "minimum": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "slug": { "type": "string", "minLength": 1 },
+          "image": { "type": ["string", "null"] },
+          "rank": { "type": "integer" },
+          "likesCount": { "type": "integer", "minimum": 0 },
+          "viewsCount": { "type": "integer", "minimum": 0 }
+        }
+      }
+    },
+    "categories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "rank"],
+        "properties": {
+          "id": { "type": "integer", "minimum": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "rank": { "type": "integer" }
+        }
+      }
+    },
+    "stationCategories": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["categoryId", "radioId", "rank"],
+        "properties": {
+          "categoryId": { "type": "integer", "minimum": 1 },
+          "radioId": { "type": "integer", "minimum": 1 },
+          "rank": { "type": "integer" }
+        }
+      }
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "slug"],
+        "properties": {
+          "id": { "type": "integer", "minimum": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "slug": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "stationTags": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["radioId", "tagId"],
+        "properties": {
+          "radioId": { "type": "integer", "minimum": 1 },
+          "tagId": { "type": "integer", "minimum": 1 }
+        }
+      }
+    },
+    "navigation": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "displayName", "linkType"],
+        "properties": {
+          "id": { "type": "integer", "minimum": 1 },
+          "displayName": { "type": "string", "minLength": 1 },
+          "linkType": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,139 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fathaker.local/contracts/v2/quran-core.schema.json",
+  "title": "Fathaker Schema-V2 Quran Core Pack",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "packId", "corpus", "surahs", "ayahs", "divisions", "sajdas", "juzLigatures"],
+  "properties": {
+    "schema": { "const": 2 },
+    "packId": { "const": "quran-core" },
+    "corpus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "nameArabic",
+        "nameEnglish",
+        "countingTradition",
+        "surahCount",
+        "ayahCount",
+        "tokenCount",
+        "semanticWordCount"
+      ],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "nameArabic": { "type": "string", "minLength": 1 },
+        "nameEnglish": { "type": "string", "minLength": 1 },
+        "countingTradition": { "type": "string", "minLength": 1 },
+        "surahCount": { "type": "integer", "minimum": 1 },
+        "ayahCount": { "type": "integer", "minimum": 1 },
+        "tokenCount": { "type": "integer", "minimum": 1 },
+        "semanticWordCount": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "surahs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "n",
+          "nameArabic",
+          "nameWithoutTashkeel",
+          "nameSimple",
+          "nameTransliterated",
+          "revelationPlace",
+          "revelationOrder",
+          "versesCount",
+          "bismillahPre",
+          "headerLigature"
+        ],
+        "properties": {
+          "n": { "type": "integer", "minimum": 1 },
+          "nameArabic": { "type": "string", "minLength": 1 },
+          "nameWithoutTashkeel": { "type": "string", "minLength": 1 },
+          "nameSimple": { "type": "string", "minLength": 1 },
+          "nameTransliterated": { "type": "string", "minLength": 1 },
+          "revelationPlace": { "enum": ["makkah", "madinah"] },
+          "revelationOrder": { "type": "integer", "minimum": 1 },
+          "versesCount": { "type": "integer", "minimum": 1 },
+          "bismillahPre": { "type": "boolean" },
+          "headerLigature": { "type": ["string", "null"] }
+        }
+      }
+    },
+    "ayahs": {
+      "type": "array",
+      "minItems": 1,
+      "description": "Compact canonical ayah tuples ordered by numberInCorpus (1..N): [surahNumber, numberInSurah, semanticWordsCount, firstGlobalTokenIndex, lastGlobalTokenIndex, juz, hizb, rub, manzil, ruku, sajdaNumberOrNull, sajdaType]",
+      "items": {
+        "type": "array",
+        "minItems": 12,
+        "maxItems": 12,
+        "prefixItems": [
+          { "type": "integer", "minimum": 1 },
+          { "type": "integer", "minimum": 1 },
+          { "type": "integer", "minimum": 1 },
+          { "type": "integer", "minimum": 1 },
+          { "type": "integer", "minimum": 1 },
+          { "type": "integer", "minimum": 1 },
+          { "type": "integer", "minimum": 1 },
+          { "type": "integer", "minimum": 1 },
+          { "type": "integer", "minimum": 1 },
+          { "type": "integer", "minimum": 1 },
+          { "type": ["integer", "null"] },
+          { "type": "string" }
+        ]
+      }
+    },
+    "divisions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["juz", "hizb", "rub", "manzil", "ruku"],
+      "properties": {
+        "juz": { "$ref": "#/$defs/divisionList" },
+        "hizb": { "$ref": "#/$defs/divisionList" },
+        "rub": { "$ref": "#/$defs/divisionList" },
+        "manzil": { "$ref": "#/$defs/divisionList" },
+        "ruku": { "$ref": "#/$defs/divisionList" }
+      }
+    },
+    "sajdas": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 3,
+        "maxItems": 3,
+        "prefixItems": [
+          { "type": "integer", "minimum": 1 },
+          { "type": "integer", "minimum": 1 },
+          { "type": "string" }
+        ]
+      }
+    },
+    "juzLigatures": {
+      "type": "object",
+      "additionalProperties": { "type": "string" }
+    }
+  },
+  "$defs": {
+    "divisionList": {
+      "type": "array",
+      "description": "[number, surahRelativeNumberOrNull, firstAyahIndex1Based, lastAyahIndex1Based, versesCount]",
+      "items": {
+        "type": "array",
+        "minItems": 5,
+        "maxItems": 5,
+        "prefixItems": [
+          { "type": "integer", "minimum": 1 },
+          { "type": ["integer", "null"] },
+          { "type": "integer", "minimum": 1 },
+          { "type": "integer", "minimum": 1 },
+          { "type": "integer", "minimum": 1 }
+        ]
+      }
+    }
+  }
+}

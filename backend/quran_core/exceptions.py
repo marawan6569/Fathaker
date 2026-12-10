@@ -67,3 +67,7 @@ class MushafLayoutIntegrityError(QuranCoreError):
 
 class RenderProfileError(QuranCoreError):
     """Raised on incompatible RenderProfile script/font/layout/header bindings or rights violations."""
+
+
+class ContentPublishError(QuranCoreError):
+    """Raised when schema-v2 content release publishing fails validation, rights, or immutability gates."""

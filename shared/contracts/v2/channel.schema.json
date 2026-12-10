@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fathaker.local/contracts/v2/channel.schema.json",
+  "title": "Fathaker Schema-V2 Release Channel Pointer",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "channel",
+    "activeReleaseId",
+    "manifestPath",
+    "manifestSha256",
+    "publicationMode"
+  ],
+  "properties": {
+    "schema": { "const": 2 },
+    "channel": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "activeReleaseId": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "previousReleaseId": { "type": ["string", "null"] },
+    "manifestPath": {
+      "type": "string",
+      "pattern": "^releases/[a-zA-Z0-9._-]+/manifest\\.json$"
+    },
+    "manifestSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "publicationMode": { "enum": ["public_eligible", "private_development"] }
+  }
+}

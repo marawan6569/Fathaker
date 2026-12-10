@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fathaker.local/contracts/v2/mutashabihat.schema.json",
+  "title": "Fathaker Schema-V2 Mutashabihat Pack",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "packId",
+    "corpusCode",
+    "visibility",
+    "containsPrivatePreviewData",
+    "datasetStatus",
+    "approvedPhraseCount",
+    "approvedOccurrenceCount",
+    "includedPhraseCount",
+    "includedOccurrenceCount",
+    "relationshipSha256",
+    "phrases",
+    "quarantined"
+  ],
+  "properties": {
+    "schema": { "const": 2 },
+    "packId": { "const": "mutashabihat" },
+    "corpusCode": { "type": "string", "minLength": 1 },
+    "visibility": { "enum": ["public_eligible", "private_preview"] },
+    "containsPrivatePreviewData": { "type": "boolean" },
+    "datasetStatus": {
+      "enum": [
+        "empty_pending_scholarly_approval",
+        "approved_complete",
+        "private_preview_unapproved"
+      ]
+    },
+    "approvedPhraseCount": { "type": "integer", "minimum": 0 },
+    "approvedOccurrenceCount": { "type": "integer", "minimum": 0 },
+    "includedPhraseCount": { "type": "integer", "minimum": 0 },
+    "includedOccurrenceCount": { "type": "integer", "minimum": 0 },
+    "relationshipSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "phrases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "publicId",
+          "srcAyahIdx",
+          "srcFrom",
+          "srcTo",
+          "srcValid",
+          "srcBlocked",
+          "srcInOccs",
+          "status",
+          "approval",
+          "isApproved",
+          "occs"
+        ],
+        "properties": {
+          "id": { "type": "integer", "minimum": 1 },
+          "publicId": { "type": "string", "minLength": 1 },
+          "srcAyahIdx": { "type": "integer", "minimum": 1 },
+          "srcFrom": { "type": "integer", "minimum": 1 },
+          "srcTo": { "type": "integer", "minimum": 1 },
+          "srcValid": { "type": "boolean" },
+          "srcBlocked": { "type": "boolean" },
+          "srcInOccs": { "type": "boolean" },
+          "status": { "type": "string", "minLength": 1 },
+          "approval": { "type": "string", "minLength": 1 },
+          "isApproved": { "type": "boolean" },
+          "occs": {
+            "type": "array",
+            "minItems": 1,
+            "description": "[occId, ayahIdx1Based, wordFrom, wordTo, startGOrNull, endGOrNull, reviewStatus, approvalSource, matchKind, isSourceAyah]",
+            "items": {
+              "type": "array",
+              "minItems": 10,
+              "maxItems": 10,
+              "prefixItems": [
+                { "type": "string", "minLength": 1 },
+                { "type": "integer", "minimum": 1 },
+                { "type": "integer", "minimum": 1 },
+                { "type": "integer", "minimum": 1 },
+                { "type": ["integer", "null"] },
+                { "type": ["integer", "null"] },
+                { "type": "string", "minLength": 1 },
+                { "type": "string", "minLength": 1 },
+                { "type": "string", "minLength": 1 },
+                { "type": "boolean" }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "quarantined": {
+      "type": "array",
+      "description": "Diagnostic-only quarantined entries (always empty in public_eligible; never highlighted): [ayahIdx1Based, phraseId, wordFrom, wordTo, reviewStatus, matchKind, isExactDuplicate, anomalyFlags]",
+      "items": {
+        "type": "array",
+        "minItems": 8,
+        "maxItems": 8,
+        "prefixItems": [
+          { "type": "integer", "minimum": 1 },
+          { "type": "integer", "minimum": 1 },
+          { "type": "integer", "minimum": 1 },
+          { "type": "integer", "minimum": 1 },
+          { "type": "string", "minLength": 1 },
+          { "type": "string", "minLength": 1 },
+          { "type": "boolean" },
+          { "type": "array", "items": { "type": "string" } }
+        ]
+      }
+    }
+  }
+}

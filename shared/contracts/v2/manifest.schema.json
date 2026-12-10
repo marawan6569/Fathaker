@@ -1,0 +1,241 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fathaker.local/contracts/v2/manifest.schema.json",
+  "title": "Fathaker Schema-V2 Content Release Manifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "releaseId",
+    "corpusCode",
+    "editionCode",
+    "layoutVersion",
+    "compatibility",
+    "publicationMode",
+    "distributionEligible",
+    "deploymentEligible",
+    "containsPrivatePreviewData",
+    "mutashabihatStatus",
+    "inputManifestSha256",
+    "trustModel",
+    "attributionPackId",
+    "renderProfileDependencies",
+    "packs"
+  ],
+  "properties": {
+    "schema": {
+      "const": 2
+    },
+    "releaseId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9._-]+$"
+    },
+    "corpusCode": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48
+    },
+    "editionCode": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "layoutVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64
+    },
+    "compatibility": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["minAppSchemaVersion", "maxAppSchemaVersion", "readerContractVersion"],
+      "properties": {
+        "minAppSchemaVersion": { "type": "integer", "minimum": 2 },
+        "maxAppSchemaVersion": { "type": "integer", "minimum": 2 },
+        "readerContractVersion": { "type": "string", "minLength": 1, "maxLength": 32 }
+      }
+    },
+    "publicationMode": {
+      "enum": ["public_eligible", "private_development"]
+    },
+    "distributionEligible": {
+      "type": "boolean"
+    },
+    "deploymentEligible": {
+      "type": "boolean"
+    },
+    "containsPrivatePreviewData": {
+      "type": "boolean"
+    },
+    "mutashabihatStatus": {
+      "enum": [
+        "empty_pending_scholarly_approval",
+        "approved_complete",
+        "private_preview_unapproved"
+      ]
+    },
+    "inputManifestSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "trustModel": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "hashScope",
+        "hashAlgorithm",
+        "authenticityStatus",
+        "manifestDeliveryPolicy",
+        "productionSigningRequirement"
+      ],
+      "properties": {
+        "hashScope": { "const": "decoded_uncompressed_bytes" },
+        "hashAlgorithm": { "const": "SHA-256" },
+        "authenticityStatus": {
+          "enum": ["unsigned_trusted_origin_dev", "signed_manifest_required_for_prod"]
+        },
+        "manifestDeliveryPolicy": { "type": "string", "minLength": 1 },
+        "productionSigningRequirement": { "type": "string", "minLength": 1 }
+      }
+    },
+    "attributionPackId": {
+      "const": "source-attribution"
+    },
+    "renderProfileDependencies": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["profileCode", "profileVersion", "requiredPackIds", "requiredFontAssetIds"],
+        "properties": {
+          "profileCode": { "type": "string", "minLength": 1 },
+          "profileVersion": { "type": "string", "minLength": 1 },
+          "requiredPackIds": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "requiredFontAssetIds": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "packs": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "kind",
+          "required",
+          "tier",
+          "version",
+          "dependsOn",
+          "packSha256",
+          "totalDecodedBytes",
+          "distributionEligible",
+          "artifacts"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]+$"
+          },
+          "kind": {
+            "enum": ["indexeddb-json", "cache-assets"]
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "tier": {
+            "enum": ["core", "optional"]
+          },
+          "version": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "dependsOn": {
+            "type": "array",
+            "items": { "type": "string", "pattern": "^[a-z0-9-]+$" }
+          },
+          "packSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "totalDecodedBytes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 33554432
+          },
+          "distributionEligible": {
+            "type": "boolean"
+          },
+          "artifacts": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "id",
+                "path",
+                "mediaType",
+                "decodedSha256",
+                "decodedBytes",
+                "distributionEligible",
+                "attributionRefs"
+              ],
+              "properties": {
+                "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 240,
+                  "pattern": "^(packs|assets)/[a-zA-Z0-9._-]+$"
+                },
+                "mediaType": { "type": "string", "minLength": 1, "maxLength": 96 },
+                "decodedSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+                "decodedBytes": { "type": "integer", "minimum": 1, "maximum": 16777216 },
+                "compression": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "gzip": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["bytes", "sha256"],
+                      "properties": {
+                        "bytes": { "type": "integer", "minimum": 1 },
+                        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+                      }
+                    },
+                    "brotli": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["bytes", "sha256"],
+                      "properties": {
+                        "bytes": { "type": "integer", "minimum": 1 },
+                        "sha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" }
+                      }
+                    }
+                  }
+                },
+                "distributionEligible": { "type": "boolean" },
+                "attributionRefs": {
+                  "type": "array",
+                  "items": { "type": "string", "minLength": 1 }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

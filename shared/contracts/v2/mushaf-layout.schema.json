@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fathaker.local/contracts/v2/mushaf-layout.schema.json",
+  "title": "Fathaker Schema-V2 Mushaf 1421H Layout Pack",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "packId",
+    "corpusCode",
+    "editionCode",
+    "editionNameArabic",
+    "editionNameEnglish",
+    "layoutVersion",
+    "layoutContentSha256",
+    "totalPages",
+    "totalLines",
+    "coveredTokens",
+    "basmallahText",
+    "pages"
+  ],
+  "properties": {
+    "schema": { "const": 2 },
+    "packId": { "const": "mushaf-layout-1421h" },
+    "corpusCode": { "type": "string", "minLength": 1 },
+    "editionCode": { "type": "string", "minLength": 1 },
+    "editionNameArabic": { "type": "string", "minLength": 1 },
+    "editionNameEnglish": { "type": "string", "minLength": 1 },
+    "layoutVersion": { "type": "string", "minLength": 1 },
+    "layoutContentSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
+    "totalPages": { "type": "integer", "minimum": 1 },
+    "totalLines": { "type": "integer", "minimum": 1 },
+    "coveredTokens": { "type": "integer", "minimum": 1 },
+    "basmallahText": { "type": "string", "minLength": 1 },
+    "pages": {
+      "type": "array",
+      "minItems": 1,
+      "description": "[pageNumber, firstGlobalTokenIndex, lastGlobalTokenIndex, primaryJuzOrNull, primaryHizbOrNull, primaryRubOrNull, lines]",
+      "items": {
+        "type": "array",
+        "minItems": 7,
+        "maxItems": 7,
+        "prefixItems": [
+          { "type": "integer", "minimum": 1 },
+          { "type": ["integer", "null"] },
+          { "type": ["integer", "null"] },
+          { "type": ["integer", "null"] },
+          { "type": ["integer", "null"] },
+          { "type": ["integer", "null"] },
+          {
+            "type": "array",
+            "minItems": 1,
+            "description": "Line tuple: [lineNumber, lineTypeCode(0=ayah,1=surah_name,2=basmallah), isCentered(0|1), ...payload]",
+            "items": {
+              "type": "array",
+              "minItems": 3,
+              "maxItems": 5,
+              "items": { "type": "integer" }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

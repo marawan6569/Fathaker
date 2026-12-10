@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fathaker.local/contracts/v2/source-attribution.schema.json",
+  "title": "Fathaker Schema-V2 Source Attribution & Credits Pack",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "packId",
+    "releaseId",
+    "titleArabic",
+    "titleEnglish",
+    "summaryArabic",
+    "resources"
+  ],
+  "properties": {
+    "schema": { "const": 2 },
+    "packId": { "const": "source-attribution" },
+    "releaseId": { "type": "string", "minLength": 1 },
+    "titleArabic": { "type": "string", "minLength": 1 },
+    "titleEnglish": { "type": "string", "minLength": 1 },
+    "summaryArabic": { "type": "string", "minLength": 1 },
+    "resources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "provider",
+          "displayName",
+          "displayNameArabic",
+          "resourceKind",
+          "versionLabel",
+          "officialUrl",
+          "originalAuthors",
+          "copyrightNotice",
+          "requiredAttribution",
+          "licenseName",
+          "licenseUrl",
+          "rightsStatus",
+          "distributionEligible",
+          "isFirstParty",
+          "modificationDisclosure"
+        ],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "provider": { "type": "string", "minLength": 1 },
+          "displayName": { "type": "string", "minLength": 1 },
+          "displayNameArabic": { "type": "string", "minLength": 1 },
+          "resourceKind": { "type": "string", "minLength": 1 },
+          "versionLabel": { "type": "string", "minLength": 1 },
+          "officialUrl": { "type": "string" },
+          "originalAuthors": { "type": "string", "minLength": 1 },
+          "copyrightNotice": { "type": "string" },
+          "requiredAttribution": { "type": "string", "minLength": 1 },
+          "licenseName": { "type": "string", "minLength": 1 },
+          "licenseUrl": { "type": "string" },
+          "rightsStatus": { "type": "string", "minLength": 1 },
+          "distributionEligible": { "type": "boolean" },
+          "isFirstParty": { "type": "boolean" },
+          "modificationDisclosure": { "type": "string" }
+        }
+      }
+    }
+  }
+}
