@@ -21,6 +21,7 @@ class Command(BaseCommand):
         parser.add_argument("--edition", default=MADANI_1421H_EDITION_CODE)
         parser.add_argument("--layout-version", default=None)
         parser.add_argument("--legacy-oracle", type=Path, default=None, help="Path to original 340-case oracle.json.")
+        parser.add_argument("--legacy-sqlite", type=Path, default=None, help="Optional read-only legacy SQLite copy for PG17 legacy parity.")
         parser.add_argument("--oracle-out", type=Path, default=None, help="Optional output path for 604-page 1421H oracle JSON.")
         parser.add_argument("--allow-private-preview", action="store_true")
         parser.add_argument("--json-out", type=Path, default=None)
@@ -40,6 +41,7 @@ class Command(BaseCommand):
             corpus,
             layout_version=lv,
             legacy_oracle_path=options["legacy_oracle"],
+            legacy_sqlite_path=options["legacy_sqlite"],
             allow_private_preview=options["allow_private_preview"],
         )
         encoded = json.dumps(report, ensure_ascii=False, indent=2)

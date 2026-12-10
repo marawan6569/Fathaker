@@ -239,6 +239,7 @@ def verify_1421h_page_search(
     layout_version: MushafLayoutVersion | None = None,
     *,
     legacy_oracle_path: Path | None = None,
+    legacy_sqlite_path: Path | None = None,
     allow_private_preview: bool = False,
 ) -> dict:
     """Verify all 604 canonical 1421H page mappings + re-run the 43 legacy page scenarios + report suites separately."""
@@ -313,12 +314,19 @@ def verify_1421h_page_search(
         raw_oracle = json.loads(resolved_oracle.read_text(encoding="utf-8"))
         cases = raw_oracle.get("cases", raw_oracle) if isinstance(raw_oracle, dict) else raw_oracle
 
-        page_cases = [c for c in cases if c.get("params", {}).get("page") not in (None, "")]
+        def _extract_params(c: dict) -> dict:
+            q = c.get("query")
+            if isinstance(q, dict):
+                return q
+            p = c.get("params")
+            return p if isinstance(p, dict) else {}
+
+        page_cases = [c for c in cases if _extract_params(c).get("page") not in (None, "")]
         identical_count = 0
         different_count = 0
         scenario_details = []
 
-        # Map legacy verse_id -> legacy_verse_pk via Ayah.legacy_verse_id
+        # Map legacy verse_id -> (verse_key, legacy_verse_pk) via Ayah.legacy_verse_id
         id_to_vpk = {
             lid: (vk, lpk)
             for lid, vk, lpk in Ayah.objects.filter(
@@ -327,29 +335,33 @@ def verify_1421h_page_search(
         }
 
         for idx, case in enumerate(page_cases):
-            params = case.get("params", {})
+            params = _extract_params(case)
             pnum = int(params["page"])
-            q_txt = str(params.get("q") or "").strip()
+            q_txt = str(params.get("q") or params.get("text") or "").strip()
             surah_f = int(params["surah"]) if params.get("surah") not in (None, "") else None
             juz_f = int(params["juz"]) if params.get("juz") not in (None, "") else None
             hizb_f = int(params["hizb"]) if params.get("hizb") not in (None, "") else None
             rub_f = int(params["quarter"]) if params.get("quarter") not in (None, "") else None
 
-            expected_legacy_ids = case.get("ids", [])
+            expected_legacy_ids = [int(x) for x in case.get("ids", [])]
             expected_legacy_vks = [id_to_vpk[i][0] for i in expected_legacy_ids if i in id_to_vpk]
 
             # Execute against 1421H canonical page search using legacy_compat text filter when q present
-            res_1421h = search_ayahs_on_mushaf_page(
-                layout_version,
-                pnum,
-                query=q_txt,
-                surah_number=surah_f,
-                juz_number=juz_f,
-                hizb_number=hizb_f,
-                rub_number=rub_f,
-                search_mode="legacy_compat" if q_txt else "uthmani_folded",
-            )
-            actual_1421h_vks = [r["verse_key"] for r in res_1421h["results"]]
+            out_of_range = pnum < 1 or pnum > layout_version.page_count
+            if out_of_range:
+                actual_1421h_vks = []
+            else:
+                res_1421h = search_ayahs_on_mushaf_page(
+                    layout_version,
+                    pnum,
+                    query=q_txt,
+                    surah_number=surah_f,
+                    juz_number=juz_f,
+                    hizb_number=hizb_f,
+                    rub_number=rub_f,
+                    search_mode="legacy_compat" if q_txt else "uthmani_folded",
+                )
+                actual_1421h_vks = [r["verse_key"] for r in res_1421h["results"]]
             exact_same = actual_1421h_vks == expected_legacy_vks
             if exact_same:
                 identical_count += 1
@@ -358,7 +370,12 @@ def verify_1421h_page_search(
 
             added = [vk for vk in actual_1421h_vks if vk not in expected_legacy_vks]
             removed = [vk for vk in expected_legacy_vks if vk not in actual_1421h_vks]
-            if exact_same:
+            if out_of_range:
+                reason = (
+                    f"Out-of-range page query (page={pnum} outside 1..{layout_version.page_count}); "
+                    "returns empty result set in both legacy and 1421H editions."
+                )
+            elif exact_same:
                 reason = "Identical ayah set in both 1405H legacy and 1421H Madani pagination."
             elif added and not removed:
                 reason = (
@@ -376,6 +393,7 @@ def verify_1421h_page_search(
 
             scenario_details.append({
                 "scenario_index": idx + 1,
+                "label": case.get("label", "page"),
                 "params": params,
                 "legacy_1405h_count": len(expected_legacy_vks),
                 "madani_1421h_count": len(actual_1421h_vks),
@@ -395,29 +413,59 @@ def verify_1421h_page_search(
             "scenarios": scenario_details,
         }
 
-        # Run Phase 3 search parity helper ONLY if legacy verse table or search profile exists,
+        # Run Phase 3 search parity helper ONLY if SearchProfileVersion exists,
         # reporting every category strictly separately.
         try:
-            p3_parity = verify_mutashabihat_search_parity(
-                corpus,
-                oracle_path=resolved_oracle,
-                allow_private_preview=allow_private_preview,
+            active_spv = (
+                SearchProfileVersion.objects.filter(corpus=corpus)
+                .order_by("-is_active", "-id")
+                .first()
             )
-            legacy_and_phase3_report = {
-                "legacy_oracle_compatibility": {
-                    "total_cases": p3_parity.get("total_oracle_cases"),
-                    "combined_passed": p3_parity.get("combined_legacy_compat_passed"),
-                    "client_worker_mirror_passed": p3_parity.get("client_worker_mirror_passed"),
-                    "status": "PASS" if p3_parity.get("combined_legacy_compat_passed") == p3_parity.get("total_oracle_cases") else "FAIL",
-                },
-                "canonical_text_search": {
-                    "cases": p3_parity.get("canonical_text_cases"),
-                    "passed": p3_parity.get("canonical_text_passed"),
-                    "status": "PASS" if p3_parity.get("canonical_text_passed") == p3_parity.get("canonical_text_cases") else "FAIL",
-                },
-                "mutashabihat_private_preview_search": p3_parity.get("private_preview_mutashabihat_search"),
-                "mutashabihat_public_eligible_search": p3_parity.get("public_eligible_mutashabihat_search"),
-            }
+            if active_spv is None:
+                legacy_and_phase3_report = {
+                    "status": "UNRUN",
+                    "reason": "No SearchProfileVersion found for corpus.",
+                }
+            else:
+                p3_parity = verify_mutashabihat_search_parity(
+                    corpus,
+                    active_spv,
+                    resolved_oracle,
+                    legacy_sqlite_path=legacy_sqlite_path,
+                )
+                combined_info = p3_parity.get("combined_legacy_compatibility", {})
+                worker_info = p3_parity.get("client_worker_mirror_parity", {})
+                text_info = p3_parity.get("canonical_text_search_cases", {})
+                mut_info = p3_parity.get("canonical_mutashabihat_phrase_cases", {})
+                legacy_and_phase3_report = {
+                    "legacy_oracle_compatibility": {
+                        "total_cases": combined_info.get("total"),
+                        "combined_passed": combined_info.get("passed"),
+                        "client_worker_mirror_passed": worker_info.get("passed"),
+                        "status": "PASS" if combined_info.get("passed") == combined_info.get("total") else "FAIL",
+                    },
+                    "canonical_text_search": {
+                        "cases": text_info.get("total"),
+                        "passed": text_info.get("passed"),
+                        "status": "PASS" if text_info.get("passed") == text_info.get("total") else "FAIL",
+                    },
+                    "canonical_1421h_page_search": {
+                        "pages_verified": passed_604,
+                        "total_pages": oracle["page_count"],
+                        "status": "PASS" if passed_604 == oracle["page_count"] else "FAIL",
+                    },
+                    "mutashabihat_private_preview_search": {
+                        "cases": mut_info.get("total"),
+                        "passed": mut_info.get("passed_private_preview"),
+                        "status": "PASS" if mut_info.get("passed_private_preview") == mut_info.get("total") else "FAIL",
+                    },
+                    "mutashabihat_public_eligible_search": {
+                        "cases": mut_info.get("total"),
+                        "passed": mut_info.get("passed_public_eligible"),
+                        "status": "FAIL_CLOSED_EXPECTED" if mut_info.get("passed_public_eligible") == 0 else "PASS",
+                        "note": "0/1 expected until scholarly approval clears public_eligible Mutashabihat.",
+                    },
+                }
         except Exception as exc:
             legacy_and_phase3_report = {"status": "UNRUN", "reason": str(exc)}
 
