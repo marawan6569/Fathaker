@@ -230,6 +230,49 @@ def create_restorative_release(
     return restored
 
 
+def resolve_release_inputs(release: ContentRelease) -> dict:
+    """Resolve the exact effective inputs for a ContentRelease strictly from frozen pin rows.
+
+    Never filters on mutable live fields such as EditorialCorrection.review_status,
+    SourceVersion.rights_cleared, or AssetPack.distribution_approved. For locked releases,
+    also verifies that recomputed pinned inputs match the frozen manifest SHA-256.
+    """
+    if release.is_locked:
+        verify_release_reproducibility(release)
+
+    manifest = release.compute_input_manifest()
+    effective_corrections = [
+        {
+            "correction_id": entry["correction_id"],
+            "pinned_payload_sha256": entry["pinned_payload_sha256"],
+            "source_resource_code": entry["snapshot"]["source_resource_code"],
+            "source_version_id": entry["snapshot"]["source_version_id"],
+            "source_version_label": entry["snapshot"]["source_version_label"],
+            "target_entity": entry["snapshot"]["target_entity"],
+            "target_key": entry["snapshot"]["target_key"],
+            "revision_number": entry["snapshot"]["revision_number"],
+            "action": entry["snapshot"]["action"],
+            "original_value_json": entry["snapshot"]["original_value_json"],
+            "replacement_value_json": entry["snapshot"]["replacement_value_json"],
+            "review_status": entry["pinned_review_status"],
+            "reviewer_id": entry["pinned_reviewer_id"],
+            "reason": entry["snapshot"]["reason"],
+            "supporting_evidence": entry["snapshot"]["supporting_evidence"],
+        }
+        for entry in manifest["corrections"]
+    ]
+    return {
+        "release_id": release.release_id,
+        "status": release.status,
+        "schema_version": manifest["schema_version"],
+        "corpus_code": manifest["corpus_code"],
+        "manifest_sha256": canonical_json_sha256(manifest),
+        "sources": manifest["sources"],
+        "effective_corrections": effective_corrections,
+        "asset_packs": manifest["asset_packs"],
+    }
+
+
 def verify_release_reproducibility(release: ContentRelease) -> dict:
     """Recompute a locked release's manifest from frozen pins and assert SHA-256 identity."""
     if not release.is_locked:

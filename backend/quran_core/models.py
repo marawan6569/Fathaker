@@ -58,6 +58,72 @@ class SourceResource(models.Model):
         return f"{self.provider} / {self.code}"
 
 
+class _ImmutableFieldsQuerySet(models.QuerySet):
+    """Base queryset blocking bulk updates to immutable fields and optionally bulk deletes."""
+
+    immutable_update_fields: frozenset[str] = frozenset()
+    allow_delete: bool = False
+    model_label: str = "Record"
+
+    def _check_fields(self, field_names) -> None:
+        blocked = self.immutable_update_fields.intersection(field_names)
+        if blocked:
+            cols = ", ".join(sorted(blocked))
+            raise ImmutableRecordError(
+                f"{self.model_label} immutable field(s) ({cols}) cannot be modified via bulk update."
+            )
+
+    def update(self, **kwargs):
+        self._check_fields(kwargs.keys())
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        self._check_fields(fields)
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        if not self.allow_delete:
+            raise ImmutableRecordError(f"{self.model_label} records are immutable and cannot be deleted.")
+        return super().delete()
+
+
+class SourceVersionQuerySet(_ImmutableFieldsQuerySet):
+    immutable_update_fields = frozenset({
+        "resource",
+        "resource_id",
+        "version_label",
+        "archive_filename",
+        "archive_sha256",
+        "extracted_filename",
+        "extracted_sha256",
+    })
+    allow_delete = False
+    model_label = "SourceVersion"
+
+
+class SourceImportBatchQuerySet(_ImmutableFieldsQuerySet):
+    immutable_update_fields = frozenset({"slug", "source_version", "source_version_id"})
+    allow_delete = False
+    model_label = "SourceImportBatch"
+
+
+class EditorialCorrectionQuerySet(_ImmutableFieldsQuerySet):
+    immutable_update_fields = frozenset({
+        "source_resource",
+        "source_resource_id",
+        "source_version",
+        "source_version_id",
+        "target_entity",
+        "target_key",
+        "revision_number",
+        "original_value_json",
+        "action",
+        "replacement_value_json",
+    })
+    allow_delete = False
+    model_label = "EditorialCorrection"
+
+
 class SourceVersion(models.Model):
     """Immutable snapshot of a SourceResource. Multiple versions coexist indefinitely."""
 
@@ -105,6 +171,8 @@ class SourceVersion(models.Model):
     )
     rights_cleared = models.BooleanField(default=False, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = SourceVersionQuerySet.as_manager()
 
     class Meta:
         ordering = ["resource__code", "-created_at", "id"]
@@ -154,6 +222,11 @@ class SourceVersion(models.Model):
                         )
         super().save(*args, **kwargs)
 
+    def delete(self, *args, **kwargs):
+        raise ImmutableRecordError(
+            f"SourceVersion pk={self.pk} is an immutable provenance snapshot and cannot be deleted."
+        )
+
 
 class SourceImportBatch(models.Model):
     """Auditable import execution tying a SourceVersion to its validation report."""
@@ -177,6 +250,8 @@ class SourceImportBatch(models.Model):
     imported_by = models.CharField(max_length=80, blank=True, default="")
     imported_at = models.DateTimeField(auto_now_add=True)
 
+    objects = SourceImportBatchQuerySet.as_manager()
+
     class Meta:
         ordering = ["-imported_at", "-id"]
         verbose_name = "Source Import Batch"
@@ -195,12 +270,20 @@ class SourceImportBatch(models.Model):
                     )
         super().save(*args, **kwargs)
 
+    def delete(self, *args, **kwargs):
+        raise ImmutableRecordError(
+            f"SourceImportBatch pk={self.pk} is an immutable audit record and cannot be deleted."
+        )
+
 
 class ImmutableRawRecordQuerySet(models.QuerySet):
     """Blocks bulk ORM updates and deletes against immutable raw source evidence."""
 
     def update(self, **kwargs):
         raise ImmutableRecordError("RawSourceRecord rows are strictly immutable and cannot be updated.")
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        raise ImmutableRecordError("RawSourceRecord rows are strictly immutable and cannot be bulk-updated.")
 
     def delete(self):
         raise ImmutableRecordError("RawSourceRecord rows are strictly immutable and cannot be deleted.")
@@ -305,6 +388,8 @@ class EditorialCorrection(models.Model):
     )
     created_at = models.DateTimeField(auto_now_add=True)
 
+    objects = EditorialCorrectionQuerySet.as_manager()
+
     class Meta:
         ordering = ["-created_at", "-id"]
         verbose_name = "Editorial Correction"
@@ -363,6 +448,11 @@ class EditorialCorrection(models.Model):
                             f"superseding pk={self.pk} instead."
                         )
         super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ImmutableRecordError(
+            f"EditorialCorrection pk={self.pk} is an append-only audit ledger entry and cannot be deleted."
+        )
 
 
 # =====================================================================
@@ -683,6 +773,150 @@ class QuranDivision(models.Model):
 # =====================================================================
 
 
+class AssetPackQuerySet(models.QuerySet):
+    """Blocks bulk updates/deletes on AssetPacks pinned by any locked ContentRelease."""
+
+    IMMUTABLE_KEYS = frozenset({
+        "code",
+        "version",
+        "pack_tier",
+        "asset_kind",
+        "file_count",
+        "total_raw_bytes",
+        "total_transfer_bytes",
+        "manifest_sha256",
+        "source_version",
+        "source_version_id",
+    })
+
+    def _has_pinned_locked(self) -> bool:
+        return self.filter(release_pins__release__status__in=ContentRelease.LOCKED_STATUSES).exists()
+
+    def update(self, **kwargs):
+        if self.IMMUTABLE_KEYS.intersection(kwargs.keys()) and self._has_pinned_locked():
+            raise ImmutableRecordError(
+                "Cannot bulk-update immutable fields on an AssetPack pinned by a locked ContentRelease."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        if self.IMMUTABLE_KEYS.intersection(fields):
+            pks = [obj.pk for obj in objs if obj.pk is not None]
+            if pks and AssetPack.objects.filter(
+                pk__in=pks, release_pins__release__status__in=ContentRelease.LOCKED_STATUSES
+            ).exists():
+                raise ImmutableRecordError(
+                    "Cannot bulk-update immutable fields on an AssetPack pinned by a locked ContentRelease."
+                )
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        if self._has_pinned_locked():
+            raise ImmutableRecordError(
+                "Cannot delete an AssetPack pinned by a locked ContentRelease."
+            )
+        return super().delete()
+
+
+class AssetFileQuerySet(models.QuerySet):
+    """Blocks bulk updates/deletes on AssetFiles belonging to a pinned locked AssetPack."""
+
+    def _has_pinned_locked(self) -> bool:
+        return self.filter(pack__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES).exists()
+
+    def update(self, **kwargs):
+        if self._has_pinned_locked():
+            raise ImmutableRecordError(
+                "Cannot bulk-update AssetFile rows on an AssetPack pinned by a locked ContentRelease."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        pks = [obj.pk for obj in objs if obj.pk is not None]
+        if pks and AssetFile.objects.filter(
+            pk__in=pks, pack__release_pins__release__status__in=ContentRelease.LOCKED_STATUSES
+        ).exists():
+            raise ImmutableRecordError(
+                "Cannot bulk-update AssetFile rows on an AssetPack pinned by a locked ContentRelease."
+            )
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        if self._has_pinned_locked():
+            raise ImmutableRecordError(
+                "Cannot delete AssetFile rows on an AssetPack pinned by a locked ContentRelease."
+            )
+        return super().delete()
+
+
+class ContentReleaseQuerySet(models.QuerySet):
+    """Blocks bulk mutations, lifecycle bypasses, and deletes against locked ContentReleases."""
+
+    def _has_locked(self) -> bool:
+        return self.filter(status__in=ContentRelease.LOCKED_STATUSES).exists()
+
+    def update(self, **kwargs):
+        if "status" in kwargs:
+            raise ReleaseLifecycleError(
+                "ContentRelease.status cannot be changed via bulk update; use guarded lifecycle services."
+            )
+        if self._has_locked():
+            raise ImmutableRecordError(
+                "Cannot bulk-update locked ContentRelease records."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        if "status" in fields:
+            raise ReleaseLifecycleError(
+                "ContentRelease.status cannot be changed via bulk_update; use guarded lifecycle services."
+            )
+        pks = [obj.pk for obj in objs if obj.pk is not None]
+        if pks and ContentRelease.objects.filter(pk__in=pks, status__in=ContentRelease.LOCKED_STATUSES).exists():
+            raise ImmutableRecordError(
+                "Cannot bulk-update locked ContentRelease records."
+            )
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        if self._has_locked():
+            raise ImmutableRecordError(
+                "Cannot delete locked ContentRelease records."
+            )
+        return super().delete()
+
+
+class LockedReleasePinQuerySet(models.QuerySet):
+    """Blocks bulk updates, bulk_updates, M2M removals/clears, and deletes on locked release pins."""
+
+    def _has_locked(self) -> bool:
+        return self.filter(release__status__in=ContentRelease.LOCKED_STATUSES).exists()
+
+    def update(self, **kwargs):
+        if self._has_locked():
+            raise ImmutableRecordError(
+                "Cannot bulk-update pinned membership on a locked ContentRelease."
+            )
+        return super().update(**kwargs)
+
+    def bulk_update(self, objs, fields, batch_size=None):
+        pks = [obj.pk for obj in objs if obj.pk is not None]
+        if pks and self.model.objects.filter(
+            pk__in=pks, release__status__in=ContentRelease.LOCKED_STATUSES
+        ).exists():
+            raise ImmutableRecordError(
+                "Cannot bulk-update pinned membership on a locked ContentRelease."
+            )
+        return super().bulk_update(objs, fields, batch_size=batch_size)
+
+    def delete(self):
+        if self._has_locked():
+            raise ImmutableRecordError(
+                "Cannot delete pinned membership on a locked ContentRelease."
+            )
+        return super().delete()
+
+
 class AssetPack(models.Model):
     """Versioned immutable binary/asset pack registry.
 
@@ -726,6 +960,8 @@ class AssetPack(models.Model):
     source_version = models.ForeignKey(SourceVersion, on_delete=models.PROTECT, related_name="asset_packs")
     distribution_approved = models.BooleanField(default=False, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
+
+    objects = AssetPackQuerySet.as_manager()
 
     class Meta:
         ordering = ["code", "version", "id"]
@@ -777,6 +1013,13 @@ class AssetPack(models.Model):
                         )
         super().save(*args, **kwargs)
 
+    def delete(self, *args, **kwargs):
+        if self.is_pinned_in_locked_release():
+            raise ImmutableRecordError(
+                f"Cannot delete AssetPack '{self}' while pinned by a locked ContentRelease."
+            )
+        return super().delete(*args, **kwargs)
+
 
 class AssetFile(models.Model):
     """Individual immutable file entry inside an AssetPack."""
@@ -787,6 +1030,8 @@ class AssetFile(models.Model):
     media_type = models.CharField(max_length=64)
     byte_length = models.BigIntegerField()
     sha256 = models.CharField(max_length=64)
+
+    objects = AssetFileQuerySet.as_manager()
 
     class Meta:
         ordering = ["pack_id", "relative_path"]
@@ -890,6 +1135,8 @@ class ContentRelease(models.Model):
     )
     created_at = models.DateTimeField(auto_now_add=True)
     published_at = models.DateTimeField(null=True, blank=True)
+
+    objects = ContentReleaseQuerySet.as_manager()
 
     class Meta:
         ordering = ["-created_at", "-id"]
@@ -1012,6 +1259,8 @@ class ContentReleaseSourceVersion(_LockedReleasePinMixin, models.Model):
     pinned_rights_cleared = models.BooleanField(default=False)
     pinned_at = models.DateTimeField(auto_now_add=True)
 
+    objects = LockedReleasePinQuerySet.as_manager()
+
     class Meta:
         ordering = ["release_id", "source_resource__code"]
         verbose_name = "Release Source Version Pin"
@@ -1071,6 +1320,8 @@ class ContentReleaseCorrection(_LockedReleasePinMixin, models.Model):
     pinned_snapshot_json = models.JSONField(default=dict, blank=True)
     pinned_at = models.DateTimeField(auto_now_add=True)
 
+    objects = LockedReleasePinQuerySet.as_manager()
+
     class Meta:
         ordering = ["release_id", "correction_id"]
         verbose_name = "Release Editorial Correction Pin"
@@ -1119,6 +1370,8 @@ class ContentReleaseAssetPack(_LockedReleasePinMixin, models.Model):
     pinned_manifest_sha256 = models.CharField(max_length=64, blank=True, default="")
     pinned_distribution_approved = models.BooleanField(default=False)
     pinned_at = models.DateTimeField(auto_now_add=True)
+
+    objects = LockedReleasePinQuerySet.as_manager()
 
     class Meta:
         ordering = ["release_id", "pack_code"]

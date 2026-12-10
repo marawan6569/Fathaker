@@ -10,6 +10,7 @@ from unittest import mock
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
+from django.db.models import ProtectedError
 from django.test import Client, TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
@@ -54,6 +55,7 @@ from .services.releases import (
     pin_editorial_correction,
     pin_source_version,
     publish_release,
+    resolve_release_inputs,
     rollback_channel,
     validate_release,
     verify_release_reproducibility,
@@ -754,6 +756,247 @@ class VersioningAndReleaseImmutabilityTests(TestCase):
         with self.assertRaises(ReleaseLifecycleError):
             validate_release(rel, require_public_rights=True, validate_corpus=False)
 
+    def test_published_release_resolved_inputs_isolated_from_live_mutations(self):
+        """Changing live review_status/rights after publish must not alter resolved release inputs."""
+        corr = EditorialCorrection.objects.create(
+            source_resource=self.sv1.resource,
+            source_version=self.sv1,
+            target_entity="mutashabihat_phrase",
+            target_key="phrase:4970:source",
+            original_value_json={"ayah": "48:10", "from": 24, "to": 28},
+            action="replace_range",
+            replacement_value_json={"ayah": "48:10", "from": 24, "to": 27},
+            reason="Exclude end marker at position 28",
+            supporting_evidence="48:10 semantic_words_count=27",
+            reviewer_id="scholar-1",
+            review_status="approved",
+        )
+        pack = AssetPack.objects.create(
+            code="font-dk-v2-iso",
+            version="2.0.0",
+            pack_tier="tier2_mushaf",
+            file_count=1,
+            total_raw_bytes=521832,
+            total_transfer_bytes=218592,
+            manifest_sha256="f" * 64,
+            source_version=self.sv1,
+            distribution_approved=True,
+        )
+        AssetFile.objects.create(
+            pack=pack,
+            relative_path="fonts/DigitalKhattV2.otf",
+            media_type="font/otf",
+            byte_length=521832,
+            sha256="f" * 64,
+        )
+
+        r1 = ContentRelease.objects.create(release_id="2026-12-iso-r1", corpus=self.corpus)
+        pin_source_version(r1, self.sv1)
+        pin_editorial_correction(r1, corr)
+        pin_asset_pack(r1, pack)
+        validate_release(r1, require_public_rights=True, validate_corpus=False)
+        approve_release(r1)
+        publish_release(r1, require_public_rights=True, validate_corpus=False)
+
+        resolved_before = resolve_release_inputs(r1)
+        self.assertEqual(len(resolved_before["effective_corrections"]), 1)
+        self.assertEqual(resolved_before["effective_corrections"][0]["review_status"], "approved")
+        self.assertEqual(
+            resolved_before["effective_corrections"][0]["replacement_value_json"],
+            {"ayah": "48:10", "from": 24, "to": 27},
+        )
+        self.assertEqual(resolved_before["effective_corrections"][0]["reviewer_id"], "scholar-1")
+        self.assertTrue(resolved_before["sources"][0]["rights_cleared"])
+        self.assertTrue(resolved_before["asset_packs"][0]["distribution_approved"])
+
+        # Mutate live review_status, reviewer, reason, rights_cleared, and pack approval AFTER publication
+        corr.review_status = "reverted"
+        corr.reviewer_id = "later-reviewer"
+        corr.reason = "Reverted after r1 was published"
+        corr.save()
+
+        self.sv1.rights_cleared = False
+        self.sv1.rights_status = "unresolved_gate"
+        self.sv1.save()
+
+        pack.distribution_approved = False
+        pack.save()
+
+        # Confirm live rows actually mutated in DB
+        self.assertEqual(EditorialCorrection.objects.get(pk=corr.pk).review_status, "reverted")
+        self.assertFalse(SourceVersion.objects.get(pk=self.sv1.pk).rights_cleared)
+        self.assertFalse(AssetPack.objects.get(pk=pack.pk).distribution_approved)
+
+        # Re-resolve actual effective inputs for published r1 -> MUST be deeply identical!
+        resolved_after = resolve_release_inputs(r1)
+        self.assertEqual(resolved_after, resolved_before)
+        self.assertEqual(resolved_after["effective_corrections"][0]["review_status"], "approved")
+        self.assertEqual(
+            resolved_after["effective_corrections"][0]["replacement_value_json"],
+            {"ayah": "48:10", "from": 24, "to": 27},
+        )
+        self.assertEqual(resolved_after["effective_corrections"][0]["reviewer_id"], "scholar-1")
+        self.assertEqual(resolved_after["effective_corrections"][0]["reason"], "Exclude end marker at position 28")
+        self.assertTrue(resolved_after["sources"][0]["rights_cleared"])
+        self.assertTrue(resolved_after["asset_packs"][0]["distribution_approved"])
+
+    def test_bulk_operations_and_cascading_deletes_cannot_alter_protected_records(self):
+        """Verify bulk ORM updates, bulk deletes, M2M clears, and cascading deletes cannot alter protected data."""
+        batch = SourceImportBatch.objects.create(slug="batch-bulk-guard", source_version=self.sv1, status="validated")
+        raw = RawSourceRecord.objects.create(
+            import_batch=batch,
+            record_kind="mutashabihat_phrase",
+            external_key="phrase:4970",
+            payload_json={"from": 24, "to": 28},
+            anomaly_flags=["source_oob_hits_end_marker"],
+        )
+        corr = EditorialCorrection.objects.create(
+            source_resource=self.sv1.resource,
+            source_version=self.sv1,
+            target_entity="mutashabihat_phrase",
+            target_key="phrase:4970",
+            original_value_json={"from": 24, "to": 28},
+            action="replace_range",
+            replacement_value_json={"from": 24, "to": 27},
+            reason="Verified fix",
+            supporting_evidence="WBW lattice",
+            reviewer_id="scholar-1",
+            review_status="approved",
+        )
+        pack = AssetPack.objects.create(
+            code="font-bulk-guard",
+            version="1.0.0",
+            pack_tier="tier2_mushaf",
+            file_count=1,
+            total_raw_bytes=100,
+            total_transfer_bytes=80,
+            manifest_sha256="e" * 64,
+            source_version=self.sv1,
+            distribution_approved=True,
+        )
+        afile = AssetFile.objects.create(
+            pack=pack,
+            relative_path="fonts/test.woff2",
+            media_type="font/woff2",
+            byte_length=100,
+            sha256="e" * 64,
+        )
+        r1 = ContentRelease.objects.create(release_id="2026-12-bulk-r1", corpus=self.corpus)
+        pin_sv = pin_source_version(r1, self.sv1)
+        pin_corr = pin_editorial_correction(r1, corr)
+        pin_pack = pin_asset_pack(r1, pack)
+        validate_release(r1, require_public_rights=True, validate_corpus=False)
+        approve_release(r1)
+        publish_release(r1, require_public_rights=True, validate_corpus=False)
+
+        # 1. RawSourceRecord bulk_update / update / delete
+        raw.external_key = "tampered"
+        with self.assertRaises(ImmutableRecordError):
+            RawSourceRecord.objects.bulk_update([raw], ["external_key"])
+        with self.assertRaises(ImmutableRecordError):
+            RawSourceRecord.objects.filter(pk=raw.pk).update(external_key="tampered")
+        with self.assertRaises(ImmutableRecordError):
+            RawSourceRecord.objects.filter(pk=raw.pk).delete()
+
+        # 2. SourceVersion & SourceImportBatch & SourceResource cascade/bulk protection
+        with self.assertRaises(ImmutableRecordError):
+            SourceVersion.objects.filter(pk=self.sv1.pk).update(archive_sha256="0" * 64)
+        self.sv1.archive_sha256 = "0" * 64
+        with self.assertRaises(ImmutableRecordError):
+            SourceVersion.objects.bulk_update([self.sv1], ["archive_sha256"])
+        self.sv1.refresh_from_db()
+        with self.assertRaises(ImmutableRecordError):
+            SourceVersion.objects.filter(pk=self.sv1.pk).delete()
+        with self.assertRaises(ImmutableRecordError):
+            self.sv1.delete()
+        with self.assertRaises(ProtectedError):
+            self.sv1.resource.delete()
+        with self.assertRaises(ImmutableRecordError):
+            SourceImportBatch.objects.filter(pk=batch.pk).update(slug="tampered")
+        with self.assertRaises(ImmutableRecordError):
+            SourceImportBatch.objects.filter(pk=batch.pk).delete()
+        with self.assertRaises(ImmutableRecordError):
+            batch.delete()
+
+        # 3. EditorialCorrection bulk/delete protection
+        with self.assertRaises(ImmutableRecordError):
+            EditorialCorrection.objects.filter(pk=corr.pk).update(replacement_value_json={"from": 1, "to": 1})
+        with self.assertRaises(ImmutableRecordError):
+            EditorialCorrection.objects.bulk_update([corr], ["action"])
+        with self.assertRaises(ImmutableRecordError):
+            EditorialCorrection.objects.filter(pk=corr.pk).delete()
+        with self.assertRaises(ImmutableRecordError):
+            corr.delete()
+
+        # 4. Locked ContentRelease bulk update / lifecycle bypass / delete
+        with self.assertRaises(ReleaseLifecycleError):
+            ContentRelease.objects.filter(pk=r1.pk).update(status="draft")
+        with self.assertRaises(ImmutableRecordError):
+            ContentRelease.objects.filter(pk=r1.pk).update(manifest_sha256="0" * 64)
+        with self.assertRaises(ImmutableRecordError):
+            ContentRelease.objects.bulk_update([r1], ["manifest_sha256"])
+        with self.assertRaises(ImmutableRecordError):
+            ContentRelease.objects.filter(pk=r1.pk).delete()
+
+        # 5. Locked release pin bulk updates, deletes, and M2M clear/remove
+        with self.assertRaises(ImmutableRecordError):
+            ContentReleaseSourceVersion.objects.filter(pk=pin_sv.pk).update(pinned_archive_sha256="0" * 64)
+        with self.assertRaises(ImmutableRecordError):
+            ContentReleaseSourceVersion.objects.bulk_update([pin_sv], ["pinned_archive_sha256"])
+        with self.assertRaises(ImmutableRecordError):
+            ContentReleaseSourceVersion.objects.filter(pk=pin_sv.pk).delete()
+        with self.assertRaises(ImmutableRecordError), transaction.atomic():
+            r1.pinned_source_versions.clear()
+
+        with self.assertRaises(ImmutableRecordError):
+            ContentReleaseCorrection.objects.filter(pk=pin_corr.pk).update(pinned_reviewer_id="other")
+        with self.assertRaises(ImmutableRecordError):
+            ContentReleaseCorrection.objects.filter(pk=pin_corr.pk).delete()
+        with self.assertRaises(ImmutableRecordError), transaction.atomic():
+            r1.pinned_corrections.remove(corr)
+
+        with self.assertRaises(ImmutableRecordError):
+            ContentReleaseAssetPack.objects.filter(pk=pin_pack.pk).update(pinned_pack_version="9.9.9")
+        with self.assertRaises(ImmutableRecordError):
+            ContentReleaseAssetPack.objects.filter(pk=pin_pack.pk).delete()
+        with self.assertRaises(ImmutableRecordError), transaction.atomic():
+            r1.pinned_asset_packs.clear()
+
+        # 6. Pinned AssetPack & AssetFile bulk update / cascade delete protection
+        with self.assertRaises(ImmutableRecordError):
+            AssetPack.objects.filter(pk=pack.pk).update(manifest_sha256="0" * 64)
+        with self.assertRaises(ImmutableRecordError):
+            AssetPack.objects.bulk_update([pack], ["manifest_sha256"])
+        with self.assertRaises(ImmutableRecordError):
+            AssetPack.objects.filter(pk=pack.pk).delete()
+        with self.assertRaises(ImmutableRecordError):
+            pack.delete()
+        with self.assertRaises(ImmutableRecordError):
+            AssetFile.objects.filter(pk=afile.pk).update(sha256="0" * 64)
+        with self.assertRaises(ImmutableRecordError):
+            AssetFile.objects.bulk_update([afile], ["sha256"])
+        with self.assertRaises(ImmutableRecordError):
+            pack.files.all().delete()
+
+        # 7. Confirm unpinned draft AssetPack and draft release pins remain editable/deletable
+        draft_pack = AssetPack.objects.create(
+            code="font-draft-ok",
+            version="0.1.0",
+            pack_tier="tier3_optional",
+            file_count=1,
+            total_raw_bytes=10,
+            total_transfer_bytes=10,
+            manifest_sha256="c" * 64,
+            source_version=self.sv2,
+            distribution_approved=False,
+        )
+        AssetFile.objects.create(
+            pack=draft_pack, relative_path="tmp.woff2", media_type="font/woff2", byte_length=10, sha256="c" * 64
+        )
+        draft_pack.files.all().delete()
+        draft_pack.delete()
+        self.assertFalse(AssetPack.objects.filter(code="font-draft-ok").exists())
+
 
 class FoundationImporterTests(TestCase):
     def test_deterministic_import_idempotency_and_no_whitespace_splitting(self):
@@ -850,6 +1093,116 @@ class FoundationImporterTests(TestCase):
             with self.assertRaises(SourceVersionConflictError):
                 import_hafs_foundation(root, corpus_code="col-b", strict_expected_counts=False)
             self.assertFalse(QuranCorpus.objects.filter(code="col-b").exists())
+
+    def test_37_130_upstream_anomaly_preserved_without_splitting_or_reinterpretation(self):
+        """37:130 ('إِلۡ يَاسِينَ') preserves WBW 3-word + 1-end-marker identity and verbatim raw anomaly."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Single-surah fixture with surah 37 containing ayah 37:130 mapped as contiguous 1..1 for minimal test
+            # Use surah 1..37 would be verbose; stage with 37 surahs? Better: verify via exact 37:130 record
+            surahs = {
+                str(n): {
+                    "id": n,
+                    "name": f"Surah-{n}",
+                    "name_simple": f"Surah-{n}",
+                    "name_arabic": f"سورة-{n}",
+                    "revelation_order": n,
+                    "revelation_place": "makkah",
+                    "verses_count": 130 if n == 37 else 1,
+                    "bismillah_pre": True,
+                }
+                for n in range(1, 38)
+            }
+            ayahs = {}
+            wbw = {}
+            seq = 0
+            tok_id = 0
+            raw_37_130_text = "سَلَٰمٌ عَلَىٰٓ إِلۡ يَاسِينَ\xa0١٣٠"
+            for n in range(1, 38):
+                vcount = 130 if n == 37 else 1
+                for a in range(1, vcount + 1):
+                    seq += 1
+                    vk = f"{n}:{a}"
+                    if vk == "37:130":
+                        ayahs[str(seq)] = {
+                            "id": seq,
+                            "surah_number": 37,
+                            "ayah_number": 130,
+                            "verse_key": "37:130",
+                            "words_count": 4,
+                            "text": raw_37_130_text,
+                        }
+                        for pos, txt in enumerate(["سَلَٰمٌ", "عَلَىٰٓ", "إِلۡ يَاسِينَ", "١٣٠"], start=1):
+                            tok_id += 1
+                            wbw[f"37:130:{pos}"] = {
+                                "id": tok_id,
+                                "surah": "37",
+                                "ayah": "130",
+                                "word": str(pos),
+                                "location": f"37:130:{pos}",
+                                "text": txt,
+                            }
+                    else:
+                        ayahs[str(seq)] = {
+                            "id": seq,
+                            "surah_number": n,
+                            "ayah_number": a,
+                            "verse_key": vk,
+                            "words_count": 1,
+                            "text": "كلمة\xa0١",
+                        }
+                        for pos, txt in enumerate(["كلمة", "١"], start=1):
+                            tok_id += 1
+                            wbw[f"{vk}:{pos}"] = {
+                                "id": tok_id,
+                                "surah": str(n),
+                                "ayah": str(a),
+                                "word": str(pos),
+                                "location": f"{vk}:{pos}",
+                                "text": txt,
+                            }
+            total_ayahs = seq
+            single_div = {"1": {"verses_count": total_ayahs, "first_verse_key": "1:1", "last_verse_key": "37:130"}}
+            (root / "quran-metadata-surah-name.json").write_text(json.dumps(surahs, ensure_ascii=False), encoding="utf-8")
+            (root / "quran-metadata-ayah.json").write_text(json.dumps(ayahs, ensure_ascii=False), encoding="utf-8")
+            (root / "qpc-hafs-word-by-word.json").write_text(json.dumps(wbw, ensure_ascii=False), encoding="utf-8")
+            for name, key in [
+                ("quran-metadata-juz.json", "juz_number"),
+                ("quran-metadata-hizb.json", "hizb_number"),
+                ("quran-metadata-rub.json", "rub_number"),
+                ("quran-metadata-manzil.json", "manzil_number"),
+                ("quran-metadata-ruku.json", "ruku_number"),
+            ]:
+                payload = {"1": {key: 1, **single_div["1"]}}
+                (root / name).write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            (root / "quran-metadata-sajda.json").write_text(
+                json.dumps({"1": {"sajdah_number": 1, "verse_key": "1:1", "sajdah_type": "optional"}}),
+                encoding="utf-8",
+            )
+
+            report = import_hafs_foundation(root, corpus_code="anom-37-130", strict_expected_counts=False)
+            self.assertEqual(report["status"], "PASS")
+            self.assertEqual(len(report["anomalies"]), 1)
+            self.assertEqual(report["anomalies"][0]["external_key"], "37:130")
+            self.assertEqual(report["anomalies"][0]["upstream_words_count"], 4)
+            self.assertEqual(report["anomalies"][0]["verified_wbw_semantic_words_count"], 3)
+
+            ayah_obj = Ayah.objects.get(corpus__code="anom-37-130", verse_key="37:130")
+            self.assertEqual(ayah_obj.semantic_words_count, 3)
+            toks = list(ayah_obj.tokens.order_by("position_in_ayah").values_list("location", "token_kind"))
+            self.assertEqual(
+                toks,
+                [
+                    ("37:130:1", "word"),
+                    ("37:130:2", "word"),
+                    ("37:130:3", "word"),
+                    ("37:130:4", "end_marker"),
+                ],
+            )
+            raw_rec = RawSourceRecord.objects.get(record_kind="ayah_metadata_anomaly", external_key="37:130")
+            self.assertEqual(raw_rec.payload_json["words_count"], 4)
+            self.assertEqual(raw_rec.payload_json["text"], raw_37_130_text)
+            self.assertEqual(raw_rec.anomaly_flags, ["upstream_ayah_words_count_mismatch_wbw"])
 
 
 class LegacyCompatibilityTests(TestCase):
