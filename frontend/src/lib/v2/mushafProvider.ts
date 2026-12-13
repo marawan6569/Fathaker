@@ -75,12 +75,25 @@ export interface OfflineMushafProviderOptions {
   preloaded?: OfflineLoadedRelease;
 }
 
+export interface MutashabihatPhraseSummary {
+  phraseId: number;
+  sourceVerseKey: string;
+  sourcePage: number;
+  surahNumber: number;
+  surahName: string;
+  occurrencesCount: number;
+  ayahsCount: number;
+  isApproved: boolean;
+}
+
 export interface ExtendedOfflineMushafProvider extends MushafDataProvider {
   readonly kind: "offline-indexeddb";
   getPinnedReleaseId(): Promise<string>;
   getRawManifestV2(): Promise<ManifestV2>;
   getRadioCatalog(): Promise<RadioCatalogPackV2 | null>;
   getSourceAttribution(): Promise<SourceAttributionPackV2>;
+  getMutashabihatPack(): Promise<MutashabihatPackV2 | null>;
+  getMutashabihatPhraseSummaries(): Promise<MutashabihatPhraseSummary[]>;
   dispose(): Promise<void>;
 }
 
@@ -679,6 +692,38 @@ export function createOfflineMushafDataProvider(
 
     async getSourceAttribution(): Promise<SourceAttributionPackV2> {
       return (await ensureLoaded()).attribution;
+    },
+
+    async getMutashabihatPack(): Promise<MutashabihatPackV2 | null> {
+      return (await ensureLoaded()).mutashabihat;
+    },
+
+    async getMutashabihatPhraseSummaries(): Promise<MutashabihatPhraseSummary[]> {
+      const loaded = await ensureLoaded();
+      const mut = loaded.mutashabihat;
+      if (!mut || !mut.phrases.length) return [];
+      if (!cachedNavigation) cachedNavigation = buildReaderNavigation(loaded);
+      const surahNames = new Map(
+        loaded.core.surahs.map((s) => [s.n, s.nameArabic]),
+      );
+      return mut.phrases.map((p) => {
+        const srcAyah = loaded.core.ayahs[p.srcAyahIdx - 1];
+        const surahNumber = srcAyah ? srcAyah[0] : 1;
+        const numberInSurah = srcAyah ? srcAyah[1] : 1;
+        const sourceVerseKey = `${surahNumber}:${numberInSurah}`;
+        const sourcePage = cachedNavigation!.ayahToPage[sourceVerseKey] ?? 1;
+        const distinctAyahs = new Set(p.occs.map((o) => o[1]));
+        return {
+          phraseId: p.id,
+          sourceVerseKey,
+          sourcePage,
+          surahNumber,
+          surahName: surahNames.get(surahNumber) ?? `سورة ${surahNumber}`,
+          occurrencesCount: p.occs.length,
+          ayahsCount: distinctAyahs.size,
+          isApproved: p.isApproved,
+        };
+      });
     },
 
     async dispose(): Promise<void> {

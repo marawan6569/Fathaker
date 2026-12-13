@@ -160,6 +160,8 @@
           {#each ($catalog?.navigation ?? staticNavigation).filter(l=>l.type==="0") ?? [] as link}
             <a href={link.href}>{link.name}</a>
           {/each}
+          <a href="/verses/mutashabihat/">المتشابهات</a>
+          <a href="/المصادر/">المصادر والتراخيص</a>
           <a href="/المكتبة/">الإعدادات والمكتبة</a>
         </div>
       </details>

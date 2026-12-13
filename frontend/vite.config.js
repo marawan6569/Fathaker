@@ -24,7 +24,9 @@ export default {
           "/radio/",
           "/verses/mushaf/",
           "/verses/search/",
+          "/verses/mutashabihat/",
           "/المكتبة/",
+          "/المصادر/",
         ],
         handleUnseenRoutes({ routes, message }) {
           // The neutral catalog intentionally contains zero stations.

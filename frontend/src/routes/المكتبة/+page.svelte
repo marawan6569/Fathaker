@@ -5,6 +5,14 @@
   import { android } from "../../lib/platform";
   import BrandInfo from "../../lib/ui/BrandInfo.svelte";
   import { installPrompt, installApp, iosInstructions } from "../../lib/pwa";
+  import { digits } from "../../lib/reader";
+  import {
+    IS_V2_PRODUCT,
+    removeV2Bookmark,
+    toggleFavoriteAyah,
+    v2Navigation,
+    v2Personal,
+  } from "../../lib/v2/runtime";
   let theme = $state("system");
   let native = $state(false);
   let used = $state(0);
@@ -85,6 +93,77 @@
     </div>
   </section>
 
+  {#if IS_V2_PRODUCT}
+    <section class="settings-card" data-testid="settings-bookmarks">
+      <div class="settings-card-head">
+        <h2>العلامات المرجعية</h2>
+        <span class="settings-hint">{digits($v2Personal.bookmarks.length)}</span>
+      </div>
+      {#if $v2Personal.bookmarks.length > 0}
+        <ul class="saved-items-list">
+          {#each $v2Personal.bookmarks as bm (bm.verseKey)}
+            <li class="saved-item-row">
+              <a
+                href={"/verses/mushaf/#page=" + bm.page + (bm.verseKey.includes(":") && !bm.verseKey.startsWith("page:") ? "&ayah=" + bm.verseKey : "")}
+              >
+                {bm.surahName ? `سورة ${bm.surahName} · ` : ""}صفحة {digits(bm.page)} ({bm.verseKey})
+              </a>
+              <button
+                type="button"
+                class="ds-button ds-secondary"
+                onclick={() => void removeV2Bookmark(bm.verseKey)}
+              >
+                إزالة
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="settings-note">لم تحفظ أي علامات مرجعية بعد. يمكنك حفظ الموضع من داخل المصحف.</p>
+      {/if}
+    </section>
+
+    <section class="settings-card" data-testid="settings-favorites">
+      <div class="settings-card-head">
+        <h2>الآيات المفضلة</h2>
+        <span class="settings-hint">{digits($v2Personal.favoriteAyahs.length)}</span>
+      </div>
+      {#if $v2Personal.favoriteAyahs.length > 0}
+        <ul class="saved-items-list">
+          {#each $v2Personal.favoriteAyahs as vk (vk)}
+            {@const p = $v2Navigation?.ayahToPage[vk] ?? 1}
+            {@const sNum = Number(vk.split(":")[0])}
+            {@const sName = $v2Navigation?.surahs.find((s) => s.number === sNum)?.nameArabic}
+            <li class="saved-item-row">
+              <a href={"/verses/mushaf/#page=" + p + "&ayah=" + vk}>
+                {sName ? `سورة ${sName} · ` : ""}{vk} (صفحة {digits(p)})
+              </a>
+              <button
+                type="button"
+                class="ds-button ds-secondary"
+                onclick={() => void toggleFavoriteAyah(vk)}
+              >
+                إزالة
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <p class="settings-note">لا توجد آيات مفضلة بعد. أضف آيات من المصحف أو نتائج البحث.</p>
+      {/if}
+    </section>
+
+    <section class="settings-card">
+      <div class="settings-card-head">
+        <h2>المصادر والتراخيص</h2>
+      </div>
+      <p class="settings-note">اطّلع على مصادر بيانات القرآن الكريم والخطوط والتراخيص المعتمدة (متاحة دون اتصال).</p>
+      <div class="settings-actions">
+        <a class="ds-button ds-secondary" href="/المصادر/">عرض المصادر والتراخيص</a>
+      </div>
+    </section>
+  {/if}
+
   {#if $installPrompt || $iosInstructions}
     <section class="settings-card">
       <div class="settings-card-head">
@@ -114,3 +193,32 @@
     </section>
   {/if}
 </div>
+
+<style>
+  .saved-items-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .saved-item-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 10px;
+    background: var(--color-raised);
+    border: 1px solid var(--color-border);
+  }
+  .saved-item-row a {
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    font-weight: 600;
+    color: var(--color-ink);
+    text-decoration: none;
+  }
+</style>
