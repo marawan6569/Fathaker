@@ -16,9 +16,11 @@ const files = fs
           "index.html",
           "__data.json",
           "المكتبة/index.html",
+          "المصادر/index.html",
           "radio/index.html",
           "verses/mushaf/index.html",
           "verses/search/index.html",
+          "verses/mutashabihat/index.html",
         ].includes(f)),
   )
   .sort();

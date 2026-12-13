@@ -37,6 +37,7 @@
   let v2Juz = $state<number | undefined>(undefined);
   let v2PhraseId = $state<number | undefined>(undefined);
   let v2SajdaOnly = $state(false);
+  let v2AdvOpen = $state(false);
   let v2Hits = $state<SearchHitV2[]>([]);
   let v2Total = $state(0);
   let v2ElapsedMs = $state(0);
@@ -69,7 +70,7 @@
       v2WorkerRelease = rel;
     }
     v2Worker ??= new Worker(
-      new URL("../../../lib/v2/search.worker.ts", import.meta.url),
+      new URL("../../../lib/v2/v2-search.worker.ts", import.meta.url),
       { type: "module" },
     );
     const request = ++v2Seq;
@@ -158,7 +159,10 @@
       v2PhraseId = phraseParam;
       hasAny = true;
     }
-    if (hasAny) v2PendingUrlSearch = true;
+    if (hasAny) {
+      v2PendingUrlSearch = true;
+      if (v2Surah || v2Page1421h || v2PhraseId) v2AdvOpen = true;
+    }
   });
 
   $effect(() => {
@@ -288,7 +292,7 @@
       {/each}
     </div>
 
-    <details class="ds-advanced" open={Boolean(v2Surah || v2Page1421h || v2Juz || v2PhraseId || v2SajdaOnly)}>
+    <details class="ds-advanced" bind:open={v2AdvOpen}>
       <summary>
         بحث متقدم <span>· السورة · صفحة ١٤٢١هـ · الجزء · المتشابهات · الخوارزمية</span>
         <i class="fa-chevron-down"></i>
