@@ -7,6 +7,84 @@
   import { playback, toggle, stop } from "../../../lib/playback";
   import Intro from "../../../lib/ui/Intro.svelte";
   import Similar from "../../../lib/ui/Similar.svelte";
+  import "../../../lib/mushaf/mushaf.css";
+  import MushafReader from "../../../lib/mushaf/components/MushafReader.svelte";
+  import type {
+    CanonicalReadingPosition,
+    ReaderAyahMeta,
+  } from "../../../lib/mushaf/types";
+  import {
+    IS_V2_PRODUCT,
+    playCanonicalAyah,
+    playCanonicalSurah,
+    saveV2Bookmark,
+    toggleFavoriteAyah,
+    updateV2ReadingPosition,
+    v2InstallState,
+    v2Navigation,
+    v2Personal,
+    v2Provider,
+  } from "../../../lib/v2/runtime";
+
+  let v2CurrentPos = $state<CanonicalReadingPosition | null>(null);
+  let v2StatusMsg = $state("");
+
+  function handleV2ThemeToggle(nextDark: boolean) {
+    const val = nextDark ? "dark" : "light";
+    try {
+      localStorage.setItem("fathaker-theme", val);
+      window.dispatchEvent(new StorageEvent("storage", { key: "fathaker-theme", newValue: val }));
+    } catch {
+      /* fallback */
+    }
+    void preference("theme", val).catch(() => {});
+  }
+
+  async function handleV2PlayAyah(ayah: ReaderAyahMeta) {
+    const key = `verse-v2-${ayah.verseKey}`;
+    if ($playback.key === key) {
+      void toggle();
+      return;
+    }
+    // Queue this ayah followed by the remaining ayahs on the current page
+    const pageNum = v2CurrentPos?.page ?? $v2Navigation?.ayahToPage[ayah.verseKey] ?? 1;
+    const pageData = await $v2Provider?.getPage(pageNum).catch(() => null);
+    const remaining = pageData
+      ? pageData.ayahs.filter((a) => a.numberInCorpus >= ayah.numberInCorpus)
+      : [ayah];
+    playCanonicalAyah(ayah, remaining.length > 0 ? remaining : [ayah]);
+    v2StatusMsg = `تشغيل سورة ${ayah.surahName} · آية ${digits(ayah.numberInSurah)}`;
+  }
+
+  async function handleV2SaveBookmark(pos: CanonicalReadingPosition) {
+    const surahNum = pos.verseKey ? Number(pos.verseKey.split(":")[0]) : undefined;
+    const surahName = surahNum
+      ? $v2Navigation?.surahs.find((s) => s.number === surahNum)?.nameArabic
+      : undefined;
+    await saveV2Bookmark(pos, surahName);
+    v2StatusMsg = `تم حفظ العلامة المرجعية · صفحة ${digits(pos.page)}${pos.verseKey ? ` (${pos.verseKey})` : ""}`;
+  }
+
+  async function handleV2ToggleFavorite(ayah: ReaderAyahMeta) {
+    const added = await toggleFavoriteAyah(ayah.verseKey);
+    v2StatusMsg = added
+      ? `تمت إضافة الآية ${ayah.verseKey} إلى المفضلة`
+      : `تمت إزالة الآية ${ayah.verseKey} من المفضلة`;
+  }
+
+  function handleV2PositionChange(pos: CanonicalReadingPosition) {
+    v2CurrentPos = pos;
+    void updateV2ReadingPosition(pos);
+  }
+
+  let v2ActiveSurah = $derived.by(() => {
+    if (v2CurrentPos?.verseKey) {
+      const s = Number(v2CurrentPos.verseKey.split(":")[0]);
+      if (Number.isInteger(s) && s >= 1 && s <= 114) return s;
+    }
+    const p = v2CurrentPos?.page ?? 1;
+    return $v2Navigation?.pages[p - 1]?.surahs[0] ?? 1;
+  });
   let fragment = $state("");
   function syncFragment() { fragment = location.hash; }
   afterNavigate(syncFragment);
@@ -91,6 +169,7 @@
     );
   }
   function key(e: KeyboardEvent) {
+    if (IS_V2_PRODUCT) return;
     if (
       related || phrase !== undefined ||
       e.altKey ||
@@ -118,6 +197,65 @@
 
 <svelte:head><title>فذكر | المصحف الشريف</title></svelte:head>
 <svelte:window onkeydown={key} onhashchange={syncFragment} onpopstate={syncFragment} />
+{#if IS_V2_PRODUCT}
+  <div class="container brand-page mushaf-product-page" data-mushaf-schema="v2">
+    {#if $v2Provider}
+      <MushafReader
+        provider={$v2Provider}
+        initialPage={$v2Personal.readingPosition?.page ?? 1}
+        initialMode={$v2Personal.readingPosition?.mode ?? "printed"}
+        initialVerseKey={$v2Personal.readingPosition?.verseKey ?? null}
+        manageDocumentTheme={false}
+        syncUrlHash={true}
+        onThemeToggle={handleV2ThemeToggle}
+        adapters={{
+          onPositionChange: handleV2PositionChange,
+          onPlayAyah: (ayah) => void handleV2PlayAyah(ayah),
+          onSaveBookmark: (pos) => void handleV2SaveBookmark(pos),
+          onToggleFavorite: (ayah) => void handleV2ToggleFavorite(ayah),
+        }}
+      />
+      <div class="mushaf-product-bar">
+        <button
+          type="button"
+          class="ds-button ds-primary"
+          onclick={() => void playCanonicalSurah(v2ActiveSurah)}
+        >
+          <i class="fa-play" aria-hidden="true"></i>
+          استماع للسورة
+        </button>
+        <a
+          class="ds-button ds-secondary"
+          href={"/verses/search/?surah=" + v2ActiveSurah}
+        >
+          <i class="ds-icon ds-icon-search" aria-hidden="true"></i>
+          البحث في السورة
+        </a>
+        {#if $v2Personal.bookmarks.length > 0}
+          {@const latestBm = $v2Personal.bookmarks[0]}
+          <a
+            id="restore-reading"
+            class="ds-button ds-secondary"
+            href={"/verses/mushaf/#page=" + latestBm.page + (latestBm.verseKey.includes(":") && !latestBm.verseKey.startsWith("page:") ? "&ayah=" + latestBm.verseKey : "")}
+          >
+            العلامة الأخيرة · صفحة {digits(latestBm.page)}
+          </a>
+        {/if}
+      </div>
+      {#if v2StatusMsg}
+        <p role="status" class="ds-reading-message" data-testid="mushaf-v2-status">{v2StatusMsg}</p>
+      {/if}
+    {:else}
+      <div class="mushaf-v2-loading-frame" role="status" aria-live="polite" data-testid="mushaf-v2-loading">
+        <p class="mushaf-v2-loading-label">جارٍ تجهيز المصحف الشريف (طبعة ١٤٢١هـ) دون اتصال…</p>
+        <p>{$v2InstallState.messageArabic}</p>
+        {#if $v2InstallState.progressPercent !== null}
+          <progress max="100" value={$v2InstallState.progressPercent} aria-label="تقدم تثبيت المصحف"></progress>
+        {/if}
+      </div>
+    {/if}
+  </div>
+{:else}
 <div class="mushaf-wrapper" class:mutashabihat-enabled={show}>
   <div class="container mushaf-intro-wrap">
     <Intro
@@ -321,3 +459,25 @@
   />{/key}{/if}
 
 {#if related && $catalog}{#key related.id}<Similar book={$catalog} verse={related.verse} close={related.close}/>{/key}{/if}
+{/if}
+
+<style>
+  .mushaf-product-page {
+    padding-block: 12px 28px;
+  }
+  .mushaf-product-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    margin-top: 14px;
+  }
+  .mushaf-product-bar .ds-button {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    text-decoration: none;
+  }
+</style>

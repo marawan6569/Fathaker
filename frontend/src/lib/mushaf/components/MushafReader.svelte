@@ -36,8 +36,10 @@
     initialRenderer?: PrintedRendererKind;
     initialVerseKey?: string | null;
     initialDark?: boolean;
+    manageDocumentTheme?: boolean;
     syncUrlHash?: boolean;
     adapters?: ReaderIntegrationAdapters;
+    onThemeToggle?: (nextDark: boolean) => void;
     onTelemetry?: (telemetry: {
       page: number;
       mode: ReadingMode;
@@ -57,8 +59,10 @@
     initialRenderer = "digital_khatt_v2",
     initialVerseKey = null,
     initialDark = false,
+    manageDocumentTheme = true,
     syncUrlHash = true,
     adapters,
+    onThemeToggle,
     onTelemetry,
   }: Props = $props();
 
@@ -383,7 +387,9 @@
 
   function toggleTheme() {
     dark = !dark;
-    if (typeof document !== "undefined") {
+    if (onThemeToggle) {
+      onThemeToggle(dark);
+    } else if (manageDocumentTheme && typeof document !== "undefined") {
       document.documentElement.dataset.theme = dark ? "dark" : "light";
     }
   }
@@ -393,9 +399,38 @@
     mode = initialMode;
     printedRenderer = initialRenderer;
     selectedVerseKey = initialVerseKey;
-    dark = initialDark;
-    if (typeof document !== "undefined") {
-      document.documentElement.dataset.theme = dark ? "dark" : "light";
+    if (manageDocumentTheme) {
+      dark = initialDark;
+      if (typeof document !== "undefined") {
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      }
+    } else if (typeof document !== "undefined") {
+      dark = document.documentElement.dataset.theme === "dark";
+    }
+
+    let themeObserver: MutationObserver | undefined;
+    if (!manageDocumentTheme && typeof document !== "undefined" && typeof MutationObserver !== "undefined") {
+      themeObserver = new MutationObserver(() => {
+        dark = document.documentElement.dataset.theme === "dark";
+      });
+      themeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-theme"],
+      });
+    }
+
+    const onHashChange = () => {
+      if (!syncUrlHash || !navigation || typeof window === "undefined") return;
+      const parsed = parseReaderHash(window.location.hash, navigation);
+      if (parsed.mode && parsed.mode !== mode) mode = parsed.mode;
+      const targetPage = parsed.page ?? currentPage;
+      const targetVerse = parsed.verseKey ?? null;
+      if (targetPage !== currentPage || (targetVerse && targetVerse !== selectedVerseKey)) {
+        void loadPage(targetPage, { focusVerseKey: targetVerse });
+      }
+    };
+    if (typeof window !== "undefined") {
+      window.addEventListener("hashchange", onHashChange);
     }
 
     void (async () => {
@@ -420,6 +455,13 @@
         loadError = err instanceof Error ? err.message : String(err);
       }
     })();
+
+    return () => {
+      themeObserver?.disconnect();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("hashchange", onHashChange);
+      }
+    };
   });
 </script>
 

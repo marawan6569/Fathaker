@@ -3,7 +3,16 @@ import adapter from "@sveltejs/adapter-static";
 
 export default {
   build: { cssTarget: "chrome91" },
-  define: { __STATIONS__: process.env.FATHAKER_STATION_ENTRIES || "[]", __NAVIGATION__: process.env.FATHAKER_NAVIGATION || "[]" },
+  define: {
+    __STATIONS__: process.env.FATHAKER_STATION_ENTRIES || "[]",
+    __NAVIGATION__: process.env.FATHAKER_NAVIGATION || "[]",
+    __FATHAKER_CONTENT_SCHEMA__: JSON.stringify(process.env.FATHAKER_CONTENT_SCHEMA || "v1"),
+    __FATHAKER_CLIENT_MODE__: JSON.stringify(process.env.FATHAKER_CLIENT_MODE || "production"),
+    __FATHAKER_V2_CHANNEL__: JSON.stringify(process.env.FATHAKER_V2_CHANNEL || "channels/public.json"),
+    __FATHAKER_V2_CONTENT_BASE__: JSON.stringify(process.env.FATHAKER_V2_CONTENT_BASE || "/content-v2"),
+    __FATHAKER_V2_DB_NAME__: JSON.stringify(process.env.FATHAKER_V2_DB_NAME || "fathaker-product-v2"),
+    __FATHAKER_V2_ASSET_CACHE__: JSON.stringify(process.env.FATHAKER_V2_ASSET_CACHE || "fathaker-product-v2-assets"),
+  },
   plugins: [
     sveltekit({
       adapter: adapter({ pages: process.env.FATHAKER_BUILD_DIR ?? "build" }),

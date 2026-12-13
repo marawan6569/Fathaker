@@ -2,8 +2,30 @@ import { android } from "./platform";
 import { writable } from "svelte/store";
 import { active, preference, read } from "./db";
 import { install } from "./install";
+import {
+  IS_V2_PRODUCT,
+  observeV2Tabs,
+  pauseV2,
+  refreshV2,
+  resumeV2,
+  v2InstallState,
+} from "./v2/runtime";
+import type { InstallLifecycleState, InstallerSnapshot } from "./v2/installer";
 
 type Phase = "preparing" | "downloading" | "paused" | "waiting" | "storage" | "interrupted" | "ready" | "update" | "recovery";
+
+function mapV2Phase(s: InstallerSnapshot): Phase {
+  const st: InstallLifecycleState = s.state;
+  if (s.readyOffline || st === "ready_offline" || st === "atomically_activated") return "ready";
+  if (st === "downloading_packs") return "downloading";
+  if (st === "paused") return "paused";
+  if (st === "insufficient_storage") return "storage";
+  if (st === "interrupted") return "interrupted";
+  if (st === "update_available") return "update";
+  if (st === "verification_failed" || st === "incompatible_release") return "recovery";
+  return "preparing";
+}
+
 export const state = writable({
   phase: "preparing" as Phase,
   progress: 0,
@@ -12,10 +34,25 @@ export const state = writable({
   version: "",
   source: "",
 });
+
+if (IS_V2_PRODUCT) {
+  v2InstallState.subscribe((snap) => {
+    state.set({
+      phase: mapV2Phase(snap),
+      progress: snap.progressPercent ?? (snap.readyOffline ? 100 : 0),
+      ready: snap.readyOffline,
+      message: snap.messageArabic,
+      version: snap.activeReleaseId ?? "",
+      source: snap.publicationMode ?? "",
+    });
+  });
+}
+
 let task: AbortController | undefined;
 let rerun = false;
 let changes: BroadcastChannel | undefined;
 export function observeTabs() {
+  if (IS_V2_PRODUCT) return observeV2Tabs();
   const progress = (event: MessageEvent) => {
     if (event.data?.kind !== "install-progress" || !task || task.signal.aborted) return;
     const percent = event.data.percent;
@@ -60,12 +97,20 @@ function message(phase: Phase, text: string, progress = 0) {
   state.update((s) => ({ ...s, phase, progress, message: text }));
 }
 export async function pause() {
+  if (IS_V2_PRODUCT) {
+    await pauseV2();
+    return;
+  }
   task?.abort();
   await preference("paused", true);
   changes?.postMessage("pause");
   message("paused", "التنزيل متوقف");
 }
 export async function resume() {
+  if (IS_V2_PRODUCT) {
+    await resumeV2();
+    return;
+  }
   message("preparing", "جارٍ فحص المكتبة");
   await preference("paused", false);
   changes?.postMessage("resume");
@@ -121,6 +166,10 @@ async function prepareShell(signal: AbortSignal) {
   return registration;
 }
 export async function refresh() {
+  if (IS_V2_PRODUCT) {
+    await refreshV2();
+    return;
+  }
   if (task) return;
   const controller = (task = new AbortController());
   try {

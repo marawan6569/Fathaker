@@ -16,6 +16,7 @@
   import { android } from "../lib/platform";
   import { observeInstall } from "../lib/pwa";
   import { observePopovers, closePopovers } from "../lib/popovers";
+  import { IS_PRIVATE_PREVIEW, IS_V2_PRODUCT } from "../lib/v2/runtime";
   import "./shell.css";
   afterNavigate(() => closePopovers());
   let native = $state(false);
@@ -113,7 +114,7 @@
   <link rel="stylesheet" href="/brand/pages/bootstrap.rtl.min.css" />
   <link rel="stylesheet" href="/brand/pages/radios.css" />
   {#if page.url.pathname.includes("/verses/")}
-    {#if page.url.pathname.includes("/mushaf/")}<link
+    {#if !IS_V2_PRODUCT && page.url.pathname.includes("/mushaf/")}<link
         rel="stylesheet"
         href="/brand/pages/mushaf.css"
       />{/if}

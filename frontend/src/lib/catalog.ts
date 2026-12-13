@@ -1,7 +1,14 @@
 import { derived } from "svelte/store";
 import type { Library } from "./contracts.generated";
+import type { RadioCatalogPackV2 } from "./contracts.v2.generated";
 import { active } from "./db";
 import { state } from "./offline";
+import {
+  IS_V2_PRODUCT,
+  v2Media,
+  v2RadioCatalog,
+  type LocalMediaCatalog,
+} from "./v2/runtime";
 
 type StationMedia = {
   url?: string;
@@ -82,35 +89,93 @@ export class Catalog {
     return tokens.slice(from-1,to).join(" ").replace(/\p{M}/gu,"");
   }
 }
+function buildV2CompatCatalog(
+  radio: RadioCatalogPackV2,
+  media: LocalMediaCatalog,
+): Catalog {
+  const compatLibrary: Library = {
+    surahs: [],
+    verses: [],
+    audio: [],
+    verse_audio: [],
+    phrases: [],
+    occurrences: [],
+    stations: radio.stations.map((s) => ({
+      id: s.id,
+      name: s.name,
+      slug: s.slug,
+      image: s.image ?? "",
+      rank: s.rank,
+      likes_count: s.likesCount,
+      views_count: s.viewsCount,
+    })),
+    categories: radio.categories.map((c) => ({
+      id: c.id,
+      name: c.name,
+      rank: c.rank,
+    })),
+    station_categories: radio.stationCategories.map((sc, idx) => ({
+      id: idx + 1,
+      category_id: sc.categoryId,
+      radio_id: sc.radioId,
+      rank: sc.rank,
+    })),
+    tags: radio.tags.map((t) => ({
+      id: t.id,
+      name: t.name,
+      slug: t.slug,
+    })),
+    station_tags: radio.stationTags.map((st, idx) => ({
+      id: idx + 1,
+      object_id: st.radioId,
+      tag_id: st.tagId,
+    })),
+    navigation: radio.navigation.map((n) => ({
+      id: n.id,
+      display_name: n.displayName,
+      link_type: n.linkType,
+    })),
+  };
+  return new Catalog(compatLibrary, media).index();
+}
+
 const version = derived(state, (s) => s.version);
-export const catalog = derived<typeof version, Catalog | undefined>(
-  version,
-  (rev, set) => {
-    let current = true;
-    if (!rev) {
-      set(undefined);
-      return;
-    }
-    async function open() {
-      const pack = await active();
-      if (!pack || pack.manifest.sha256 !== rev) return;
-      let media = empty;
-      try {
-        const response = await fetch("/local-media/catalog.json", {
-          credentials: "omit",
-        });
-        if (response.ok) {
-          const candidate = (await response.json()) as Media;
-          if (candidate.revision === rev) media = candidate;
+export const catalog = IS_V2_PRODUCT
+  ? derived<[typeof v2RadioCatalog, typeof v2Media], Catalog | undefined>(
+      [v2RadioCatalog, v2Media],
+      ([$radio, $media]) => {
+        if (!$radio) return undefined;
+        return buildV2CompatCatalog($radio, $media);
+      },
+    )
+  : derived<typeof version, Catalog | undefined>(
+      version,
+      (rev, set) => {
+        let current = true;
+        if (!rev) {
+          set(undefined);
+          return;
         }
-      } catch {
-        /* Reading and search also work without optional media. */
-      }
-      if (current) set(new Catalog(pack.library, media).index());
-    }
-    void open();
-    return () => {
-      current = false;
-    };
-  },
-);
+        async function open() {
+          const pack = await active();
+          if (!pack || pack.manifest.sha256 !== rev) return;
+          let media = empty;
+          try {
+            const response = await fetch("/local-media/catalog.json", {
+              credentials: "omit",
+            });
+            if (response.ok) {
+              const candidate = (await response.json()) as Media;
+              if (candidate.revision === rev) media = candidate;
+            }
+          } catch {
+            /* Reading and search also work without optional media. */
+          }
+          if (current) set(new Catalog(pack.library, media).index());
+        }
+        void open();
+        return () => {
+          current = false;
+        };
+      },
+    );
