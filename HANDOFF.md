@@ -2,6 +2,27 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
+## Priority 9 · Quran Core Engine — Phase 6A Product Integration (IN PROGRESS — Live Preview Ready at `:4200`, Local Commits Unpushed)
+
+**Status:** **CORE INTEGRATION COMPLETE & LIVE FOR OWNER TESTING** on local `v2` above `3b2bab011afe86378fa3e86d5687d7b8c15bb422` (**NOT pushed**, **NOT merged into `main`**, **NOT publicly deployed**, **Phase 6B–6E NOT started**). See [Quran Core Phase 6 Integration](docs/v2/quran-core-phase6.md).
+
+**Live Integrated Private Product Preview:** `http://127.0.0.1:4200/` (`fathaker-p6a-product-preview.service`, serving `phase6a_scratch/product_site` + `phase5_scratch/published_repo`; ports `4195`, `4196`, `4197` untouched).
+
+**Completed in Phase 6A (local commits on `v2` above `3b2bab0`):**
+- `eabe254` — `feat(frontend): integrate schema-v2 runtime, offline provider, and MushafReader into product routes`: Build-time public/private & schema-v2 isolation (`vite.config.js`), shared singleton `src/lib/v2/runtime.ts` (isolated `fathaker-product-v2` DB + `fathaker-product-v2-assets` Cache Storage, single shared `ExtendedOfflineMushafProvider`, canonical user-owned favorites/bookmarks/reading-position store, canonical ayah/surah audio playback bridging all `18,708` legacy audio links via existing persistent `AudioPlayer`), unified `offline.ts` & `catalog.ts` adapters, and approved `MushafReader.svelte` integrated into `/verses/mushaf/` with real adapters and global theme sync.
+- `673a913` — `feat(frontend): integrate schema-v2 search worker, Mutashabihat, homepage, favorites/bookmarks, and offline sources`: Schema-v2 Web Worker search in `/verses/search/` (`norm-v1` default, experimental `norm-v2`, 1421H page/Surah/Juz/Sajda/Phrase filters, per-result Mushaf/Audio/Copy/Favorite/Mutashabihat actions), reusable `MutashabihatModal.svelte`, dedicated `/verses/mutashabihat/` route with fail-closed public state, integrated Homepage (`+page.svelte`) with canonical resume & saved ayahs/bookmarks, `/المكتبة/` favorites/bookmarks management, and offline `/المصادر/` attribution route.
+- `b70c77d` — `feat(frontend): add integrated v2 product build, preview server (:4200), worker isolation, and Playwright qualification suite`: `scripts/build-v2-product.mjs` (prerenders all 163 station routes + 7 core routes + verified `sw.js`), `scripts/serve-v2-product.mjs` (`:4200` loopback server with `.br`/`.gz` negotiation & HTTP 403 on `QCF_SurahHeader_COLOR`), `v2-search.worker.ts` isolating v1/v2 worker bundles, and `tests/v2-product-integration.mjs` (7 real-browser gates).
+
+**Verified Results:**
+- `npm run check` (`0` errors/warnings), `npm test` (`18/18` PASS), `npm run build` PASS, `npm run test:pwa` PASS, `WEB_LOCKS=1 npm run test:pwa` PASS.
+- `tests/v2-product-integration.mjs` on `http://127.0.0.1:4200/`: **7/7 PASS** (cold auto-install `1,336.2 ms`, 9 representative 1421H pages P50 `25.96 ms`, Printed↔Flexible switch, Favorites/Bookmarks persistence, Search v2 worker `23` hits / p533 `28` / Phrase #50 `70`, Mutashabihat route, Persistent Audio continuity across Mushaf→Radio + `163` stations, real `context.setOffline(true)` reload `125.7 ms` + unvisited `/المصادر/` `17` cards + offline Mushaf p604 + offline Search + Dark theme + Mobile `390×844` `0` overflow; 12 screenshots captured in `report/screenshots/phase6a/`).
+- Protected artifacts (`db.sqlite3`, `qul-bundle.zip`, legacy exporter, Phase 4 & 5 archives, `main`, `origin/v2`) all verified SHA-256 unchanged. Backend tests UNRUN (0 backend files modified; Phase 5 `126/126` SQLite & PG17 baseline preserved).
+
+**Exact Remaining Steps to Close Phase 6A (Resume Here):**
+1. Add the `#p6` Phase 6A section (architecture, route map, 12 screenshots, metrics, functional matrix, owner checklist) to the live interactive report (`http://127.0.0.1:4195/#p6`).
+2. Run a browser-level public-configured fail-closed build check (`clientMode: "production"` rejecting private manifest) and optional full 604-page integrated sweep on `:4200`.
+3. Optionally generate portable `Fathaker-V2-Quran-Core-Phase6A-Review.zip` (excluding restricted fonts/private packs/DBs) and present to the owner for Phase 6A acceptance before starting Phase 6B.
+
 ## Priority 1 · Android Quran reader freeze — Fixed and physically accepted
 
 **Owner report:** Opening the Quran reader and selecting any ayah caused the Android application to become unresponsive.
