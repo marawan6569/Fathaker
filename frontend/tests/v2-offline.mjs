@@ -33,7 +33,10 @@ import {
   highlightV2DisplayText,
   normalizeUthmaniFolded,
   normalizeUthmaniNoTashkeel,
+  resolveDisplayMatchRanges,
   searchV2Corpus,
+  sliceHighlightParts,
+  tokenizeSearchUnits,
 } from "../src/lib/v2/search.ts";
 
 function sha256(bytes) {
@@ -469,8 +472,111 @@ test("v2 offline provider & search reconstruct exact canonical identities, pages
 
   const resPage = searchV2Corpus(ds, { page1421h: 1 });
   assert.deepEqual(resPage.allNumberInCorpus, [1, 2]);
+  assert.deepEqual(resPage.hits[0].matchRanges, []);
+  assert.equal(resPage.hits[0].matchRangeMapping, "none");
   const resPhrase = searchV2Corpus(ds, { phraseId: 50 });
   assert.deepEqual(resPhrase.allNumberInCorpus, [1, 2]);
+});
+
+test("v2 diacritic-aware partial search, Quranic orthography, and exact substring range mapping", () => {
+  const assertNoDetachedMarks = (text, ranges, label) => {
+    for (const [s, e] of ranges) {
+      assert.ok(s >= 0 && e > s && e <= text.length, `${label}: invalid range [${s},${e}]`);
+      assert.equal(/^\p{Mn}/u.test(text.slice(s)), false, `${label}: range starts on combining mark`);
+      assert.equal(/^\p{Mn}/u.test(text.slice(e)), false, `${label}: range splits trailing combining mark`);
+    }
+    const parts = sliceHighlightParts(text, ranges);
+    assert.equal(parts.map((p) => p.text).join(""), text, `${label}: byte-faithful display broken`);
+  };
+
+  // 1. Exact Bismillah substring highlighting specification (1:1 canonical qpc_hafs)
+  const bismillah = "بِسۡمِ ٱللَّهِ ٱلرَّحۡمَٰنِ ٱلرَّحِيمِ";
+  const expectExact = (text, query, expectedSubstrings, opts = {}) => {
+    const { ranges, mapping } = resolveDisplayMatchRanges(text, query, opts);
+    assert.equal(mapping, expectedSubstrings.length > 0 ? "exact" : "unmapped", `mapping for q="${query}"`);
+    assertNoDetachedMarks(text, ranges, `q="${query}"`);
+    const got = ranges.map(([s, e]) => text.slice(s, e));
+    assert.deepEqual(got, expectedSubstrings, `Exact substrings mismatch for q="${query}" on "${text}"`);
+  };
+
+  expectExact(bismillah, "ب", ["بِ"]);
+  expectExact(bismillah, "بِ", ["بِ"]);
+  expectExact(bismillah, "بِس", ["بِسۡ"]);
+  expectExact(bismillah, "سْ", ["سۡ"]);
+  expectExact(bismillah, "بسم", ["بِسۡمِ"]);
+  expectExact(bismillah, "بِسْمِ", ["بِسۡمِ"]);
+  expectExact(bismillah, "بَ", []);
+  expectExact(bismillah, "بُ", []);
+  expectExact(bismillah, "بْ", []);
+  // Repeated occurrences within one ayah (all 4 lam occurrences & all 3 meem occurrences)
+  expectExact(bismillah, "ل", ["ل", "لَّ", "ل", "ل"]);
+  expectExact(bismillah, "م", ["مِ", "مَٰ", "مِ"]);
+  expectExact(bismillah, "مِ", ["مِ", "مِ"]); // excludes مَٰ
+  expectExact(bismillah, "مَ", ["مَٰ"]); // excludes مِ
+  expectExact(bismillah, "مٰ", ["مَٰ"]); // explicit dagger alif
+  // Prefix / suffix / exact boundaries on Bismillah
+  expectExact(bismillah, "بِ", ["بِ"], { matchMode: "prefix" });
+  expectExact(bismillah, "مِ", ["مِ"], { matchMode: "suffix" });
+  {
+    const { ranges } = resolveDisplayMatchRanges(bismillah, "مِ", { matchMode: "suffix" });
+    assert.equal(ranges[0][1], bismillah.length, "Suffix range must end at end of ayah, not earlier مِ");
+  }
+  expectExact(bismillah, "بِسۡمِ", [], { matchMode: "suffix" });
+  expectExact(bismillah, "بِسْمِ اللهِ الرَّحْمَنِ الرَّحِيمِ", [bismillah], { matchMode: "exact" });
+
+  // 2. Partial vocalization, partial words, explicit shadda, and combining-mark order independence
+  const fatiha2 = "ٱلۡحَمۡدُ لِلَّهِ رَبِّ ٱلۡعَٰلَمِينَ";
+  expectExact(fatiha2, "الحمد", ["ٱلۡحَمۡدُ"]);
+  expectExact(fatiha2, "الحمدُ", ["ٱلۡحَمۡدُ"]);
+  expectExact(fatiha2, "الحمدِ", []);
+  expectExact(fatiha2, "الحمدَ", []);
+  expectExact(fatiha2, "حَمْ", ["حَمۡ"]); // partial word inside ٱلۡحَمۡدُ
+  expectExact(fatiha2, "حَمِ", []);
+  expectExact(fatiha2, "رَبّ", ["رَبِّ"]); // shadda without vowel matches shadda+kasra
+  expectExact(fatiha2, "رَب\u0651\u0650", ["رَبِّ"]); // shadda then kasra
+  expectExact(fatiha2, "رَب\u0650\u0651", ["رَبِّ"]); // kasra then shadda (reversed combining order!)
+  expectExact(fatiha2, "رَبَّ", []); // fatha does not match kasra
+  expectExact(fatiha2, "رَبِ", ["رَبِّ"]); // unspecified shadda remains unconstrained
+
+  // 3. Tanween equivalences (izhar, KFGQPC open, Unicode open, and Iqlab)
+  expectExact("رَغَدًا", "رغدًا", ["رَغَدًا"]);
+  expectExact("هُدٗى", "هدًى", ["هُدٗى"]);
+  expectExact("أَبَدَۢا", "أبدًا", ["أَبَدَۢا"]);
+  expectExact("أَبَدَۢا", "أبدَ", []); // Iqlab fathatan must not falsely match plain fatha
+  expectExact("سَوَآءٌ", "سواءٌ", ["سَوَآءٌ"]);
+  expectExact("غِشَٰوَةٞۖ", "غشوةٌ", ["غِشَٰوَةٞۖ"]);
+  expectExact("عَذَابٌ أَلِيمُۢ بِمَا", "أليمٌ", ["أَلِيمُۢ"]);
+  expectExact("عَذَابٌ أَلِيمُۢ بِمَا", "أليمُ", []); // Iqlab dammatan must not falsely match plain damma
+  expectExact("شَيۡءٍ", "شيءٍ", ["شَيۡءٍ"]);
+  expectExact("ظُلُمَٰتٖ", "ظلمتٍ", ["ظُلُمَٰتٖ"]);
+  expectExact("كَافِرِۭ", "كافرٍ", ["كَافِرِۭ"]);
+  expectExact("كَافِرِۭ", "كافرِ", []); // Iqlab kasratan must not falsely match plain kasra
+
+  // 4. Quranic annotations, CGJ, tatweel carriers, kashida, and Rub el Hizb
+  expectExact("لَا رَيۡبَۛ فِيهِۛ", "رَيْبَ", ["رَيۡبَۛ"]); // combining waqf stays attached
+  expectExact("بِسۡمِ ٱللَّهِ\u034f", "اللهِ", ["ٱللَّهِ\u034f"]); // CGJ stays attached
+  expectExact("بِـَٔايَٰتِنَآ", "بِ", ["بِ"]); // carrier ـَٔ does not attach to بِ
+  expectExact("بِـَٔايَٰتِنَآ", "بَ", []); // fatha on ـَٔ must NOT leak onto بِ
+  expectExact("كـَلَّاۚ", "كَ", ["كـَ"]); // visual kashida vowel attaches to ك
+  expectExact("۞ وَقَالَ ٱرۡكَبُواْ", "وقال", ["وَقَالَ"], { matchMode: "prefix" }); // leading Rub el Hizb skipped
+
+  // 5. legacy_compat orthographic boundary policy: whole-word projection vs explicit unmapped partial word
+  const salatAyah = "وَيُقِيمُونَ ٱلصَّلَوٰةَ وَمِمَّا";
+  const salatLegacyPlain = "ويقيمون الصلاة ومما";
+  const salatWhole = resolveDisplayMatchRanges(salatAyah, "الصلاة", {
+    profileMode: "legacy_compat",
+    legacyPlainText: salatLegacyPlain,
+  });
+  assert.equal(salatWhole.mapping, "word_orthographic");
+  assert.deepEqual(salatWhole.ranges.map(([s, e]) => salatAyah.slice(s, e)), ["ٱلصَّلَوٰةَ"]);
+
+  // Partial-word divergent Imla'i "صلا" cannot map safely to Uthmani "ٱلصَّلَوٰةَ" -> explicit unmapped, NOT fake whole-word
+  const salatPartial = resolveDisplayMatchRanges(salatAyah, "صلا", {
+    profileMode: "legacy_compat",
+    legacyPlainText: salatLegacyPlain,
+  });
+  assert.equal(salatPartial.mapping, "unmapped");
+  assert.deepEqual(salatPartial.ranges, []);
 });
 
 // Optional full-corpus verification against private published schema-v2 repository!
@@ -693,13 +799,111 @@ if (repoDir && fs.existsSync(repoDir)) {
       assert.equal(qAllahP15.hits.length, 12);
       assert.equal(qAllahP15.hits[0].numberInCorpus, qAllahP1.allNumberInCorpus[150]);
 
-      // 8. Highlighting preserves canonical displayText byte-for-byte on real Quran hits
+      // 8. Full 6,236-ayah tokenizer parity invariant (0 diffs across norm-v1, norm-v2, uthmani_no_tashkeel)
+      for (let i = 0; i < core.ayahs.length; i++) {
+        const [, , sw, fg] = core.ayahs[i];
+        const disp = hafs.tokens.slice(fg - 1, fg - 1 + sw).join(" ");
+        assert.equal(
+          tokenizeSearchUnits(disp, "uthmani_folded", "norm-v1").map((u) => u.base).join(""),
+          search.uthmaniFoldedByAlgorithm["norm-v1"][i],
+          `Tokenizer norm-v1 mismatch at ayah index ${i + 1}`,
+        );
+        assert.equal(
+          tokenizeSearchUnits(disp, "uthmani_no_tashkeel", "norm-v1").map((u) => u.base).join(""),
+          search.uthmaniNoTashkeel[i],
+          `Tokenizer no-tashkeel mismatch at ayah index ${i + 1}`,
+        );
+      }
+
+      // 9. Independently verified diacritic-aware partial search & exact authoritative matchRanges on real Quran corpus
+      //    - "بسم" matches 5 ayahs (1:1 بِسۡمِ, 2:20 بِسَمۡعِهِمۡ, 11:41 بِسۡمِ, 27:19 فَتَبَسَّمَ, 27:30 بِسۡمِ)
+      const qBasmPlain = searchV2Corpus(searchDs, { text: "بسم", limit: 10 });
+      assert.deepEqual(
+        qBasmPlain.hits.map((h) => h.verseKey),
+        ["1:1", "2:20", "11:41", "27:19", "27:30"],
+      );
+      assert.deepEqual(
+        qBasmPlain.hits.map((h) => h.matchRanges.map(([s, e]) => h.displayText.slice(s, e))),
+        [["بِسۡمِ"], ["بِسَمۡ"], ["بِسۡمِ"], ["بَسَّمَ"], ["بِسۡمِ"]],
+      );
+      //    - "بِسْمِ" (vocalized) matches ONLY 3 ayahs (excludes 2:20 بِسَمۡ and 27:19 بَسَّمَ)
+      const qBasmVocal = searchV2Corpus(searchDs, { text: "بِسْمِ", limit: 10 });
+      assert.deepEqual(qBasmVocal.hits.map((h) => h.verseKey), ["1:1", "11:41", "27:30"]);
+      //    - "بِس" (partial vocalized word) matches 1:1 (بِسۡ) and 2:20 (بِسَ) but NOT 27:19 (بَسَّ)
+      const qBiSin = searchV2Corpus(searchDs, { text: "بِس", limit: 100 });
+      const biSinMap = new Map(qBiSin.hits.map((h) => [h.verseKey, h]));
+      assert.ok(biSinMap.has("1:1") && biSinMap.has("2:20") && !biSinMap.has("27:19"));
+      assert.deepEqual(
+        biSinMap.get("1:1").matchRanges.map(([s, e]) => biSinMap.get("1:1").displayText.slice(s, e)),
+        ["بِسۡ"],
+      );
+      assert.deepEqual(
+        biSinMap.get("2:20").matchRanges.map(([s, e]) => biSinMap.get("2:20").displayText.slice(s, e)),
+        ["بِسَ"],
+      );
+      //    - "بِسْ" (explicit sukun) matches 1:1, 11:41, 27:30 and excludes 2:20 (سَ) and 27:19 (بَ)
+      const qBiSukun = searchV2Corpus(searchDs, { text: "بِسْ", limit: 100 });
+      const biSukunKeys = new Set(qBiSukun.hits.map((h) => h.verseKey));
+      assert.ok(biSukunKeys.has("1:1") && biSukunKeys.has("11:41") && biSukunKeys.has("27:30"));
+      assert.ok(!biSukunKeys.has("2:20") && !biSukunKeys.has("27:19"));
+
+      //    - Single-character unvocalized vs vocalized differentiation (ب vs بِ vs بَ vs بُ vs بْ)
+      const qBaAny = searchV2Corpus(searchDs, { text: "ب", limit: 20 });
+      const qBaKasra = searchV2Corpus(searchDs, { text: "بِ", limit: 20 });
+      const qBaFatha = searchV2Corpus(searchDs, { text: "بَ", limit: 20 });
+      const qBaDamma = searchV2Corpus(searchDs, { text: "بُ", limit: 20 });
+      const qBaSukun = searchV2Corpus(searchDs, { text: "بْ", limit: 20 });
+      assert.ok(qBaAny.total > qBaKasra.total && qBaKasra.total > 0);
+      assert.ok(qBaAny.total > qBaFatha.total && qBaFatha.total > 0);
+      assert.ok(qBaAny.total > qBaDamma.total && qBaDamma.total > 0);
+      assert.ok(qBaAny.total > qBaSukun.total && qBaSukun.total > 0);
+      assert.equal(qBaAny.hits[0].verseKey, "1:1");
+      assert.equal(qBaKasra.hits[0].verseKey, "1:1");
+      assert.equal(qBaFatha.hits[0].verseKey, "2:2"); // 1:1 has no بَ
+      assert.equal(qBaDamma.hits[0].verseKey, "1:5"); // نَعۡبُدُ
+      assert.equal(qBaSukun.hits[0].verseKey, "2:4"); // قَبۡلِكَ
+      //    - Every single-char hit highlights ONLY the matched grapheme cluster (never whole word, zero detached marks)
+      for (const hit of [...qBaAny.hits, ...qBaKasra.hits, ...qBaFatha.hits, ...qBaDamma.hits, ...qBaSukun.hits]) {
+        assert.equal(hit.matchRangeMapping, "exact");
+        assert.ok(hit.matchRanges.length > 0);
+        for (const [s, e] of hit.matchRanges) {
+          const sub = hit.displayText.slice(s, e);
+          assert.equal(normalizeUthmaniFolded(sub, "norm-v1"), "ب", `Over-highlighted "${sub}" on ${hit.verseKey}`);
+          assert.equal(/^\p{Mn}/u.test(hit.displayText.slice(e)), false, `Detached mark on ${hit.verseKey}`);
+        }
+        assert.equal(sliceHighlightParts(hit.displayText, hit.matchRanges).map((p) => p.text).join(""), hit.displayText);
+      }
+
+      //    - Partially vocalized "الحمدُ" matches all 28 ayahs of "الحمد"; "الحمدِ" matches 0; "حَمْ" matches 1:2 ["حَمۡ"]
+      const qHamdPlain = searchV2Corpus(searchDs, { text: "الحمد", limit: 50 });
+      const qHamdDamma = searchV2Corpus(searchDs, { text: "الحمدُ", limit: 50 });
+      const qHamdKasra = searchV2Corpus(searchDs, { text: "الحمدِ", limit: 50 });
+      const qHamSukun = searchV2Corpus(searchDs, { text: "حَمْ", limit: 50 });
+      assert.equal(qHamdPlain.total, 28);
+      assert.deepEqual(qHamdDamma.allNumberInCorpus, qHamdPlain.allNumberInCorpus);
+      assert.equal(qHamdKasra.total, 0);
+      assert.equal(qHamSukun.hits[0].verseKey, "1:2");
+      assert.deepEqual(
+        qHamSukun.hits[0].matchRanges.map(([s, e]) => qHamSukun.hits[0].displayText.slice(s, e)),
+        ["حَمۡ"],
+      );
+
+      //    - Tanween & Iqlab & Dagger Alif & Kashida real-Quran checks
+      assert.ok(searchV2Corpus(searchDs, { text: "هُدًى", limit: 5 }).hits.some((h) => h.verseKey === "2:2"));
+      assert.ok(searchV2Corpus(searchDs, { text: "أَلِيمٌ", limit: 5 }).hits.some((h) => h.verseKey === "2:10"));
+      assert.deepEqual(searchV2Corpus(searchDs, { text: "كَافِرٍ", limit: 5 }).hits.map((h) => h.verseKey), ["2:41"]);
+      assert.deepEqual(searchV2Corpus(searchDs, { text: "مَٰلِكِ", limit: 5 }).hits.map((h) => h.verseKey), ["1:4"]);
+      assert.equal(searchV2Corpus(searchDs, { text: "كَلَّا", limit: 50 }).total, 33);
+
+      //    - Single-char vocalized pagination preserves canonical ascending order & exact ranges
+      const qBaKasraP2 = searchV2Corpus(searchDs, { text: "بِ", offset: 24, limit: 12 });
+      assert.equal(qBaKasraP2.total, qBaKasra.total);
+      assert.equal(qBaKasraP2.hits.length, 12);
+      assert.equal(qBaKasraP2.hits[0].numberInCorpus, qBaKasra.allNumberInCorpus[24]);
+
+      //    - Highlighting preserves canonical displayText byte-for-byte on real Quran hits
       for (const hit of qContainsPlain.hits.slice(0, 10)) {
-        const parts = highlightV2DisplayText(hit.displayText, "الحمد لله", {
-          profileMode: "uthmani_folded",
-          algorithmVersion: "norm-v1",
-          matchMode: "contains",
-        });
+        const parts = sliceHighlightParts(hit.displayText, hit.matchRanges);
         assert.equal(parts.map((p) => p.text).join(""), hit.displayText);
         assert.ok(parts.some((p) => p.kind !== ""), `Expected highlight on ${hit.verseKey}`);
       }
@@ -711,11 +915,8 @@ if (repoDir && fs.existsSync(repoDir)) {
         limit: 5,
       });
       assert.equal(qImlaeiSalat.total, 61);
-      const salatParts = highlightV2DisplayText(qImlaeiSalat.hits[0].displayText, "الصلاة", {
-        profileMode: "legacy_compat",
-        matchMode: "contains",
-        legacyPlainText: qImlaeiSalat.hits[0].legacyPlainText,
-      });
+      assert.equal(qImlaeiSalat.hits[0].matchRangeMapping, "word_orthographic");
+      const salatParts = sliceHighlightParts(qImlaeiSalat.hits[0].displayText, qImlaeiSalat.hits[0].matchRanges);
       assert.equal(salatParts.map((p) => p.text).join(""), qImlaeiSalat.hits[0].displayText);
       assert.ok(salatParts.some((p) => p.kind !== ""), "Expected word-projected highlight for Imla'i الصلاة");
     }

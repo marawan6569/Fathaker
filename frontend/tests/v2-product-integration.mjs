@@ -266,8 +266,12 @@ try {
   const searchMs = +(performance.now() - tSearch0).toFixed(1);
   const resCountText = await page.textContent(".result-count");
   assert.ok(!resCountText?.includes("ms"), `Result count must NOT show developer ms timing: ${resCountText}`);
-  const markCount = await page.locator(".verse-card .verse-text mark").count();
-  assert.ok(markCount >= 12, `Expected highlighted <mark> elements in search results, got ${markCount}`);
+  const activeHighlightCount = await page.evaluate(() => {
+    const hl = typeof CSS !== "undefined" && "highlights" in CSS ? CSS.highlights.get("fathaker-v2-match") : null;
+    if (hl) return hl.size;
+    return document.querySelectorAll(".verse-card .verse-text mark").length;
+  });
+  assert.ok(activeHighlightCount >= 12, `Expected >=12 active highlights in search results, got ${activeHighlightCount}`);
   await shot(page, "p6a_corrected_09_search_contains_light.png");
 
   // 4b. Pagination beyond initial 12 batch
@@ -365,6 +369,102 @@ try {
     { timeout: 10000 },
   );
   await shot(page, "p6a_corrected_10_search_advanced_light.png");
+
+  // 4g. Diacritic-aware partial search & exact substring highlighting (default norm-v1)
+  await page.click('details.ds-advanced button:has-text("مسح الفلاتر")');
+  await page.click("details.ds-advanced summary"); // collapse advanced panel
+
+  async function runAndInspectSearch(queryText, expectedMinCount, expectedFirstKey) {
+    const prevSeq = Number((await page.locator("#results").getAttribute("data-seq")) || "0");
+    const t0 = performance.now();
+    await page.fill("#search-text", queryText);
+    await page.press("#search-text", "Enter");
+    await page.waitForFunction(
+      (s) => Number(document.querySelector("#results")?.getAttribute("data-seq") || "0") > s,
+      prevSeq,
+      { timeout: 10000 },
+    );
+    const ms = +(performance.now() - t0).toFixed(1);
+    const info = await page.evaluate(() => {
+      const count = Number(document.querySelector("#results")?.getAttribute("data-count") || "0");
+      const firstCard = document.querySelector(".verse-card");
+      const firstKey = firstCard?.getAttribute("data-verse-key") || null;
+      const vt = firstCard?.querySelector(".verse-text");
+      const engine = vt?.getAttribute("data-highlight-engine") || null;
+      const singleTextNode = vt ? vt.childNodes.length === 1 && vt.firstChild?.nodeType === Node.TEXT_NODE : false;
+      let marks = [];
+      let rectWidths = [];
+      if (vt && engine === "css-custom-highlight" && typeof CSS !== "undefined" && "highlights" in CSS) {
+        const hl = CSS.highlights.get("fathaker-v2-match");
+        if (hl) {
+          for (const r of hl) {
+            if (r.startContainer === vt.firstChild) {
+              marks.push(r.toString());
+              const rects = [...r.getClientRects()];
+              rectWidths.push(rects.reduce((s, b) => s + b.width, 0));
+            }
+          }
+        }
+      } else if (vt) {
+        marks = [...vt.querySelectorAll("mark")].map((m) => m.textContent || "");
+        rectWidths = [...vt.querySelectorAll("mark")].map((m) => m.getBoundingClientRect().width);
+      }
+      return { count, firstKey, engine, singleTextNode, marks, rectWidths };
+    });
+    if (expectedMinCount !== null) {
+      assert.ok(info.count >= expectedMinCount, `Query "${queryText}": expected >=${expectedMinCount}, got ${info.count}`);
+    }
+    if (expectedFirstKey !== null) {
+      assert.equal(info.firstKey, expectedFirstKey, `Query "${queryText}": expected first key ${expectedFirstKey}, got ${info.firstKey}`);
+    }
+    return { ...info, ms };
+  }
+
+  // Single unvocalized char "ب" -> highlights ONLY "بِ" on 1:1 with unsplit DOM text node (shaping-safe!)
+  const rSingleBa = await runAndInspectSearch("ب", 4000, "1:1");
+  assert.deepEqual(rSingleBa.marks, ["بِ"], `Expected exact single-char highlight ["بِ"], got ${JSON.stringify(rSingleBa.marks)}`);
+  assert.equal(rSingleBa.engine, "css-custom-highlight", "Modern Chromium must use shaping-safe CSS Custom Highlight API");
+  assert.equal(rSingleBa.singleTextNode, true, "Ayah text node must remain completely unsplit in DOM");
+  assert.ok(rSingleBa.rectWidths[0] > 0, "Sub-ligature highlight rect width for بِ must be > 0");
+
+  // Single vocalized chars: "بِ" vs "بَ" vs "بُ" vs "بْ"
+  const rBaKasra = await runAndInspectSearch("بِ", 2000, "1:1");
+  assert.deepEqual(rBaKasra.marks, ["بِ"]);
+  assert.ok(rBaKasra.count < rSingleBa.count, `Vocalized بِ (${rBaKasra.count}) must be stricter than unvocalized ب (${rSingleBa.count})`);
+
+  const rBaFatha = await runAndInspectSearch("بَ", 2000, "2:2");
+  assert.notEqual(rBaFatha.firstKey, "1:1", "بَ must NOT match 1:1");
+  assert.ok(rBaFatha.marks.every((m) => m.startsWith("ب")), `Unexpected highlights for بَ: ${JSON.stringify(rBaFatha.marks)}`);
+
+  // Partial word "بِس" -> highlights ONLY "بِسۡ" on 1:1 (sub-ligature strictly narrower than whole word "بِسۡمِ"!)
+  const rBiSin = await runAndInspectSearch("بِس", 40, "1:1");
+  assert.deepEqual(rBiSin.marks, ["بِسۡ"], `Expected ["بِسۡ"], got ${JSON.stringify(rBiSin.marks)}`);
+  const rBasmFull = await runAndInspectSearch("بسم", 5, "1:1");
+  assert.deepEqual(rBasmFull.marks, ["بِسۡمِ"]);
+  assert.ok(
+    rSingleBa.rectWidths[0] < rBiSin.rectWidths[0] && rBiSin.rectWidths[0] < rBasmFull.rectWidths[0],
+    `Sub-ligature widths must be strictly ordered (بِ < بِسۡ < بِسۡمِ), got ${rSingleBa.rectWidths[0]} / ${rBiSin.rectWidths[0]} / ${rBasmFull.rectWidths[0]}`,
+  );
+
+  // Partial word with explicit sukun "سْ" -> highlights ONLY "سۡ" mid-ligature on 1:1 with positive visible width!
+  const rSinSukun = await runAndInspectSearch("سْ", 900, "1:1");
+  assert.deepEqual(rSinSukun.marks, ["سۡ"], `Expected ["سۡ"], got ${JSON.stringify(rSinSukun.marks)}`);
+  assert.ok(rSinSukun.rectWidths[0] > 0 && rSinSukun.rectWidths[0] < rBasmFull.rectWidths[0], "Mid-ligature سۡ must have visible sub-word width");
+
+  // Partial word "حَمْ" -> highlights ONLY "حَمۡ" inside ٱلۡحَمۡدُ on 1:2
+  const rHamSukun = await runAndInspectSearch("حَمْ", 40, "1:2");
+  assert.deepEqual(rHamSukun.marks, ["حَمۡ"], `Expected ["حَمۡ"], got ${JSON.stringify(rHamSukun.marks)}`);
+
+  // Partially vocalized "الحمدُ" (28 hits) vs impossible "الحمدِ" (0 hits)
+  const rHamdDamma = await runAndInspectSearch("الحمدُ", 28, "1:2");
+  assert.equal(rHamdDamma.count, 28);
+  assert.deepEqual(rHamdDamma.marks, ["ٱلۡحَمۡدُ"]);
+  const rHamdKasra = await runAndInspectSearch("الحمدِ", 0, null);
+  assert.equal(rHamdKasra.count, 0, `Expected 0 hits for الحمدِ, got ${rHamdKasra.count}`);
+
+  results.metrics.singleCharBaMs = rSingleBa.ms;
+  results.metrics.singleCharBaKasraMs = rBaKasra.ms;
+  results.gates.diacriticPartialSearchAndExactHighlight = "PASS";
 
   results.gates.searchParityAndSnapshot = "PASS";
   results.metrics.searchLatencyMs = searchMs;
