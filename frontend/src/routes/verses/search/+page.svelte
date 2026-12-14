@@ -11,7 +11,7 @@
   import MutashabihatModal from "../../../lib/ui/MutashabihatModal.svelte";
   import Intro from "../../../lib/ui/Intro.svelte";
   import {
-    highlightV2DisplayText,
+    sliceHighlightParts,
     type MatchMode,
     type SearchHitV2,
     type SearchProfileMode,
@@ -33,10 +33,10 @@
 
   const V2_BATCH = 12;
   const MATCHING_STYLE_HINTS: Record<V2MatchingStyle, string> = {
-    default: "يقبل الكتابة العربية المعتادة دون تشكيل مع توحيد الهمزات والألف والتاء المربوطة.",
+    default: "يقبل الكتابة العربية المعتادة دون تشكيل مع توحيد الهمزات والألف والتاء المربوطة، ويحترم الحركات التي يكتبها المستخدم صراحةً.",
     imlaei: "يطابق التهجئة الإملائية الحديثة الشائعة مثل «الصلاة» و«العالمين» و«السماوات».",
-    strict_no_tashkeel: "يتجاهل الحركات فقط مع الحفاظ على فروق الهمزات والألف المقصورة والتاء المربوطة.",
-    broad_hamza: "خيار متقدم يتجاوز أيضًا الهمزة المفردة (ء) لتوسيع المطابقة عند الحاجة.",
+    strict_no_tashkeel: "يحافظ على فروق الهمزات والألف المقصورة والتاء المربوطة، ويحترم الحركات المكتوبة صراحةً.",
+    broad_hamza: "خيار متقدم يتجاوز أيضًا الهمزة المفردة (ء) مع احترام الحركات المكتوبة صراحةً.",
   };
 
   function resolveStyleParams(style: V2MatchingStyle): {
@@ -284,6 +284,65 @@
   let v2PendingUrlSearch = $state(false);
   let v2RestoreQuery = $state.raw<{ query: SearchQueryV2; count: number }>();
 
+  // Shaping-safe exact substring highlighting via CSS Custom Highlight API
+  // (preserves single unsplit DOM text node + sub-ligature caret clipping in UthmanicHafs_V22;
+  // automatically falls back to zero-inline-padding <mark> on browsers without CSS.highlights).
+  const CSS_HIGHLIGHT_NAME = "fathaker-v2-match";
+  const supportsCssHighlights =
+    typeof window !== "undefined" &&
+    typeof CSS !== "undefined" &&
+    "highlights" in CSS &&
+    typeof (globalThis as unknown as { Highlight?: unknown }).Highlight === "function";
+
+  const activeHighlightTargets = new Map<HTMLElement, Array<[number, number]>>();
+
+  function syncCssHighlights() {
+    if (!supportsCssHighlights) return;
+    const registry = (CSS as unknown as { highlights: Map<string, unknown> }).highlights;
+    const HighlightCtor = (globalThis as unknown as { Highlight: new (...ranges: Range[]) => unknown }).Highlight;
+    const allRanges: Range[] = [];
+    for (const [el, ranges] of activeHighlightTargets) {
+      const textNode = el.firstChild;
+      if (!textNode || textNode.nodeType !== Node.TEXT_NODE) continue;
+      const maxLen = textNode.textContent?.length ?? 0;
+      for (const [rawStart, rawEnd] of ranges) {
+        const start = Math.max(0, Math.min(rawStart, maxLen));
+        const end = Math.max(start, Math.min(rawEnd, maxLen));
+        if (end <= start) continue;
+        const r = new Range();
+        r.setStart(textNode, start);
+        r.setEnd(textNode, end);
+        allRanges.push(r);
+      }
+    }
+    if (allRanges.length > 0) {
+      registry.set(CSS_HIGHLIGHT_NAME, new HighlightCtor(...allRanges));
+    } else {
+      registry.delete(CSS_HIGHLIGHT_NAME);
+    }
+  }
+
+  function v2ExactHighlightAction(
+    node: HTMLElement,
+    params: { text: string; ranges: Array<[number, number]> },
+  ) {
+    if (!supportsCssHighlights) {
+      return {};
+    }
+    activeHighlightTargets.set(node, params.ranges);
+    syncCssHighlights();
+    return {
+      update(next: { text: string; ranges: Array<[number, number]> }) {
+        activeHighlightTargets.set(node, next.ranges);
+        syncCssHighlights();
+      },
+      destroy() {
+        activeHighlightTargets.delete(node);
+        syncCssHighlights();
+      },
+    };
+  }
+
   onMount(() => {
     if (!IS_V2_PRODUCT || typeof window === "undefined") return;
     const sp = new URLSearchParams(window.location.search);
@@ -460,6 +519,8 @@
   }
   onDestroy(() => {
     clearTimeout(v2CopyTimer);
+    activeHighlightTargets.clear();
+    syncCssHighlights();
     worker?.terminate();
     v2Worker?.terminate();
   });
@@ -753,14 +814,28 @@
               {/if}
             </div>
           </div>
-          <p class="verse-text v2-uthmani-result">
-            {#each highlightV2DisplayText(hit.displayText, term, {
-              profileMode: v2LastProfileMode,
-              algorithmVersion: v2LastAlgo,
-              matchMode: v2LastMatchMode,
-              legacyPlainText: hit.legacyPlainText,
-            }) as part}{#if part.kind}<mark data-match={part.kind}>{part.text}</mark>{:else}{part.text}{/if}{/each}
-          </p>
+          {#if supportsCssHighlights}
+            <p
+              class="verse-text v2-uthmani-result"
+              data-range-mapping={hit.matchRangeMapping}
+              data-highlight-engine="css-custom-highlight"
+              data-match-ranges={JSON.stringify(hit.matchRanges ?? [])}
+              use:v2ExactHighlightAction={{ text: hit.displayText, ranges: hit.matchRanges ?? [] }}
+            >{hit.displayText}</p>
+          {:else}
+            <p
+              class="verse-text v2-uthmani-result"
+              data-range-mapping={hit.matchRangeMapping}
+              data-highlight-engine="inline-mark"
+              data-match-ranges={JSON.stringify(hit.matchRanges ?? [])}
+            >
+              {#each sliceHighlightParts(
+                hit.displayText,
+                hit.matchRanges ?? [],
+                v2LastMatchMode === "exact" ? "exact" : "normalized",
+              ) as part}{#if part.kind}<mark data-match={part.kind}>{part.text}</mark>{:else}{part.text}{/if}{/each}
+            </p>
+          {/if}
           <div class="ds-result-actions">
             <button
               type="button"
@@ -1063,8 +1138,29 @@
   .v2-result-icon-btn.liked {
     color: var(--color-accent-ink);
   }
-  .v2-uthmani-result {
+  .v2-uthmani-result,
+  .v2-uthmani-result mark {
     font-family: "Fathaker-UthmanicHafsV22", var(--font-quran);
+  }
+  :global(::highlight(fathaker-v2-match)) {
+    background-color: color-mix(in srgb, var(--color-accent) 22%, var(--color-accent-soft));
+    color: var(--color-accent-ink);
+  }
+  .v2-uthmani-result mark {
+    padding-inline: 0;
+    padding-block: 0.04em;
+    margin: 0;
+    border: 0;
+    border-radius: 3px;
+    font-size: inherit;
+    font-weight: inherit;
+    line-height: inherit;
+    letter-spacing: normal;
+    word-spacing: normal;
+    background: color-mix(in srgb, var(--color-accent) 22%, var(--color-accent-soft));
+    color: var(--color-accent-ink);
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
   }
   @media (max-width: 767px) {
     .v2-adv-grid {
