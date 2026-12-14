@@ -21,6 +21,7 @@ import type {
 import type { PreparedReleaseIndexes } from "./db";
 
 export type SearchProfileMode = "uthmani_folded" | "uthmani_no_tashkeel" | "legacy_compat";
+export type MatchMode = "contains" | "prefix" | "suffix" | "exact";
 export type LegacyMatchMode = "contains" | "prefix" | "suffix";
 
 export interface SearchQueryV2 {
@@ -28,6 +29,9 @@ export interface SearchQueryV2 {
   profileMode?: SearchProfileMode;
   /** Explicit algorithm version (defaults to "norm-v1"; "norm-v2" is opt-in experimental). */
   algorithmVersion?: string;
+  /** Complete-ayah match semantics across all profiles (defaults to "contains"). */
+  matchMode?: MatchMode;
+  /** Backward-compatible alias for `matchMode`. */
   legacyMatchMode?: LegacyMatchMode;
   surah?: number;
   /** Canonical 1421H Mushaf page filter (1..604). */
@@ -41,6 +45,8 @@ export interface SearchQueryV2 {
   ruku?: number;
   sajdaOnly?: boolean;
   phraseId?: number;
+  /** Pagination offset into matched results (default: 0). */
+  offset?: number;
   limit?: number;
 }
 
@@ -59,13 +65,17 @@ export interface SearchHitV2 {
   ruku: number;
   sajdaNumber: number | null;
   displayText: string;
+  /** Optional legacy plain text strictly for highlight alignment in legacy_compat mode. */
+  legacyPlainText?: string;
 }
 
 export interface SearchResultV2 {
   releaseId: string;
   algorithmVersion: string;
   profileMode: SearchProfileMode;
+  matchMode: MatchMode;
   total: number;
+  offset: number;
   hits: SearchHitV2[];
   allNumberInCorpus: number[];
   elapsedMs: number;
@@ -149,10 +159,172 @@ export function normalizeUthmaniFolded(text: string, algorithmVersion: string = 
   return out.replace(/\s+/g, " ").trim();
 }
 
-function matchesLegacy(haystack: string, needle: string, mode: LegacyMatchMode): boolean {
+function matchesCompleteAyah(haystack: string, needle: string, mode: MatchMode): boolean {
   if (mode === "prefix") return haystack.startsWith(needle);
   if (mode === "suffix") return haystack.endsWith(needle);
+  if (mode === "exact") return haystack === needle;
   return haystack.includes(needle);
+}
+
+export interface HighlightPartV2 {
+  text: string;
+  kind: "" | "exact" | "normalized";
+}
+
+/**
+ * Highlight matched spans in canonical `displayText` without mutating a single character.
+ * Always aligns highlights to complete display words so Uthmani Arabic cursive shaping
+ * is never broken mid-word. Guarantees `parts.map(p => p.text).join("") === displayText`.
+ */
+export function highlightV2DisplayText(
+  displayText: string,
+  queryText: string,
+  options: {
+    profileMode?: SearchProfileMode;
+    algorithmVersion?: string;
+    matchMode?: MatchMode;
+    legacyPlainText?: string;
+  } = {},
+): HighlightPartV2[] {
+  const rawQuery = queryText.trim();
+  if (!rawQuery || !displayText) {
+    return [{ text: displayText, kind: "" }];
+  }
+
+  const profileMode = options.profileMode ?? "uthmani_folded";
+  const algo = options.algorithmVersion ?? "norm-v1";
+  const matchMode = options.matchMode ?? "contains";
+
+  const words = [...displayText.matchAll(/\S+/gu)].map((m) => ({
+    text: m[0],
+    start: m.index ?? 0,
+    end: (m.index ?? 0) + m[0].length,
+  }));
+  if (words.length === 0) return [{ text: displayText, kind: "" }];
+
+  const normalizeForHighlight = (s: string): string => {
+    if (profileMode === "uthmani_no_tashkeel") {
+      return normalizeUthmaniNoTashkeel(s);
+    }
+    return normalizeUthmaniFolded(s, algo);
+  };
+
+  const findMatchedWordSpans = (
+    wordNorms: string[],
+    needleNorm: string,
+  ): Array<{ startWord: number; endWord: number }> => {
+    if (!needleNorm) return [];
+    // Build joined string + word index map for each character position
+    let joined = "";
+    const charWordIndex: number[] = [];
+    for (let wi = 0; wi < wordNorms.length; wi++) {
+      if (wi > 0) {
+        joined += " ";
+        charWordIndex.push(-1);
+      }
+      const w = wordNorms[wi];
+      for (let ci = 0; ci < w.length; ci++) {
+        joined += w[ci];
+        charWordIndex.push(wi);
+      }
+    }
+
+    const normMatches: Array<[number, number]> = [];
+    if (matchMode === "exact") {
+      if (joined === needleNorm) {
+        normMatches.push([0, joined.length]);
+      }
+    } else if (matchMode === "prefix") {
+      if (joined.startsWith(needleNorm)) {
+        normMatches.push([0, needleNorm.length]);
+      }
+    } else if (matchMode === "suffix") {
+      if (joined.endsWith(needleNorm)) {
+        normMatches.push([joined.length - needleNorm.length, joined.length]);
+      }
+    } else {
+      let from = 0;
+      while (from <= joined.length - needleNorm.length) {
+        const idx = joined.indexOf(needleNorm, from);
+        if (idx === -1) break;
+        normMatches.push([idx, idx + needleNorm.length]);
+        from = idx + Math.max(1, needleNorm.length);
+      }
+    }
+
+    const spans: Array<{ startWord: number; endWord: number }> = [];
+    for (const [mStart, mEnd] of normMatches) {
+      let startWord = -1;
+      let endWord = -1;
+      for (let pos = mStart; pos < mEnd; pos++) {
+        const wi = charWordIndex[pos];
+        if (wi >= 0) {
+          if (startWord === -1) startWord = wi;
+          endWord = wi;
+        }
+      }
+      if (startWord !== -1 && endWord !== -1) {
+        spans.push({ startWord, endWord });
+      }
+    }
+    return spans;
+  };
+
+  const normalizedNeedle = normalizeForHighlight(rawQuery);
+  const wordNorms = words.map((w) => normalizeForHighlight(w.text));
+  let wordSpans = findMatchedWordSpans(wordNorms, normalizedNeedle);
+
+  // Fallback for legacy_compat Imla'i spellings (e.g., "الصلاة" vs Uthmani "ٱلصَّلَوٰةَ"):
+  // when word counts match between legacy plain text and canonical display text, project matched word positions.
+  if (
+    wordSpans.length === 0 &&
+    profileMode === "legacy_compat" &&
+    options.legacyPlainText
+  ) {
+    const legacyWords = options.legacyPlainText.trim().split(/\s+/u).filter(Boolean);
+    if (legacyWords.length === words.length) {
+      const legacyNeedle = rawQuery.replace(/\p{Mn}/gu, "").replace(/\s+/gu, " ").trim();
+      wordSpans = findMatchedWordSpans(legacyWords, legacyNeedle);
+      if (wordSpans.length === 0) {
+        wordSpans = findMatchedWordSpans(
+          legacyWords.map((w) => normalizeUthmaniFolded(w, "norm-v1")),
+          normalizeUthmaniFolded(rawQuery, "norm-v1"),
+        );
+      }
+    }
+  }
+
+  if (wordSpans.length === 0) {
+    return [{ text: displayText, kind: "" }];
+  }
+
+  // Merge overlapping/adjacent display-offset ranges
+  const ranges: Array<{ start: number; end: number }> = [];
+  for (const sp of wordSpans) {
+    const start = words[sp.startWord].start;
+    const end = words[sp.endWord].end;
+    const prev = ranges[ranges.length - 1];
+    if (prev && start <= prev.end) {
+      prev.end = Math.max(prev.end, end);
+    } else {
+      ranges.push({ start, end });
+    }
+  }
+
+  const kind: "exact" | "normalized" = matchMode === "exact" ? "exact" : "normalized";
+  const parts: HighlightPartV2[] = [];
+  let cursor = 0;
+  for (const r of ranges) {
+    if (r.start > cursor) {
+      parts.push({ text: displayText.slice(cursor, r.start), kind: "" });
+    }
+    parts.push({ text: displayText.slice(r.start, r.end), kind });
+    cursor = r.end;
+  }
+  if (cursor < displayText.length) {
+    parts.push({ text: displayText.slice(cursor), kind: "" });
+  }
+  return parts;
 }
 
 export function searchV2Corpus(dataset: SearchDatasetV2, query: SearchQueryV2): SearchResultV2 {
@@ -161,8 +333,9 @@ export function searchV2Corpus(dataset: SearchDatasetV2, query: SearchQueryV2): 
 
   const profileMode: SearchProfileMode = query.profileMode ?? "uthmani_folded";
   const algo = query.algorithmVersion ?? search.defaultAlgorithm ?? "norm-v1";
-  const legacyMode: LegacyMatchMode = query.legacyMatchMode ?? "contains";
+  const matchMode: MatchMode = query.matchMode ?? query.legacyMatchMode ?? "contains";
   const rawText = (query.text ?? "").trim();
+  const offset = Math.max(0, Math.floor(query.offset ?? 0));
 
   const hasStructuralFilter = Boolean(
     query.surah !== undefined ||
@@ -182,7 +355,9 @@ export function searchV2Corpus(dataset: SearchDatasetV2, query: SearchQueryV2): 
       releaseId: dataset.releaseId,
       algorithmVersion: algo,
       profileMode,
+      matchMode,
       total: 0,
+      offset,
       hits: [],
       allNumberInCorpus: [],
       elapsedMs: +(performance.now() - t0).toFixed(2),
@@ -247,17 +422,17 @@ export function searchV2Corpus(dataset: SearchDatasetV2, query: SearchQueryV2): 
         if (!search.legacyCompat) continue;
         const disp = search.legacyCompat.display[i] ?? "";
         const plain = search.legacyCompat.plain[i] ?? "";
-        if (!matchesLegacy(disp, rawText, legacyMode) && !matchesLegacy(plain, rawText, legacyMode)) {
+        if (!matchesCompleteAyah(disp, rawText, matchMode) && !matchesCompleteAyah(plain, rawText, matchMode)) {
           continue;
         }
       } else if (profileMode === "uthmani_no_tashkeel") {
         if (!normalizedNeedle) continue;
         const hay = search.uthmaniNoTashkeel[i] ?? "";
-        if (!hay.includes(normalizedNeedle)) continue;
+        if (!matchesCompleteAyah(hay, normalizedNeedle, matchMode)) continue;
       } else {
         if (!normalizedNeedle || !foldedArray) continue;
         const hay = foldedArray[i] ?? "";
-        if (!hay.includes(normalizedNeedle)) continue;
+        if (!matchesCompleteAyah(hay, normalizedNeedle, matchMode)) continue;
       }
     }
 
@@ -265,10 +440,11 @@ export function searchV2Corpus(dataset: SearchDatasetV2, query: SearchQueryV2): 
   }
 
   const limit = query.limit ?? 50;
-  const sliceCount = Math.min(limit, matchedIndices.length);
+  const startIdx = Math.min(offset, matchedIndices.length);
+  const endIdx = Math.min(startIdx + limit, matchedIndices.length);
   const hits: SearchHitV2[] = [];
 
-  for (let k = 0; k < sliceCount; k++) {
+  for (let k = startIdx; k < endIdx; k++) {
     const ayahIdx = matchedIndices[k];
     const tup = core.ayahs[ayahIdx - 1];
     const [sNum, numInSurah, semanticWords, firstG, , juz, hizb, rub, manzil, ruku, sajdaNum] = tup;
@@ -291,6 +467,9 @@ export function searchV2Corpus(dataset: SearchDatasetV2, query: SearchQueryV2): 
       ruku,
       sajdaNumber: sajdaNum,
       displayText: words.join(" "),
+      ...(profileMode === "legacy_compat" && search.legacyCompat
+        ? { legacyPlainText: search.legacyCompat.plain[ayahIdx - 1] ?? "" }
+        : {}),
     });
   }
 
@@ -298,7 +477,9 @@ export function searchV2Corpus(dataset: SearchDatasetV2, query: SearchQueryV2): 
     releaseId: dataset.releaseId,
     algorithmVersion: algo,
     profileMode,
+    matchMode,
     total: matchedIndices.length,
+    offset: startIdx,
     hits,
     allNumberInCorpus: matchedIndices,
     elapsedMs: +(performance.now() - t0).toFixed(2),

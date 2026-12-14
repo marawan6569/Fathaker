@@ -10,11 +10,12 @@
   import Similar from "../../../lib/ui/Similar.svelte";
   import MutashabihatModal from "../../../lib/ui/MutashabihatModal.svelte";
   import Intro from "../../../lib/ui/Intro.svelte";
-  import type {
-    LegacyMatchMode,
-    SearchHitV2,
-    SearchProfileMode,
-    SearchQueryV2,
+  import {
+    highlightV2DisplayText,
+    type MatchMode,
+    type SearchHitV2,
+    type SearchProfileMode,
+    type SearchQueryV2,
   } from "../../../lib/v2/search";
   import {
     IS_V2_PRODUCT,
@@ -28,32 +29,92 @@
     v2Personal,
   } from "../../../lib/v2/runtime";
 
+  type V2MatchingStyle = "default" | "imlaei" | "strict_no_tashkeel" | "broad_hamza";
+
+  const V2_BATCH = 12;
+  const MATCHING_STYLE_HINTS: Record<V2MatchingStyle, string> = {
+    default: "يقبل الكتابة العربية المعتادة دون تشكيل مع توحيد الهمزات والألف والتاء المربوطة.",
+    imlaei: "يطابق التهجئة الإملائية الحديثة الشائعة مثل «الصلاة» و«العالمين» و«السماوات».",
+    strict_no_tashkeel: "يتجاهل الحركات فقط مع الحفاظ على فروق الهمزات والألف المقصورة والتاء المربوطة.",
+    broad_hamza: "خيار متقدم يتجاوز أيضًا الهمزة المفردة (ء) لتوسيع المطابقة عند الحاجة.",
+  };
+
+  function resolveStyleParams(style: V2MatchingStyle): {
+    profileMode: SearchProfileMode;
+    algorithmVersion: string;
+  } {
+    if (style === "imlaei") {
+      return { profileMode: "legacy_compat", algorithmVersion: "norm-v1" };
+    }
+    if (style === "strict_no_tashkeel") {
+      return { profileMode: "uthmani_no_tashkeel", algorithmVersion: "norm-v1" };
+    }
+    if (style === "broad_hamza") {
+      return { profileMode: "uthmani_folded", algorithmVersion: "norm-v2" };
+    }
+    return { profileMode: "uthmani_folded", algorithmVersion: "norm-v1" };
+  }
+
   // Schema-V2 search state
-  let v2ProfileMode = $state<SearchProfileMode>("uthmani_folded");
-  let v2Algo = $state("norm-v1");
-  let v2LegacyMode = $state<LegacyMatchMode>("contains");
+  let v2MatchMode = $state<"contains" | "prefix" | "suffix">("contains");
+  let v2ExactWholeAyah = $state(false);
+  let v2MatchingStyle = $state<V2MatchingStyle>("default");
   let v2Surah = $state<number | undefined>(undefined);
   let v2Page1421h = $state<number | undefined>(undefined);
   let v2Juz = $state<number | undefined>(undefined);
+  let v2From = $state<number | undefined>(undefined);
+  let v2To = $state<number | undefined>(undefined);
   let v2PhraseId = $state<number | undefined>(undefined);
   let v2SajdaOnly = $state(false);
   let v2AdvOpen = $state(false);
   let v2Hits = $state<SearchHitV2[]>([]);
   let v2Total = $state(0);
-  let v2ElapsedMs = $state(0);
   let v2Finished = $state(0);
+  let v2Searching = $state(false);
+  let v2LoadingMore = $state(false);
   let v2Error = $state("");
   let v2CopyNotice = $state("");
+  let v2CopyTimer: ReturnType<typeof setTimeout> | undefined;
   let v2Worker: Worker | undefined;
   let v2WorkerRelease = "";
   let v2Seq = 0;
-  let v2MutModal = $state<{ id: number; verseKey: string; page: number; close: () => void }>();
+  let v2LastQuery: SearchQueryV2 | undefined = undefined;
+  let v2LastProfileMode = $state<SearchProfileMode>("uthmani_folded");
+  let v2LastAlgo = $state("norm-v1");
+  let v2LastMatchMode = $state<MatchMode>("contains");
+  let v2MutModal = $state<{
+    id: number;
+    verseKey: string;
+    surahName: string;
+    numberInSurah: number;
+    page: number;
+    close: () => void;
+  }>();
+
+  let effectiveV2MatchMode = $derived<MatchMode>(
+    v2ExactWholeAyah ? "exact" : v2MatchMode,
+  );
+
+  let hasV2Filters = $derived(
+    Boolean(
+      v2Surah ||
+        v2Page1421h ||
+        v2Juz ||
+        (v2From && v2To) ||
+        v2SajdaOnly ||
+        v2PhraseId ||
+        v2ExactWholeAyah ||
+        v2MatchingStyle !== "default",
+    ),
+  );
 
   function openV2Mut(hit: SearchHitV2) {
     const id = ++modalSeq;
     v2MutModal = {
       id,
       verseKey: hit.verseKey,
+      surahName: hit.surahNameArabic,
+      numberInSurah: hit.numberInSurah,
       page: hit.page1421h,
       close: () => {
         if (v2MutModal?.id === id) v2MutModal = undefined;
@@ -61,9 +122,46 @@
     };
   }
 
-  function runV2Search(customQuery?: Partial<SearchQueryV2>, batch = 12) {
+  function buildV2Query(overrides?: Partial<SearchQueryV2>): SearchQueryV2 {
+    const { profileMode, algorithmVersion } = resolveStyleParams(v2MatchingStyle);
+    const range: [number, number] | undefined =
+      v2From && v2To ? [Number(v2From), Number(v2To)] : undefined;
+    return {
+      text,
+      profileMode,
+      algorithmVersion,
+      matchMode: effectiveV2MatchMode,
+      surah: v2Surah || undefined,
+      page1421h: v2Page1421h || undefined,
+      juz: v2Juz || undefined,
+      ayahRange: range,
+      phraseId: v2PhraseId || undefined,
+      sajdaOnly: v2SajdaOnly || undefined,
+      offset: 0,
+      limit: V2_BATCH,
+      ...overrides,
+    };
+  }
+
+  function runV2Search(
+    customQuery?: Partial<SearchQueryV2>,
+    options: { append?: boolean } = {},
+  ) {
     const rel = $v2InstallState.activeReleaseId;
     if (!rel) return;
+    const q = buildV2Query(customQuery);
+    const hasFilter = Boolean(
+      q.surah ||
+        q.page1421h ||
+        q.juz ||
+        q.ayahRange ||
+        q.phraseId ||
+        q.sajdaOnly,
+    );
+    if (!(q.text ?? "").trim() && !hasFilter) {
+      return;
+    }
+
     if (v2WorkerRelease !== rel) {
       v2Worker?.terminate();
       v2Worker = undefined;
@@ -73,29 +171,44 @@
       new URL("../../../lib/v2/v2-search.worker.ts", import.meta.url),
       { type: "module" },
     );
-    const request = ++v2Seq;
-    const q: SearchQueryV2 = {
-      text,
-      profileMode: v2ProfileMode,
-      algorithmVersion: v2Algo,
-      legacyMatchMode: v2LegacyMode,
-      surah: v2Surah || undefined,
-      page1421h: v2Page1421h || undefined,
-      juz: v2Juz || undefined,
-      phraseId: v2PhraseId || undefined,
-      sajdaOnly: v2SajdaOnly || undefined,
-      limit: 120,
-      ...customQuery,
+
+    const plainQuery: SearchQueryV2 = {
+      text: q.text ?? "",
+      profileMode: q.profileMode,
+      algorithmVersion: q.algorithmVersion,
+      matchMode: q.matchMode,
+      surah: q.surah,
+      page1421h: q.page1421h,
+      juz: q.juz,
+      ayahRange: q.ayahRange ? [Number(q.ayahRange[0]), Number(q.ayahRange[1])] : undefined,
+      phraseId: q.phraseId,
+      sajdaOnly: q.sajdaOnly,
+      offset: q.offset ?? 0,
+      limit: q.limit ?? V2_BATCH,
     };
+
+    const request = ++v2Seq;
+    const append = Boolean(options.append);
+    if (append) {
+      v2LoadingMore = true;
+    } else {
+      v2Searching = true;
+      v2LastQuery = { ...plainQuery, offset: 0 };
+    }
+
     v2Worker.onmessage = ({ data }) => {
       if (data.seq !== v2Seq) return;
+      v2Searching = false;
+      v2LoadingMore = false;
       if (data.kind === "result") {
-        v2Hits = data.hits ?? [];
+        const incoming: SearchHitV2[] = data.hits ?? [];
+        v2Hits = append ? [...v2Hits, ...incoming] : incoming;
         v2Total = data.total ?? 0;
-        v2ElapsedMs = data.elapsedMs ?? 0;
-        limit = batch;
         v2Finished = request;
-        term = (q.text ?? "").trim();
+        v2LastProfileMode = data.profileMode ?? plainQuery.profileMode ?? "uthmani_folded";
+        v2LastAlgo = data.algorithmVersion ?? plainQuery.algorithmVersion ?? "norm-v1";
+        v2LastMatchMode = data.matchMode ?? plainQuery.matchMode ?? "contains";
+        term = (plainQuery.text ?? "").trim();
         v2Error = "";
       } else if (data.kind === "error") {
         v2Error = data.error || "تعذر تنفيذ البحث المحلي";
@@ -106,17 +219,51 @@
       seq: request,
       dbName: V2_DB_NAME,
       releaseId: rel,
-      query: q,
+      query: plainQuery,
     });
+  }
+
+  function loadMoreV2() {
+    if (!v2LastQuery || v2LoadingMore || v2Hits.length >= v2Total) return;
+    runV2Search(
+      { ...v2LastQuery, offset: v2Hits.length, limit: V2_BATCH },
+      { append: true },
+    );
+  }
+
+  function resetV2Filters() {
+    v2Surah = undefined;
+    v2Page1421h = undefined;
+    v2Juz = undefined;
+    v2From = undefined;
+    v2To = undefined;
+    v2PhraseId = undefined;
+    v2SajdaOnly = false;
+    v2ExactWholeAyah = false;
+    v2MatchingStyle = "default";
+    if (text.trim() && v2Finished > 0) {
+      runV2Search();
+    }
+  }
+
+  function formatResultCount(total: number): string {
+    if (total === 1) return "نتيجة واحدة";
+    if (total === 2) return "نتيجتان";
+    if (total >= 3 && total <= 10) return `${digits(total)} نتائج`;
+    return `${digits(total)} نتيجة`;
   }
 
   async function copyCanonicalHit(hit: SearchHitV2) {
     try {
       await navigator.clipboard.writeText(hit.displayText);
-      v2CopyNotice = `تم نسخ الآية ${hit.verseKey} بنص Unicode معتمد`;
+      v2CopyNotice = `تم نسخ سورة ${hit.surahNameArabic} · الآية ${digits(hit.numberInSurah)}`;
     } catch {
       v2CopyNotice = "تعذر النسخ إلى الحافظة";
     }
+    clearTimeout(v2CopyTimer);
+    v2CopyTimer = setTimeout(() => {
+      v2CopyNotice = "";
+    }, 3000);
   }
 
   function playV2Hit(hit: SearchHitV2) {
@@ -135,17 +282,30 @@
   }
 
   let v2PendingUrlSearch = $state(false);
+  let v2RestoreQuery = $state.raw<{ query: SearchQueryV2; count: number }>();
+
   onMount(() => {
     if (!IS_V2_PRODUCT || typeof window === "undefined") return;
     const sp = new URLSearchParams(window.location.search);
     const qParam = sp.get("q");
+    const modeParam = sp.get("mode");
     const surahParam = Number(sp.get("surah"));
     const pageParam = Number(sp.get("page"));
+    const juzParam = Number(sp.get("juz"));
+    const fromParam = Number(sp.get("from"));
+    const toParam = Number(sp.get("to"));
     const phraseParam = Number(sp.get("phrase"));
+    const sajdaParam = sp.get("sajda");
     let hasAny = false;
     if (qParam) {
       text = qParam;
       hasAny = true;
+    }
+    if (modeParam === "prefix" || modeParam === "suffix" || modeParam === "contains") {
+      v2MatchMode = modeParam;
+      v2ExactWholeAyah = false;
+    } else if (modeParam === "exact") {
+      v2ExactWholeAyah = true;
     }
     if (Number.isInteger(surahParam) && surahParam >= 1 && surahParam <= 114) {
       v2Surah = surahParam;
@@ -155,18 +315,42 @@
       v2Page1421h = pageParam;
       hasAny = true;
     }
+    if (Number.isInteger(juzParam) && juzParam >= 1 && juzParam <= 30) {
+      v2Juz = juzParam;
+      hasAny = true;
+    }
+    if (
+      Number.isInteger(fromParam) &&
+      Number.isInteger(toParam) &&
+      fromParam >= 1 &&
+      toParam >= 1
+    ) {
+      v2From = fromParam;
+      v2To = toParam;
+      hasAny = true;
+    }
     if (Number.isInteger(phraseParam) && phraseParam >= 1) {
       v2PhraseId = phraseParam;
       hasAny = true;
     }
+    if (sajdaParam === "1" || sajdaParam === "true") {
+      v2SajdaOnly = true;
+      hasAny = true;
+    }
     if (hasAny) {
       v2PendingUrlSearch = true;
-      if (v2Surah || v2Page1421h || v2PhraseId) v2AdvOpen = true;
+      if (v2Surah || v2Page1421h || v2Juz || (v2From && v2To) || v2SajdaOnly) {
+        v2AdvOpen = true;
+      }
     }
   });
 
   $effect(() => {
-    if (IS_V2_PRODUCT && v2PendingUrlSearch && $v2InstallState.activeReleaseId) {
+    if (IS_V2_PRODUCT && v2RestoreQuery && $v2InstallState.activeReleaseId) {
+      const saved = v2RestoreQuery;
+      v2RestoreQuery = undefined;
+      runV2Search({ ...saved.query, offset: 0, limit: Math.max(V2_BATCH, saved.count) });
+    } else if (IS_V2_PRODUCT && v2PendingUrlSearch && $v2InstallState.activeReleaseId) {
       v2PendingUrlSearch = false;
       runV2Search();
     }
@@ -219,12 +403,51 @@
   let submitted: Query | undefined;
   let restore = $state.raw<{query:Query;limit:number}>();
   snapshot({
-    id:"quran-search-v1",
-    capture:()=>({text,mode,filter,surah,within,pageNumber,from,to,submitted,limit}),
-    restore:(s)=>{
-      ({text,mode,filter,surah,within,pageNumber,from,to}=s);
-      if(s.submitted) restore={query:s.submitted,limit:s.limit};
-    }
+    id: IS_V2_PRODUCT ? "quran-search-v2" : "quran-search-v1",
+    capture: () =>
+      IS_V2_PRODUCT
+        ? {
+            text,
+            v2MatchMode,
+            v2ExactWholeAyah,
+            v2MatchingStyle,
+            v2Surah,
+            v2Page1421h,
+            v2Juz,
+            v2From,
+            v2To,
+            v2PhraseId,
+            v2SajdaOnly,
+            v2AdvOpen,
+            v2LastQuery: v2LastQuery ? { ...v2LastQuery } : undefined,
+            v2ShownCount: v2Hits.length,
+          }
+        : { text, mode, filter, surah, within, pageNumber, from, to, submitted, limit },
+    restore: (s: Record<string, any>) => {
+      if (IS_V2_PRODUCT) {
+        text = s.text ?? "";
+        v2MatchMode = s.v2MatchMode ?? "contains";
+        v2ExactWholeAyah = Boolean(s.v2ExactWholeAyah);
+        v2MatchingStyle = s.v2MatchingStyle ?? "default";
+        v2Surah = s.v2Surah;
+        v2Page1421h = s.v2Page1421h;
+        v2Juz = s.v2Juz;
+        v2From = s.v2From;
+        v2To = s.v2To;
+        v2PhraseId = s.v2PhraseId;
+        v2SajdaOnly = Boolean(s.v2SajdaOnly);
+        v2AdvOpen = Boolean(s.v2AdvOpen);
+        if (s.v2LastQuery) {
+          v2RestoreQuery = {
+            query: { ...s.v2LastQuery },
+            count: Number(s.v2ShownCount) || V2_BATCH,
+          };
+        }
+      } else {
+        ({ text, mode, filter, surah, within, pageNumber, from, to } = s as any);
+        if (s.submitted) restore = { query: s.submitted, limit: s.limit };
+      }
+    },
   });
   $effect(()=>{ if(restore && $library.version){const saved=restore;restore=undefined;search(saved.query,saved.limit);} });
   function advanced() {
@@ -236,6 +459,7 @@
       search({ text: "", mode: "contains", range: [from, to] });
   }
   onDestroy(() => {
+    clearTimeout(v2CopyTimer);
     worker?.terminate();
     v2Worker?.terminate();
   });
@@ -252,7 +476,7 @@
     <Intro
       eyebrow="تأمل الآيات، واكتشف معانيها"
       title="البحث في القرآن الكريم"
-      description="ابحث بالكلمة أو العبارة أو السورة أو الصفحة (طبعة ١٤٢١هـ) دون اتصال."
+      description="ابحث بالكلمة، أو انتقل إلى سورة أو آية."
     />
     <form
       class="ds-search-row"
@@ -265,9 +489,28 @@
         <i class="ds-icon ds-icon-search"></i><input
           id="search-text"
           aria-label="نص البحث في القرآن الكريم"
-          placeholder="اكتب كلمة أو جملة للبحث..."
+          placeholder={v2ExactWholeAyah
+            ? "اكتب نص الآية كاملاً..."
+            : v2MatchMode === "prefix"
+              ? "اكتب بداية الآية..."
+              : v2MatchMode === "suffix"
+                ? "اكتب نهاية الآية..."
+                : "اكتب كلمة أو جملة للبحث..."}
           bind:value={text}
-        />
+        />{#if text}<button
+            type="button"
+            class="ds-icon-button"
+            aria-label="مسح نص البحث"
+            onclick={() => {
+              text = "";
+              if (!hasV2Filters) {
+                v2Hits = [];
+                v2Total = 0;
+                v2Finished = 0;
+                term = "";
+              }
+            }}><i class="fa-times"></i></button
+          >{/if}
       </div>
       <button
         id="search-btn"
@@ -276,25 +519,26 @@
       >
     </form>
 
-    <div class="ds-segmented ds-search-modes" role="group" aria-label="نمط البحث">
-      {#each [
-        ["uthmani_folded", "عثماني مطوّع"],
-        ["uthmani_no_tashkeel", "دون تشكيل"],
-        ["legacy_compat", "إملائي"],
-      ] as [value, label]}
+    <div class="ds-segmented ds-search-modes" role="group" aria-label="طريقة مطابقة النص">
+      {#each modes as [value, label]}
         <button
           type="button"
           class="ds-segmented-btn"
-          class:active={v2ProfileMode === value}
-          aria-pressed={v2ProfileMode === value}
-          onclick={() => (v2ProfileMode = value as SearchProfileMode)}>{label}</button
+          class:active={!v2ExactWholeAyah && v2MatchMode === value}
+          aria-pressed={!v2ExactWholeAyah && v2MatchMode === value}
+          data-match-choice={value}
+          onclick={() => {
+            v2MatchMode = value;
+            v2ExactWholeAyah = false;
+            if (v2Finished > 0 && text.trim()) runV2Search();
+          }}>{label}</button
         >
       {/each}
     </div>
 
     <details class="ds-advanced" bind:open={v2AdvOpen}>
       <summary>
-        بحث متقدم <span>· السورة · صفحة ١٤٢١هـ · الجزء · المتشابهات · الخوارزمية</span>
+        بحث متقدم <span>· السورة · الصفحة · الجزء · نطاق الآيات</span>
         <i class="fa-chevron-down"></i>
       </summary>
       <form
@@ -305,7 +549,7 @@
         }}
       >
         <div class="v2-adv-grid">
-          <label class="ds-label">
+          <label class="ds-label" for="v2-surah-select">
             السورة
             <select class="ds-select" id="v2-surah-select" bind:value={v2Surah}>
               <option value={undefined}>جميع السور</option>
@@ -314,8 +558,8 @@
               {/each}
             </select>
           </label>
-          <label class="ds-label">
-            صفحة المصحف (١٤٢١هـ)
+          <label class="ds-label" for="v2-page-input">
+            رقم الصفحة (١ – ٦٠٤)
             <input
               class="ds-input"
               id="v2-page-input"
@@ -326,72 +570,110 @@
               bind:value={v2Page1421h}
             />
           </label>
-          <label class="ds-label">
+          <label class="ds-label" for="v2-juz-select">
             الجزء
-            <input
-              class="ds-input"
-              id="v2-juz-input"
-              type="number"
-              min="1"
-              max="30"
-              placeholder="١ – ٣٠"
-              bind:value={v2Juz}
-            />
-          </label>
-          <label class="ds-label">
-            رقم المتشابهة
-            <input
-              class="ds-input"
-              id="v2-phrase-input"
-              type="number"
-              min="1"
-              placeholder="مثال: 50"
-              bind:value={v2PhraseId}
-            />
-          </label>
-          <label class="ds-label">
-            ملف التطبيع
-            <select class="ds-select" id="v2-algo-select" bind:value={v2Algo}>
-              <option value="norm-v1">norm-v1 (الافتراضي المعتمد)</option>
-              <option value="norm-v2">norm-v2 (تجريبي — اختياري)</option>
+            <select class="ds-select" id="v2-juz-select" bind:value={v2Juz}>
+              <option value={undefined}>جميع الأجزاء</option>
+              {#each Array.from({ length: 30 }, (_, i) => i + 1) as j (j)}
+                <option value={j}>الجزء {digits(j)}</option>
+              {/each}
             </select>
           </label>
-          {#if v2ProfileMode === "legacy_compat"}
-            <label class="ds-label">
-              طريقة المطابقة الإملائية
-              <select class="ds-select" bind:value={v2LegacyMode}>
-                <option value="contains">تحتوي على</option>
-                <option value="prefix">تبدأ بـ</option>
-                <option value="suffix">تنتهي بـ</option>
-              </select>
-            </label>
-          {/if}
         </div>
-        <label class="v2-sajda-check">
-          <input type="checkbox" bind:checked={v2SajdaOnly} />
-          آيات السجدة فقط
-        </label>
+
+        <div class="ds-range">
+          <label class="ds-label" for="v2-range-from">
+            من آية (في المصحف)
+            <input
+              class="ds-input"
+              id="v2-range-from"
+              type="number"
+              min="1"
+              max="6236"
+              placeholder="١"
+              bind:value={v2From}
+            />
+          </label>
+          <label class="ds-label" for="v2-range-to">
+            إلى آية (في المصحف)
+            <input
+              class="ds-input"
+              id="v2-range-to"
+              type="number"
+              min="1"
+              max="6236"
+              placeholder="٦٢٣٦"
+              bind:value={v2To}
+            />
+          </label>
+        </div>
+
+        <div class="v2-adv-toggles">
+          <label class="v2-check-label">
+            <input type="checkbox" id="v2-exact-whole" bind:checked={v2ExactWholeAyah} />
+            مطابقة نص الآية كاملاً
+          </label>
+          <label class="v2-check-label">
+            <input type="checkbox" id="v2-sajda-only" bind:checked={v2SajdaOnly} />
+            آيات السجدة فقط
+          </label>
+        </div>
+
+        <div class="v2-adv-precision">
+          <label class="ds-label" for="v2-matching-style">
+            دقة المطابقة النصية
+            <select class="ds-select" id="v2-matching-style" bind:value={v2MatchingStyle}>
+              <option value="default">البحث القرآني الميسّر (الافتراضي)</option>
+              <option value="imlaei">البحث بالرسم الإملائي المعتاد</option>
+              <option value="strict_no_tashkeel">مطابقة الحروف دون تشكيل (دقيقة)</option>
+              <option value="broad_hamza">توسيع مطابقة الهمزة المفردة (خيار متقدم)</option>
+            </select>
+          </label>
+          <p class="v2-precision-hint">{MATCHING_STYLE_HINTS[v2MatchingStyle]}</p>
+        </div>
+
         <div class="v2-adv-actions">
-          <button type="submit" class="ds-button ds-primary" disabled={!$v2InstallState.activeReleaseId}>
-            تطبيق البحث
-          </button>
           <button
-            type="button"
-            class="ds-button ds-secondary"
-            onclick={() => {
-              v2Surah = undefined;
-              v2Page1421h = undefined;
-              v2Juz = undefined;
-              v2PhraseId = undefined;
-              v2SajdaOnly = false;
-              v2Algo = "norm-v1";
-            }}
+            type="submit"
+            class="ds-button ds-primary"
+            disabled={!$v2InstallState.activeReleaseId}
           >
-            مسح الفلاتر
+            بحث بالخيارات المحددة
           </button>
+          {#if hasV2Filters}
+            <button
+              type="button"
+              class="ds-button ds-secondary"
+              onclick={resetV2Filters}
+            >
+              مسح الفلاتر
+            </button>
+          {/if}
         </div>
       </form>
     </details>
+
+    {#if v2PhraseId}
+      <div class="v2-active-filter-bar" role="status">
+        <span>عرض مواضع عبارة متشابهة محددة</span>
+        <button
+          type="button"
+          class="ds-chip"
+          onclick={() => {
+            v2PhraseId = undefined;
+            if (text.trim() || hasV2Filters) {
+              runV2Search();
+            } else {
+              v2Hits = [];
+              v2Total = 0;
+              v2Finished = 0;
+            }
+          }}
+        >
+          إزالة التصفية ×
+        </button>
+      </div>
+    {/if}
 
     {#if v2CopyNotice}
       <p role="status" class="ds-reading-message">{v2CopyNotice}</p>
@@ -402,23 +684,29 @@
       aria-live="polite"
       data-seq={v2Finished}
       data-count={v2Total}
+      data-match-mode={v2LastMatchMode}
+      data-profile-mode={v2LastProfileMode}
+      data-algorithm={v2LastAlgo}
     >
       {#if v2Error}
-        <p>{v2Error}</p>
+        <p class="empty-state">{v2Error}</p>
+      {:else if v2Searching && !v2Finished}
+        <p class="v2-searching-note">جارٍ البحث في الآيات…</p>
       {:else if v2Finished && v2Total > 0}
         <div class="result-count">
           <h2>{term ? "نتائج البحث عن «" + term + "»" : "نتائج البحث"}</h2>
-          <span>{digits(v2Total)} نتيجة ({v2ElapsedMs} ms)</span>
+          <span>{formatResultCount(v2Total)}</span>
         </div>
       {:else if v2Finished}
-        <div class="empty-state">لم يتم العثور على نتائج مطابقة</div>
+        <div class="empty-state">لم يتم العثور على نتائج</div>
       {/if}
     </div>
 
     <div class="results-container">
-      {#each v2Hits.slice(0, limit) as hit (hit.numberInCorpus)}
+      {#each v2Hits as hit (hit.numberInCorpus)}
         {@const isFav = $v2Personal.favoriteAyahs.includes(hit.verseKey)}
         {@const hasAudio = Boolean(resolveAyahAudioUrl(hit.numberInCorpus, $v2Media))}
+        {@const isPlayingHit = $playback.playing && $playback.key === "verse-v2-" + hit.verseKey}
         <article class="verse-card ds-result" data-verse-key={hit.verseKey}>
           <div class="ds-result-header">
             <div class="ds-result-heading">
@@ -429,44 +717,51 @@
                 الجزء {digits(hit.juz)} · الصفحة {digits(hit.page1421h)}{hit.sajdaNumber !== null ? " · سجدة" : ""}
               </span>
             </div>
-            {#if hasAudio}
+            <div class="v2-result-head-actions">
               <button
                 type="button"
-                class="verse-audio-btn ds-icon-button"
-                aria-label="استماع للآية"
-                onclick={() => playV2Hit(hit)}
+                class="ds-icon-button v2-result-icon-btn"
+                aria-label="نسخ الآية"
+                title="نسخ الآية"
+                onclick={() => void copyCanonicalHit(hit)}
               >
-                <i
-                  class={$playback.playing && $playback.key === "verse-v2-" + hit.verseKey
-                    ? "fa-pause"
-                    : "fa-play"}
-                ></i>
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <rect x="9" y="9" width="11" height="11" rx="2" />
+                  <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+                </svg>
               </button>
-            {/if}
+              <button
+                type="button"
+                class="ds-icon-button v2-result-icon-btn card-like-btn"
+                class:liked={isFav}
+                aria-pressed={isFav}
+                aria-label={isFav ? "إزالة الآية من المفضلة" : "إضافة الآية إلى المفضلة"}
+                title={isFav ? "إزالة من المفضلة" : "إضافة إلى المفضلة"}
+                onclick={() => void toggleFavoriteAyah(hit.verseKey)}
+              >
+                <i class="fa-heart"></i>
+              </button>
+              {#if hasAudio}
+                <button
+                  type="button"
+                  class="verse-audio-btn ds-icon-button"
+                  aria-label={isPlayingHit ? "إيقاف التلاوة" : "استماع للآية"}
+                  onclick={() => playV2Hit(hit)}
+                >
+                  <i class={isPlayingHit ? "fa-pause" : "fa-play"}></i>
+                </button>
+              {/if}
+            </div>
           </div>
-          <p class="verse-text v2-uthmani-result">{hit.displayText}</p>
+          <p class="verse-text v2-uthmani-result">
+            {#each highlightV2DisplayText(hit.displayText, term, {
+              profileMode: v2LastProfileMode,
+              algorithmVersion: v2LastAlgo,
+              matchMode: v2LastMatchMode,
+              legacyPlainText: hit.legacyPlainText,
+            }) as part}{#if part.kind}<mark data-match={part.kind}>{part.text}</mark>{:else}{part.text}{/if}{/each}
+          </p>
           <div class="ds-result-actions">
-            <a
-              class="ds-button ds-secondary ds-result-open"
-              href={"/verses/mushaf/#page=" + hit.page1421h + "&ayah=" + hit.verseKey}
-            >
-              في المصحف
-            </a>
-            <button
-              type="button"
-              class="ds-button ds-secondary"
-              onclick={() => void copyCanonicalHit(hit)}
-            >
-              نسخ
-            </button>
-            <button
-              type="button"
-              class="ds-button ds-secondary"
-              aria-pressed={isFav}
-              onclick={() => void toggleFavoriteAyah(hit.verseKey)}
-            >
-              {isFav ? "★ مفضلة" : "☆ مفضلة"}
-            </button>
             <button
               type="button"
               class="verse-mutashabihat-btn ds-button ds-secondary"
@@ -474,23 +769,32 @@
             >
               متشابهات
             </button>
+            <a
+              class="ds-button ds-secondary ds-result-open"
+              href={"/verses/mushaf/#page=" + hit.page1421h + "&ayah=" + hit.verseKey}
+            >
+              في المصحف
+            </a>
           </div>
         </article>
       {/each}
     </div>
 
-    {#if v2Hits.length > limit}
+    {#if v2Hits.length < v2Total}
       <button
         type="button"
         class="ds-button ds-secondary ds-more"
-        onclick={() => (limit += 12)}
+        disabled={v2LoadingMore}
+        onclick={loadMoreV2}
       >
-        المزيد من النتائج
+        {v2LoadingMore ? "جارٍ تحميل المزيد…" : "المزيد من النتائج"}
       </button>
     {/if}
   </div>
   {#if v2MutModal}{#key v2MutModal.id}<MutashabihatModal
       verseKey={v2MutModal.verseKey}
+      surahName={v2MutModal.surahName}
+      numberInSurah={v2MutModal.numberInSurah}
       page={v2MutModal.page}
       close={v2MutModal.close}
     />{/key}{/if}
@@ -671,23 +975,103 @@
 <style>
   .v2-adv-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
-    gap: 10px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
   }
-  .v2-sajda-check {
+  .v2-adv-grid .ds-label,
+  .ds-range .ds-label,
+  .v2-adv-precision .ds-label {
+    margin-block: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .v2-adv-toggles {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 20px;
+  }
+  .v2-check-label {
     display: inline-flex;
     align-items: center;
     gap: 8px;
-    margin-block: 10px;
     font-size: 14px;
+    color: var(--color-ink);
     min-height: 44px;
+    cursor: pointer;
+  }
+  .v2-check-label input {
+    width: 18px;
+    height: 18px;
+    accent-color: var(--color-primary);
+  }
+  .v2-adv-precision {
+    padding-top: 10px;
+    border-top: 1px solid var(--color-border);
+  }
+  .v2-precision-hint {
+    margin: 6px 0 0;
+    font-size: 12.5px;
+    color: var(--color-muted);
+    line-height: 1.6;
   }
   .v2-adv-actions {
     display: flex;
     flex-wrap: wrap;
+    gap: 10px;
+  }
+  .v2-active-filter-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
     gap: 8px;
+    padding: 8px 14px;
+    margin-bottom: 12px;
+    border-radius: 12px;
+    background: var(--color-raised);
+    border: 1px solid var(--color-border);
+    font-size: 13.5px;
+    color: var(--color-ink);
+  }
+  .v2-active-filter-bar .ds-chip {
+    min-width: 0;
+    min-height: 40px;
+    padding: 4px 12px;
+    font-size: 13px;
+  }
+  .v2-searching-note {
+    text-align: center;
+    padding: 20px 0;
+    color: var(--color-muted);
+    font-size: 14px;
+  }
+  .v2-result-head-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+  .v2-result-icon-btn {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 10px;
+    color: var(--color-muted);
+  }
+  .v2-result-icon-btn.liked {
+    color: var(--color-accent-ink);
   }
   .v2-uthmani-result {
-    font-family: "FathakerUthmanicHafsV22", "Amiri Quran", serif;
+    font-family: "Fathaker-UthmanicHafsV22", var(--font-quran);
+  }
+  @media (max-width: 767px) {
+    .v2-adv-grid {
+      grid-template-columns: 1fr;
+    }
+    .v2-adv-actions .ds-button {
+      flex: 1 1 auto;
+    }
   }
 </style>
