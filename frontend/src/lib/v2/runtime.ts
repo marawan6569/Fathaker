@@ -40,6 +40,7 @@ import {
   createOfflineMushafDataProvider,
   type ExtendedOfflineMushafProvider,
 } from "./mushafProvider.ts";
+import { defaultFontManager } from "../mushaf/fonts";
 
 declare const __FATHAKER_CONTENT_SCHEMA__: string;
 declare const __FATHAKER_CLIENT_MODE__: string;
@@ -126,6 +127,8 @@ export interface V2PersonalState {
   favoriteAyahs: string[];
   bookmarks: V2Bookmark[];
   readingPosition: V2ReadingPosition | null;
+  showMutashabihat: boolean;
+  fontScale: number;
 }
 
 const INITIAL_INSTALL_SNAPSHOT: InstallerSnapshot = {
@@ -166,6 +169,8 @@ export const v2Personal = writable<V2PersonalState>({
   favoriteAyahs: [],
   bookmarks: [],
   readingPosition: null,
+  showMutashabihat: false,
+  fontScale: 100,
 });
 
 let installerInstance: V2OfflineInstaller | null = null;
@@ -216,10 +221,12 @@ export async function loadLocalMedia(): Promise<LocalMediaCatalog> {
 export async function loadV2PersonalData(): Promise<V2PersonalState> {
   if (typeof indexedDB === "undefined") return get(v2Personal);
   try {
-    const [favs, bms, pos] = await Promise.all([
+    const [favs, bms, pos, showMut, scale] = await Promise.all([
       getPersonal<string[]>("favorites", V2_DB_NAME),
       getPersonal<V2Bookmark[]>("bookmarks", V2_DB_NAME),
       getPersonal<V2ReadingPosition>("readingPosition", V2_DB_NAME),
+      getPersonal<boolean>("showMutashabihat", V2_DB_NAME),
+      getPersonal<number>("fontScale", V2_DB_NAME),
     ]);
     let readingPosition = pos ?? null;
     // Non-destructive read-only fallback to legacy localStorage page if v2 position is unset (full migration is Phase 6B)
@@ -234,11 +241,14 @@ export async function loadV2PersonalData(): Promise<V2PersonalState> {
         };
       }
     }
+    const validScale = [85, 100, 115, 130, 150].includes(Number(scale)) ? Number(scale) : 100;
     const next: V2PersonalState = {
       loaded: true,
       favoriteAyahs: Array.isArray(favs) ? favs : [],
       bookmarks: Array.isArray(bms) ? bms : [],
       readingPosition,
+      showMutashabihat: Boolean(showMut),
+      fontScale: validScale,
     };
     v2Personal.set(next);
     return next;
@@ -283,6 +293,16 @@ export async function removeV2Bookmark(verseKey: string): Promise<void> {
   const nextBms = cur.bookmarks.filter((b) => b.verseKey !== verseKey);
   v2Personal.set({ ...cur, loaded: true, bookmarks: nextBms });
   await setPersonal("bookmarks", nextBms, V2_DB_NAME);
+}
+
+export async function setV2ReaderPreference(
+  key: "showMutashabihat" | "fontScale",
+  value: boolean | number,
+): Promise<void> {
+  const cur = get(v2Personal);
+  const next = { ...cur, loaded: true, [key]: value };
+  v2Personal.set(next);
+  await setPersonal(key, value, V2_DB_NAME);
 }
 
 export async function updateV2ReadingPosition(
@@ -342,6 +362,12 @@ export async function hydrateV2Provider(
     v2RadioCatalog.set(radio);
     v2Attribution.set(attr);
     v2Provider.set(next);
+    // Warm core offline fonts in the background so Search, Mutashabihat, and Mushaf
+    // render canonical Uthmanic Hafs and Digital Khatt V2 immediately without flicker.
+    const fontUrls = next.getFontAssetUrls();
+    void defaultFontManager.ensureUthmanicHafs(fontUrls).catch(() => {});
+    void defaultFontManager.ensureDigitalKhatt(fontUrls).catch(() => {});
+    void defaultFontManager.ensureHeaders(fontUrls).catch(() => {});
     return next;
   } catch {
     return null;

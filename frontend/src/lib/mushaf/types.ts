@@ -321,6 +321,10 @@ export interface MushafDataProvider {
   getPage(pageNumber: number): Promise<ReaderPageData>;
   getMutashabihatPhrase(phraseId: number): Promise<MutashabihatPhraseDetail | null>;
   getFontAssetUrls(): MushafFontAssetUrls;
+  /** Optional synchronous cache accessors to eliminate route-transition flashes once hydrated. */
+  getCachedManifest?(): ReaderManifest | null;
+  getCachedNavigation?(): ReaderNavigation | null;
+  getCachedPage?(pageNumber: number): ReaderPageData | null;
 }
 
 /**

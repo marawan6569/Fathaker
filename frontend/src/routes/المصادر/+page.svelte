@@ -6,11 +6,14 @@
     v2InstallState,
   } from "../../lib/v2/runtime";
 
+  import { digits } from "../../lib/reader";
+
   const RIGHTS_LABELS: Record<string, string> = {
     cleared_with_attribution: "مرخّص مع وجوب الإسناد",
     conditional_no_modify: "مشروط بعدم التعديل الثنائي",
     original_fathaker: "أصل مملوك لمنصة فذكر",
     unresolved_redistribution: "حقوق إعادة التوزيع غير محسومة بعد",
+    unresolved_gate: "قيد التحقق من حقوق النشر",
     private_research_only: "للبحث والتطوير الخاص فقط",
   };
 </script>
@@ -28,7 +31,7 @@
       <h2>{$v2Attribution.titleArabic}</h2>
       <p>{$v2Attribution.summaryArabic}</p>
       <p class="sources-meta">
-        إصدار حزمة المحتوى: <code>{$v2Attribution.releaseId}</code> · عدد الموارد الموثّقة: <strong>{$v2Attribution.resources.length}</strong>
+        إصدار حزمة المحتوى: <span class="sources-release-tag" dir="ltr">{$v2Attribution.releaseId}</span> · عدد الموارد الموثّقة: <strong>{digits($v2Attribution.resources.length)}</strong>
       </p>
     </section>
 
@@ -99,10 +102,24 @@
     margin: 10px 0 0;
     font-size: 13.5px;
     color: var(--color-muted);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+  }
+  .sources-release-tag {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 6px;
+    background: var(--color-raised);
+    border: 1px solid var(--color-border);
+    color: var(--color-ink);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12.5px;
   }
   .sources-grid {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
     gap: 14px;
   }
   .source-card {
@@ -113,34 +130,45 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+    min-width: 0;
+    overflow: hidden;
   }
   .source-card-head {
     display: flex;
     justify-content: space-between;
     align-items: flex-start;
-    gap: 10px;
+    flex-wrap: wrap;
+    gap: 8px 10px;
+    min-width: 0;
+  }
+  .source-card-head > div {
+    min-width: 0;
+    flex: 1 1 180px;
   }
   .source-card h3 {
     margin: 0;
     font-size: 16px;
+    overflow-wrap: break-word;
   }
   .source-sub {
     display: block;
     font-size: 12.5px;
     color: var(--color-muted);
     margin-top: 2px;
+    overflow-wrap: anywhere;
   }
   .source-badge {
     flex-shrink: 0;
     font-size: 12px;
     padding: 4px 10px;
     border-radius: 999px;
-    background: color-mix(in srgb, #b97230 16%, var(--color-raised));
+    background: var(--color-accent-soft);
     border: 1px solid var(--color-border);
-    color: var(--color-ink);
+    color: var(--color-accent-ink);
   }
   .source-badge.cleared {
-    background: color-mix(in srgb, var(--color-primary) 16%, var(--color-raised));
+    background: var(--color-success-soft);
+    color: var(--color-success);
   }
   .source-dl {
     margin: 0;
@@ -148,6 +176,7 @@
     flex-direction: column;
     gap: 8px;
     font-size: 13.5px;
+    min-width: 0;
   }
   .source-dl dt {
     color: var(--color-muted);
@@ -157,5 +186,7 @@
   .source-dl dd {
     margin: 2px 0 0;
     color: var(--color-ink);
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 </style>

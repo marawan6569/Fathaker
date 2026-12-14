@@ -636,12 +636,36 @@ export function createOfflineMushafDataProvider(
       });
     }
     const loaded = await loadedPromise;
+    loadedSync = loaded;
     cachedFontUrls = loaded.fontUrls;
     return loaded;
   }
 
+  let loadedSync: OfflineLoadedRelease | null = options.preloaded ?? null;
+
   return {
     kind: "offline-indexeddb",
+
+    getCachedManifest(): ReaderManifest | null {
+      if (!cachedManifest && loadedSync) cachedManifest = buildReaderManifest(loadedSync);
+      return cachedManifest;
+    },
+
+    getCachedNavigation(): ReaderNavigation | null {
+      if (!cachedNavigation && loadedSync) cachedNavigation = buildReaderNavigation(loadedSync);
+      return cachedNavigation;
+    },
+
+    getCachedPage(pageNumber: number): ReaderPageData | null {
+      if (!loadedSync) return null;
+      const p = Math.max(1, Math.min(loadedSync.layout.totalPages, Math.floor(pageNumber)));
+      let page = pageCache.get(p);
+      if (!page) {
+        page = reconstructReaderPage(loadedSync, p);
+        pageCache.set(p, page);
+      }
+      return page;
+    },
 
     async getManifest(): Promise<ReaderManifest> {
       const loaded = await ensureLoaded();

@@ -7,17 +7,20 @@
   import { playback, toggle, stop } from "../../../lib/playback";
   import Intro from "../../../lib/ui/Intro.svelte";
   import Similar from "../../../lib/ui/Similar.svelte";
+  import MutashabihatModal from "../../../lib/ui/MutashabihatModal.svelte";
   import "../../../lib/mushaf/mushaf.css";
   import MushafReader from "../../../lib/mushaf/components/MushafReader.svelte";
   import type {
     CanonicalReadingPosition,
     ReaderAyahMeta,
+    ReadingMode,
   } from "../../../lib/mushaf/types";
   import {
     IS_V2_PRODUCT,
     playCanonicalAyah,
     playCanonicalSurah,
     saveV2Bookmark,
+    setV2ReaderPreference,
     toggleFavoriteAyah,
     updateV2ReadingPosition,
     v2InstallState,
@@ -26,8 +29,46 @@
     v2Provider,
   } from "../../../lib/v2/runtime";
 
+  let v2Reader = $state<ReturnType<typeof MushafReader> | null>(null);
   let v2CurrentPos = $state<CanonicalReadingPosition | null>(null);
   let v2StatusMsg = $state("");
+  let v2StatusTimer: ReturnType<typeof setTimeout> | undefined;
+  let v2MutModal = $state<{
+    id: number;
+    verseKey: string;
+    surahName: string;
+    numberInSurah: number;
+    page: number;
+    initialPhraseId: number | null;
+    close: () => void;
+  }>();
+
+  function setV2Status(msg: string) {
+    v2StatusMsg = msg;
+    clearTimeout(v2StatusTimer);
+    v2StatusTimer = setTimeout(() => {
+      v2StatusMsg = "";
+    }, 3600);
+  }
+
+  function handleV2OpenMutashabihat(
+    ayah: ReaderAyahMeta,
+    pageNum: number,
+    initialPhraseId: number | null = null,
+  ) {
+    const id = ++modalSeq;
+    v2MutModal = {
+      id,
+      verseKey: ayah.verseKey,
+      surahName: ayah.surahName,
+      numberInSurah: ayah.numberInSurah,
+      page: pageNum,
+      initialPhraseId,
+      close: () => {
+        if (v2MutModal?.id === id) v2MutModal = undefined;
+      },
+    };
+  }
 
   function handleV2ThemeToggle(nextDark: boolean) {
     const val = nextDark ? "dark" : "light";
@@ -53,23 +94,34 @@
       ? pageData.ayahs.filter((a) => a.numberInCorpus >= ayah.numberInCorpus)
       : [ayah];
     playCanonicalAyah(ayah, remaining.length > 0 ? remaining : [ayah]);
-    v2StatusMsg = `تشغيل سورة ${ayah.surahName} · آية ${digits(ayah.numberInSurah)}`;
+    setV2Status(`تشغيل سورة ${ayah.surahName} · الآية ${digits(ayah.numberInSurah)}`);
   }
 
   async function handleV2SaveBookmark(pos: CanonicalReadingPosition) {
-    const surahNum = pos.verseKey ? Number(pos.verseKey.split(":")[0]) : undefined;
+    const surahNum = pos.verseKey
+      ? Number(pos.verseKey.split(":")[0])
+      : $v2Navigation?.pages[pos.page - 1]?.surahs[0];
     const surahName = surahNum
       ? $v2Navigation?.surahs.find((s) => s.number === surahNum)?.nameArabic
       : undefined;
     await saveV2Bookmark(pos, surahName);
-    v2StatusMsg = `تم حفظ العلامة المرجعية · صفحة ${digits(pos.page)}${pos.verseKey ? ` (${pos.verseKey})` : ""}`;
+    const ayahNum = pos.verseKey && pos.verseKey.includes(":")
+      ? Number(pos.verseKey.split(":")[1])
+      : 0;
+    setV2Status(
+      ayahNum > 0 && surahName
+        ? `تم حفظ الموضع · سورة ${surahName} · الآية ${digits(ayahNum)}`
+        : `تم حفظ الصفحة ${digits(pos.page)}`,
+    );
   }
 
   async function handleV2ToggleFavorite(ayah: ReaderAyahMeta) {
     const added = await toggleFavoriteAyah(ayah.verseKey);
-    v2StatusMsg = added
-      ? `تمت إضافة الآية ${ayah.verseKey} إلى المفضلة`
-      : `تمت إزالة الآية ${ayah.verseKey} من المفضلة`;
+    setV2Status(
+      added
+        ? `تمت إضافة سورة ${ayah.surahName} · الآية ${digits(ayah.numberInSurah)} إلى المفضلة`
+        : `تمت إزالة الآية من المفضلة`,
+    );
   }
 
   function handleV2PositionChange(pos: CanonicalReadingPosition) {
@@ -77,14 +129,56 @@
     void updateV2ReadingPosition(pos);
   }
 
-  let v2ActiveSurah = $derived.by(() => {
-    if (v2CurrentPos?.verseKey) {
-      const s = Number(v2CurrentPos.verseKey.split(":")[0]);
-      if (Number.isInteger(s) && s >= 1 && s <= 114) return s;
+  function handleV2RestoreBookmark(bm: { page: number; verseKey: string }) {
+    const vk = bm.verseKey.includes(":") && !bm.verseKey.startsWith("page:")
+      ? bm.verseKey
+      : null;
+    if (v2Reader) {
+      v2Reader.goToPage(bm.page, vk);
+    } else {
+      void goto("#page=" + bm.page + (vk ? "&ayah=" + vk : ""), { reset: false });
     }
-    const p = v2CurrentPos?.page ?? 1;
-    return $v2Navigation?.pages[p - 1]?.surahs[0] ?? 1;
+  }
+
+  let v2PlayingVerseKey = $derived(
+    $playback.key.startsWith("verse-v2-") ? $playback.key.slice(9) : null,
+  );
+
+  // Auto-follow active ayah recitation when playback advances to a verse on another page
+  let lastV2Track = "";
+  $effect(() => {
+    if (!IS_V2_PRODUCT) return;
+    const key = $playback.key;
+    if (key === lastV2Track) return;
+    lastV2Track = key;
+    if (!key.startsWith("verse-v2-") || !$v2Navigation) return;
+    const vk = key.slice(9);
+    const targetPage = $v2Navigation.ayahToPage[vk];
+    if (targetPage && v2CurrentPos && targetPage !== v2CurrentPos.page) {
+      v2Reader?.goToPage(targetPage, null);
+    }
   });
+
+  function v2AudioKey(e: KeyboardEvent) {
+    if (!IS_V2_PRODUCT) return;
+    if (
+      v2MutModal ||
+      e.altKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      (e.target instanceof Element &&
+        e.target.closest("input,select,textarea,summary,button,dialog"))
+    )
+      return;
+    if ($playback.key.startsWith("verse-v2-") && e.key === " ") {
+      e.preventDefault();
+      void toggle();
+      return;
+    }
+    if ($playback.key.startsWith("verse-v2-") && e.key === "Escape") {
+      stop();
+    }
+  }
   let fragment = $state("");
   function syncFragment() { fragment = location.hash; }
   afterNavigate(syncFragment);
@@ -196,65 +290,101 @@
 </script>
 
 <svelte:head><title>فذكر | المصحف الشريف</title></svelte:head>
-<svelte:window onkeydown={key} onhashchange={syncFragment} onpopstate={syncFragment} />
+<svelte:window onkeydown={(e) => { key(e); v2AudioKey(e); }} onhashchange={syncFragment} onpopstate={syncFragment} />
 {#if IS_V2_PRODUCT}
-  <div class="container brand-page mushaf-product-page" data-mushaf-schema="v2">
-    {#if $v2Provider}
-      <MushafReader
-        provider={$v2Provider}
-        initialPage={$v2Personal.readingPosition?.page ?? 1}
-        initialMode={$v2Personal.readingPosition?.mode ?? "printed"}
-        initialVerseKey={$v2Personal.readingPosition?.verseKey ?? null}
-        manageDocumentTheme={false}
-        syncUrlHash={true}
-        onThemeToggle={handleV2ThemeToggle}
-        adapters={{
-          onPositionChange: handleV2PositionChange,
-          onPlayAyah: (ayah) => void handleV2PlayAyah(ayah),
-          onSaveBookmark: (pos) => void handleV2SaveBookmark(pos),
-          onToggleFavorite: (ayah) => void handleV2ToggleFavorite(ayah),
-        }}
+  <div class="mushaf-product-wrapper" data-mushaf-schema="v2">
+    <div class="container mushaf-intro-wrap">
+      <Intro
+        eyebrow="وردك اليومي، في مساحة هادئة"
+        title="المصحف الشريف"
+        description="اقرأ بتأنٍّ، وتنقل بين السور والآيات."
       />
-      <div class="mushaf-product-bar">
-        <button
-          type="button"
-          class="ds-button ds-primary"
-          onclick={() => void playCanonicalSurah(v2ActiveSurah)}
+    </div>
+    <div class="container mushaf-product-page">
+      {#if $v2Provider}
+        <MushafReader
+          bind:this={v2Reader}
+          provider={$v2Provider}
+          variant="product"
+          initialPage={$v2Personal.readingPosition?.page ?? 1}
+          initialMode={$v2Personal.readingPosition?.mode ?? "printed"}
+          initialVerseKey={null}
+          initialShowMutashabihat={$v2Personal.showMutashabihat}
+          initialFontScale={$v2Personal.fontScale}
+          manageDocumentTheme={false}
+          syncUrlHash={true}
+          favoriteAyahs={$v2Personal.favoriteAyahs}
+          playingVerseKey={v2PlayingVerseKey}
+          isAudioPlaying={$playback.playing}
+          onThemeToggle={handleV2ThemeToggle}
+          onShowMutashabihatChange={(show) => void setV2ReaderPreference("showMutashabihat", show)}
+          onFontScaleChange={(sc) => void setV2ReaderPreference("fontScale", sc)}
+          onOpenMutashabihat={(ayah, p, pid) => handleV2OpenMutashabihat(ayah, p, pid ?? null)}
+          adapters={{
+            onPositionChange: handleV2PositionChange,
+            onPlayAyah: (ayah) => void handleV2PlayAyah(ayah),
+            onSaveBookmark: (pos) => void handleV2SaveBookmark(pos),
+            onToggleFavorite: (ayah) => void handleV2ToggleFavorite(ayah),
+          }}
         >
-          <i class="fa-play" aria-hidden="true"></i>
-          استماع للسورة
-        </button>
-        <a
-          class="ds-button ds-secondary"
-          href={"/verses/search/?surah=" + v2ActiveSurah}
-        >
-          <i class="ds-icon ds-icon-search" aria-hidden="true"></i>
-          البحث في السورة
-        </a>
-        {#if $v2Personal.bookmarks.length > 0}
-          {@const latestBm = $v2Personal.bookmarks[0]}
-          <a
-            id="restore-reading"
-            class="ds-button ds-secondary"
-            href={"/verses/mushaf/#page=" + latestBm.page + (latestBm.verseKey.includes(":") && !latestBm.verseKey.startsWith("page:") ? "&ayah=" + latestBm.verseKey : "")}
-          >
-            العلامة الأخيرة · صفحة {digits(latestBm.page)}
-          </a>
+          {#snippet productActions({ currentPage: p, currentSurahNumber: sNum, mode: activeMode, selectedAyah })}
+            <div class="ds-reader-actions mushaf-v2-actions-bar">
+              <button
+                type="button"
+                class="ds-button ds-primary"
+                onclick={() => void playCanonicalSurah(sNum)}
+              >
+                استماع للسورة
+              </button>
+              <button
+                type="button"
+                class="ds-button ds-secondary"
+                onclick={() =>
+                  void handleV2SaveBookmark({
+                    page: p,
+                    verseKey: selectedAyah?.verseKey ?? null,
+                    mode: activeMode,
+                  })}
+              >
+                حفظ الموضع
+              </button>
+              {#if $v2Personal.bookmarks.length > 0}
+                {@const latestBm = $v2Personal.bookmarks[0]}
+                <button
+                  type="button"
+                  id="restore-reading"
+                  class="ds-button ds-secondary"
+                  onclick={() => handleV2RestoreBookmark(latestBm)}
+                >
+                  العودة للموضع المحفوظ · صفحة {digits(latestBm.page)}
+                </button>
+              {/if}
+            </div>
+          {/snippet}
+        </MushafReader>
+        {#if v2StatusMsg}
+          <p role="status" class="ds-reading-message" data-testid="mushaf-v2-status">{v2StatusMsg}</p>
         {/if}
-      </div>
-      {#if v2StatusMsg}
-        <p role="status" class="ds-reading-message" data-testid="mushaf-v2-status">{v2StatusMsg}</p>
+      {:else}
+        <div class="mushaf-v2-loading-frame" role="status" aria-live="polite" data-testid="mushaf-v2-loading">
+          <p class="mushaf-v2-loading-label">جارٍ تجهيز المصحف الشريف دون اتصال…</p>
+          <p>{$v2InstallState.messageArabic}</p>
+          {#if $v2InstallState.progressPercent !== null}
+            <progress max="100" value={$v2InstallState.progressPercent} aria-label="تقدم تثبيت المصحف"></progress>
+          {/if}
+        </div>
       {/if}
-    {:else}
-      <div class="mushaf-v2-loading-frame" role="status" aria-live="polite" data-testid="mushaf-v2-loading">
-        <p class="mushaf-v2-loading-label">جارٍ تجهيز المصحف الشريف (طبعة ١٤٢١هـ) دون اتصال…</p>
-        <p>{$v2InstallState.messageArabic}</p>
-        {#if $v2InstallState.progressPercent !== null}
-          <progress max="100" value={$v2InstallState.progressPercent} aria-label="تقدم تثبيت المصحف"></progress>
-        {/if}
-      </div>
-    {/if}
+    </div>
   </div>
+  {#if v2MutModal}{#key v2MutModal.id}<MutashabihatModal
+      verseKey={v2MutModal.verseKey}
+      surahName={v2MutModal.surahName}
+      numberInSurah={v2MutModal.numberInSurah}
+      page={v2MutModal.page}
+      initialPhraseId={v2MutModal.initialPhraseId}
+      onNavigate={(p, vk) => v2Reader?.goToPage(p, vk)}
+      close={v2MutModal.close}
+    />{/key}{/if}
 {:else}
 <div class="mushaf-wrapper" class:mutashabihat-enabled={show}>
   <div class="container mushaf-intro-wrap">
@@ -462,22 +592,19 @@
 {/if}
 
 <style>
+  .mushaf-product-wrapper {
+    padding-block: 16px 24px;
+  }
   .mushaf-product-page {
-    padding-block: 12px 28px;
+    padding-block: 0 12px;
   }
-  .mushaf-product-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: center;
-    gap: 10px;
-    margin-top: 14px;
+  .mushaf-v2-actions-bar {
+    margin-inline: auto;
+    padding-inline: 0;
   }
-  .mushaf-product-bar .ds-button {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    min-height: 44px;
-    text-decoration: none;
+  @media (max-width: 767px) {
+    .mushaf-product-wrapper {
+      padding-block: 8px 16px;
+    }
   }
 </style>

@@ -31,6 +31,30 @@
     void navigator.storage?.estimate().then((s) => (used = Math.round((s.usage ?? 0) / 1048576)));
     return () => window.removeEventListener("storage", syncTheme);
   });
+  function formatBookmarkLabel(bm: { verseKey: string; page: number; surahName?: string }): string {
+    if (bm.verseKey.includes(":") && !bm.verseKey.startsWith("page:")) {
+      const [sPart, aPart] = bm.verseKey.split(":");
+      const sNum = Number(sPart);
+      const aNum = Number(aPart);
+      const sName = bm.surahName || $v2Navigation?.surahs.find((s) => s.number === sNum)?.nameArabic;
+      if (sName && Number.isInteger(aNum) && aNum > 0) {
+        return `سورة ${sName} · الآية ${digits(aNum)} · صفحة ${digits(bm.page)}`;
+      }
+    }
+    return bm.surahName ? `سورة ${bm.surahName} · صفحة ${digits(bm.page)}` : `صفحة ${digits(bm.page)}`;
+  }
+
+  function formatFavoriteLabel(vk: string, pageNum: number): string {
+    const [sPart, aPart] = vk.split(":");
+    const sNum = Number(sPart);
+    const aNum = Number(aPart);
+    const sName = $v2Navigation?.surahs.find((s) => s.number === sNum)?.nameArabic;
+    if (sName && Number.isInteger(aNum) && aNum > 0) {
+      return `سورة ${sName} · الآية ${digits(aNum)} · صفحة ${digits(pageNum)}`;
+    }
+    return `صفحة ${digits(pageNum)}`;
+  }
+
   function changeTheme(value: string) {
     theme = value;
     localStorage.setItem("fathaker-theme", value);
@@ -106,7 +130,7 @@
               <a
                 href={"/verses/mushaf/#page=" + bm.page + (bm.verseKey.includes(":") && !bm.verseKey.startsWith("page:") ? "&ayah=" + bm.verseKey : "")}
               >
-                {bm.surahName ? `سورة ${bm.surahName} · ` : ""}صفحة {digits(bm.page)} ({bm.verseKey})
+                {formatBookmarkLabel(bm)}
               </a>
               <button
                 type="button"
@@ -132,11 +156,9 @@
         <ul class="saved-items-list">
           {#each $v2Personal.favoriteAyahs as vk (vk)}
             {@const p = $v2Navigation?.ayahToPage[vk] ?? 1}
-            {@const sNum = Number(vk.split(":")[0])}
-            {@const sName = $v2Navigation?.surahs.find((s) => s.number === sNum)?.nameArabic}
             <li class="saved-item-row">
               <a href={"/verses/mushaf/#page=" + p + "&ayah=" + vk}>
-                {sName ? `سورة ${sName} · ` : ""}{vk} (صفحة {digits(p)})
+                {formatFavoriteLabel(vk, p)}
               </a>
               <button
                 type="button"

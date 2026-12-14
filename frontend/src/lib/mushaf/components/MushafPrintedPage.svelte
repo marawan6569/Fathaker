@@ -22,9 +22,11 @@
     headerFontReady: boolean;
     hafsFontReady?: boolean;
     juzFontReady: boolean;
+    variant?: "harness" | "product";
     enableJalt?: boolean;
     showMutashabihat?: boolean;
     selectedVerseKey?: string | null;
+    playingVerseKey?: string | null;
     selectedTokenGlobalIndex?: number | null;
     activePhraseId?: number | null;
     onSelectToken?: (token: ReaderToken) => void;
@@ -40,9 +42,11 @@
     headerFontReady,
     hafsFontReady = false,
     juzFontReady,
+    variant = "harness",
     enableJalt = true,
     showMutashabihat = true,
     selectedVerseKey = null,
+    playingVerseKey = null,
     selectedTokenGlobalIndex = null,
     activePhraseId = null,
     onSelectToken,
@@ -356,6 +360,7 @@
               {@const isUnverifiedPreview =
                 isHighlighted && mutSpans.every((s) => !s.isApproved)}
               {@const isSelectedAyah = selectedVerseKey === tok.vk}
+              {@const isPlayingAyah = playingVerseKey === tok.vk}
               {@const isSelectedToken = selectedTokenGlobalIndex === tok.g}
               {#if tok.k === "w"}
                 <span
@@ -363,6 +368,7 @@
                   tabindex="0"
                   class="mushaf-v2-word"
                   class:is-selected-ayah={isSelectedAyah}
+                  class:is-playing-ayah={isPlayingAyah}
                   class:is-selected-word={isSelectedToken}
                   class:is-mut={isHighlighted}
                   class:is-mut-overlap={isOverlap}
@@ -395,17 +401,21 @@
     </div>
   {/if}
 
-  <footer class="mushaf-v2-page-footer">
-    <span class="mushaf-v2-footer-edition">
-      {renderer === "qpc_v2_research"
-        ? "QPC V2 (مقارنة بحثية خاصة)"
-        : "الطبعة المدنية ١٤٢١هـ · Digital Khatt V2"}
-    </span>
+  <footer class="mushaf-v2-page-footer" class:is-product={variant === "product"}>
+    {#if variant === "harness"}
+      <span class="mushaf-v2-footer-edition">
+        {renderer === "qpc_v2_research"
+          ? "QPC V2 (مقارنة بحثية خاصة)"
+          : "الطبعة المدنية ١٤٢١هـ · Digital Khatt V2"}
+      </span>
+    {/if}
     <span class="mushaf-v2-footer-page-num" aria-label={`رقم الصفحة ${toArabicDigits(pageData.page)}`}>
       {toArabicDigits(pageData.page)}
     </span>
-    <span class="mushaf-v2-footer-lines">
-      {toArabicDigits(pageData.lineCount)} أسطر
-    </span>
+    {#if variant === "harness"}
+      <span class="mushaf-v2-footer-lines">
+        {toArabicDigits(pageData.lineCount)} أسطر
+      </span>
+    {/if}
   </footer>
 </article>

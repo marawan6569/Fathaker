@@ -10,8 +10,10 @@
     navigation: ReaderNavigation;
     currentPage: number;
     currentSurahNumber: number;
+    currentJuz?: number;
     mode: ReadingMode;
     printedRenderer: PrintedRendererKind;
+    variant?: "harness" | "product";
     allowQpcResearch?: boolean;
     showMutashabihat: boolean;
     fontScale: number;
@@ -36,8 +38,10 @@
     navigation,
     currentPage,
     currentSurahNumber,
+    currentJuz = 1,
     mode,
     printedRenderer,
+    variant = "harness",
     allowQpcResearch = false,
     showMutashabihat,
     fontScale,
@@ -56,6 +60,7 @@
   }: Props = $props();
 
   let divisionDialogEl = $state<HTMLDialogElement | null>(null);
+  let divisionOpener: HTMLElement | null = null;
   let activeDivisionTab = $state<"juz" | "hizb" | "rub" | "manzil" | "ruku" | "sajda">("juz");
   let ayahJumpSurah = $state(1);
   let ayahJumpNum = $state(1);
@@ -64,19 +69,39 @@
     ayahJumpSurah = currentSurahNumber;
   });
 
+  let currentSurahMeta = $derived(
+    navigation.surahs.find((s) => s.number === currentSurahNumber) ?? navigation.surahs[0],
+  );
+
   let selectedSurahMeta = $derived(
     navigation.surahs.find((s) => s.number === ayahJumpSurah) ?? navigation.surahs[0],
   );
 
+  function formatAyahRefArabic(surahName: string, verseKey: string): string {
+    const ayahNum = Number(verseKey.split(":")[1]);
+    return Number.isInteger(ayahNum) && ayahNum > 0
+      ? `سورة ${surahName} · آية ${toArabicDigits(ayahNum)}`
+      : `سورة ${surahName}`;
+  }
+
   function openDivisionDialog() {
     if (!divisionDialogEl) return;
     if (!divisionDialogEl.open) {
+      divisionOpener =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
       divisionDialogEl.showModal();
+      divisionDialogEl.focus({ preventScroll: true });
     }
   }
 
   function closeDivisionDialog() {
     divisionDialogEl?.close();
+  }
+
+  function handleDialogClose() {
+    if (!document.querySelector("dialog[open]") && divisionOpener?.isConnected) {
+      divisionOpener.focus({ preventScroll: true });
+    }
   }
 
   function handleDialogBackdropClick(event: MouseEvent) {
@@ -99,6 +124,134 @@
   }
 </script>
 
+{#if variant === "product"}
+  <div class="ds-reader-toolbar mushaf-v2-product-toolbar" role="navigation" aria-label="التنقل في المصحف">
+    <details class="ds-reader-surah">
+      <summary class="ds-chip">
+        <span>{currentSurahMeta?.nameArabic ?? "السورة"}</span>
+        <i class="fa-chevron-down" aria-hidden="true"></i>
+      </summary>
+      <div class="ds-popover">
+        <label for="mushaf-v2-surah-select" class="ds-label">انتقل إلى سورة</label>
+        <select
+          id="mushaf-v2-surah-select"
+          class="ds-select"
+          value={currentSurahNumber}
+          onchange={(e) => {
+            onGoSurah(Number(e.currentTarget.value));
+            e.currentTarget.closest("details")!.open = false;
+          }}
+        >
+          {#each navigation.surahs as s (s.number)}
+            <option value={s.number}>{toArabicDigits(s.number)}. {s.nameArabic}</option>
+          {/each}
+        </select>
+      </div>
+    </details>
+
+    <label class="ds-chip ds-page-field" for="mushaf-v2-page-input">
+      <span class="ds-page-label">الصفحة</span>
+      <input
+        id="mushaf-v2-page-input"
+        aria-label="رقم صفحة المصحف"
+        type="number"
+        min="1"
+        max={navigation.totalPages}
+        value={currentPage}
+        onchange={(e) => {
+          const val = Number(e.currentTarget.value);
+          if (Number.isInteger(val) && val >= 1 && val <= navigation.totalPages) {
+            onGoPage(val);
+          } else {
+            e.currentTarget.value = String(currentPage);
+          }
+        }}
+      />
+    </label>
+
+    <button
+      type="button"
+      class="ds-chip mushaf-v2-div-trigger"
+      aria-haspopup="dialog"
+      aria-label={`الجزء ${toArabicDigits(currentJuz)} — فتح فهرس الأجزاء والأرباع والآيات`}
+      title="الأجزاء والأرباع والانتقال لآية"
+      onclick={openDivisionDialog}
+    >
+      <span>الجزء {toArabicDigits(currentJuz)}</span>
+      <i class="fa-chevron-down" aria-hidden="true"></i>
+    </button>
+
+    <details class="ds-reader-settings">
+      <summary class="ds-icon-button" aria-label="إعدادات القراءة" title="إعدادات القراءة">
+        <i class="ds-icon ds-icon-settings"></i>
+      </summary>
+      <div class="ds-popover mushaf-v2-settings-popover">
+        <div class="mushaf-v2-setting-block">
+          <span class="ds-label">وضع القراءة</span>
+          <div class="ds-segmented mushaf-v2-mode-segmented" role="group" aria-label="وضع القراءة">
+            <button
+              type="button"
+              class="ds-segmented-btn"
+              class:active={mode === "printed"}
+              aria-pressed={mode === "printed"}
+              data-mode-choice="printed"
+              onclick={() => onChangeMode("printed")}
+            >
+              المطبوع
+            </button>
+            <button
+              type="button"
+              class="ds-segmented-btn"
+              class:active={mode === "flexible"}
+              aria-pressed={mode === "flexible"}
+              data-mode-choice="flexible"
+              onclick={() => onChangeMode("flexible")}
+            >
+              المرن
+            </button>
+          </div>
+        </div>
+
+        {#if mode === "flexible"}
+          <label class="ds-label" for="mushaf-v2-font-scale">
+            حجم خط المصحف
+            <select
+              id="mushaf-v2-font-scale"
+              class="ds-select"
+              value={fontScale}
+              onchange={(e) => onChangeFontScale(Number(e.currentTarget.value))}
+            >
+              {#each [85, 100, 115, 130, 150] as sc (sc)}
+                <option value={sc}>{toArabicDigits(sc)}٪</option>
+              {/each}
+            </select>
+          </label>
+        {/if}
+
+        <button
+          type="button"
+          class="ds-button ds-secondary"
+          aria-pressed={showMutashabihat}
+          onclick={onToggleMutashabihat}
+        >
+          {showMutashabihat ? "إخفاء المتشابهات" : "إظهار المتشابهات"}
+        </button>
+
+        <button
+          type="button"
+          class="ds-button ds-secondary"
+          onclick={(e) => {
+            const det = e.currentTarget.closest("details");
+            if (det) det.open = false;
+            openDivisionDialog();
+          }}
+        >
+          الأجزاء والأرباع والآيات
+        </button>
+      </div>
+    </details>
+  </div>
+{:else}
 <nav class="mushaf-v2-toolbar" aria-label="التحكم في القراءة والتنقل">
   <div class="mushaf-v2-toolbar-row">
     <!-- Reading mode switcher -->
@@ -240,7 +393,7 @@
   </div>
 </nav>
 
-<!-- RTL Bottom Page Stepper (Right = Previous, Left = Next — natural Arabic book flow) -->
+<!-- RTL Page Stepper (Harness mode only; product mode renders bottom .ds-page-navigation) -->
 <div class="mushaf-v2-stepper" role="navigation" aria-label="التنقل بين الصفحات">
   <button
     type="button"
@@ -268,24 +421,27 @@
     <span aria-hidden="true">←</span>
   </button>
 </div>
+{/if}
 
 <!-- Native Modal Dialog for Canonical Divisions & Ayah Jump -->
 <dialog
   bind:this={divisionDialogEl}
   class="mushaf-v2-dialog"
+  tabindex="-1"
   aria-labelledby="mushaf-v2-div-title"
   dir="rtl"
+  onclose={handleDialogClose}
   onclick={handleDialogBackdropClick}
 >
   <div class="mushaf-v2-dialog-head">
-    <h1 id="mushaf-v2-div-title">التنقل في المصحف الشريف (طبعة ١٤٢١هـ)</h1>
+    <h2 id="mushaf-v2-div-title">التنقل في المصحف الشريف</h2>
     <button
       type="button"
       class="mushaf-v2-icon-close"
       aria-label="إغلاق نافذة التنقل"
       onclick={closeDivisionDialog}
     >
-      ✕
+      <i class="fa-times" aria-hidden="true"></i>
     </button>
   </div>
 
@@ -361,7 +517,7 @@
           class="mushaf-v2-div-item"
           onclick={() => pickDivision("sajda", sj.number)}
         >
-          <strong>سجدة {toArabicDigits(sj.number)} · {sj.surahName} ({sj.verseKey})</strong>
+          <strong>سجدة {toArabicDigits(sj.number)} · {formatAyahRefArabic(sj.surahName, sj.verseKey)}</strong>
           <span>صفحة {toArabicDigits(sj.page)} · {sj.sajdaType === "obligatory" ? "واجبة" : "مستحبة"}</span>
         </button>
       {/each}
@@ -382,7 +538,7 @@
                   : activeDivisionTab === "manzil"
                     ? `المنزل ${toArabicDigits(item.number)}`
                     : `الركوع ${toArabicDigits(item.number)}`}
-            · {item.surahName} ({item.firstVerseKey})
+            · {formatAyahRefArabic(item.surahName, item.firstVerseKey)}
           </strong>
           <span>صفحة {toArabicDigits(item.page)} · {toArabicDigits(item.versesCount)} آية</span>
         </button>

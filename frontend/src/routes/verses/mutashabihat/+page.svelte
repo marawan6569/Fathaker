@@ -73,6 +73,24 @@
     });
   });
 
+  function formatSourceRef(surahName: string, verseKey: string): string {
+    const aNum = Number(verseKey.split(":")[1]);
+    return Number.isInteger(aNum) && aNum > 0
+      ? `سورة ${surahName} · الآية ${digits(aNum)}`
+      : `سورة ${surahName}`;
+  }
+
+  function formatDetailRef(detail: MutashabihatPhraseDetail): string {
+    const [sPart, aPart] = detail.sourceVerseKey.split(":");
+    const sNum = Number(sPart);
+    const aNum = Number(aPart);
+    const sName = $v2Navigation?.surahs.find((s) => s.number === sNum)?.nameArabic;
+    if (sName && Number.isInteger(aNum) && aNum > 0) {
+      return `سورة ${sName} · الآية ${digits(aNum)}`;
+    }
+    return `عبارة ${digits(detail.phraseId)}`;
+  }
+
   let isPendingApproval = $derived(
     $v2InstallState.mutashabihatStatus === "empty_pending_scholarly_approval" ||
       (!loading && loadedRelease !== "" && phrasesList.length === 0),
@@ -84,7 +102,7 @@
   <Intro
     eyebrow="تأمل وتدبّر أوجه التشابه اللفظي"
     title="المتشابهات القرآنية"
-    description="استعرض العبارات المتشابهة ومواضعها في المصحف الشريف (طبعة ١٤٢١هـ)."
+    description="استعرض العبارات المتشابهة ومواضعها في المصحف الشريف."
   />
 
   {#if !IS_V2_PRODUCT}
@@ -137,7 +155,7 @@
                 onclick={() => void openPhrase(item.phraseId)}
               >
                 <span class="mut-list-title">
-                  <strong>عبارة #{digits(item.phraseId)}</strong> · سورة {item.surahName} ({item.sourceVerseKey})
+                  <strong>{formatSourceRef(item.surahName, item.sourceVerseKey)}</strong>
                 </span>
                 <span class="mut-list-meta">
                   {digits(item.occurrencesCount)} موضع · صفحة {digits(item.sourcePage)}
@@ -151,7 +169,7 @@
       <section class="mut-detail-pane" aria-label="تفاصيل المتشابهة" data-testid="mut-detail-pane">
         {#if selectedDetail}
           <div class="mut-detail-head">
-            <h2>عبارة #{digits(selectedDetail.phraseId)} · {selectedDetail.sourceVerseKey}</h2>
+            <h2>{formatDetailRef(selectedDetail)}</h2>
             <div class="mut-detail-meta">
               <span>المواضع: <strong>{digits(selectedDetail.occurrencesCount)}</strong></span>
               <span>السور: <strong>{digits(selectedDetail.surahsCount)}</strong></span>
@@ -312,14 +330,14 @@
     font-size: 13px;
   }
   .mut-occ-ayah {
-    font-family: "FathakerUthmanicHafsV22", "Amiri Quran", serif;
-    font-size: 21px;
-    line-height: 2;
+    font-family: "Fathaker-UthmanicHafsV22", var(--font-quran);
+    font-size: 24px;
+    line-height: 2.1;
     margin: 0 0 10px;
   }
   .mut-occ-ayah mark {
-    background: rgba(185, 114, 48, 0.22);
-    color: inherit;
+    background: var(--color-accent-soft);
+    color: var(--color-accent-ink);
     padding: 0 4px;
     border-radius: 4px;
   }

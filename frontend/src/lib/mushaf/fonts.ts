@@ -160,6 +160,22 @@ export class MushafFontManager {
     return state;
   }
 
+  getLoadedState(family: string): FontReadinessState | null {
+    const cached = this.loaded.get(family);
+    if (!cached) return null;
+    return {
+      status: "ready",
+      family,
+      errorMessage: null,
+      loadMs: cached.loadMs,
+      pageBoundPage: cached.pageBoundPage ?? null,
+    };
+  }
+
+  isLoaded(family: string): boolean {
+    return this.loaded.has(family);
+  }
+
   resetForTesting(): void {
     this.loaded.clear();
     this.inFlight.clear();

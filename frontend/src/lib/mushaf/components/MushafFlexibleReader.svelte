@@ -18,9 +18,11 @@
     navigation?: ReaderNavigation | null;
     fontState: FontReadinessState;
     headerFontReady: boolean;
+    variant?: "harness" | "product";
     fontScale?: number;
     showMutashabihat?: boolean;
     selectedVerseKey?: string | null;
+    playingVerseKey?: string | null;
     selectedTokenGlobalIndex?: number | null;
     activePhraseId?: number | null;
     onSelectToken?: (token: ReaderToken) => void;
@@ -32,9 +34,11 @@
     navigation = null,
     fontState,
     headerFontReady,
+    variant = "harness",
     fontScale = 100,
     showMutashabihat = true,
     selectedVerseKey = null,
+    playingVerseKey = null,
     selectedTokenGlobalIndex = null,
     activePhraseId = null,
     onSelectToken,
@@ -100,7 +104,7 @@
   oncopy={handleCopy}
 >
   <header class="mushaf-v2-flex-meta">
-    <span>وضع القراءة المرنة (KFGQPC Hafs Unicode)</span>
+    <span>{variant === "product" ? "القراءة المرنة" : "وضع القراءة المرنة (KFGQPC Hafs Unicode)"}</span>
     <span>
       صفحة {toArabicDigits(pageData.page)}
       {#if pageData.juz} · الجزء {toArabicDigits(pageData.juz)}{/if}
@@ -147,6 +151,7 @@
         <span
           class="mushaf-v2-flex-ayah"
           class:is-selected-ayah={selectedVerseKey === block.ayah.verseKey}
+          class:is-playing-ayah={playingVerseKey === block.ayah.verseKey}
           id={`flex-ayah-${block.ayah.verseKey.replace(":", "-")}`}
           data-verse-key={block.ayah.verseKey}
           data-legacy-verse-pk={block.ayah.legacyVersePk ?? ""}
