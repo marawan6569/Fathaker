@@ -30,6 +30,7 @@ import {
   reconstructReaderPage,
 } from "../src/lib/v2/mushafProvider.ts";
 import {
+  highlightV2DisplayText,
   normalizeUthmaniFolded,
   normalizeUthmaniNoTashkeel,
   searchV2Corpus,
@@ -406,12 +407,69 @@ test("v2 offline provider & search reconstruct exact canonical identities, pages
   assert.equal(phDetail.sourceText, "بِسْمِ ٱللَّهِ");
   assert.equal(phDetail.occurrences[1].matchText, "ٱلْحَمْدُ لِلَّهِ");
 
-  // Search tests
-  const resText = searchV2Corpus({ releaseId: manifest.releaseId, core, hafs, search: searchPack, mutashabihat, indexes }, { text: "الحمد" });
+  // Search tests (contains, prefix, suffix, exact, cross-ayah rejection, offset pagination, highlighting)
+  const ds = { releaseId: manifest.releaseId, core, hafs, search: searchPack, mutashabihat, indexes };
+  const resText = searchV2Corpus(ds, { text: "الحمد" });
   assert.deepEqual(resText.allNumberInCorpus, [2]);
-  const resPage = searchV2Corpus({ releaseId: manifest.releaseId, core, hafs, search: searchPack, mutashabihat, indexes }, { page1421h: 1 });
+  assert.equal(resText.matchMode, "contains");
+  assert.equal(resText.algorithmVersion, "norm-v1");
+
+  // Prefix (starts with complete ayah) vs mid-ayah word
+  const resPrefixMatch = searchV2Corpus(ds, { text: "بسم", matchMode: "prefix" });
+  assert.deepEqual(resPrefixMatch.allNumberInCorpus, [1]);
+  const resPrefixNonStart = searchV2Corpus(ds, { text: "الله", matchMode: "prefix" });
+  assert.deepEqual(resPrefixNonStart.allNumberInCorpus, []);
+
+  // Suffix (ends with complete ayah) vs start-of-ayah word
+  const resSuffixMatch = searchV2Corpus(ds, { text: "الحمد لله", matchMode: "suffix" });
+  assert.deepEqual(resSuffixMatch.allNumberInCorpus, [2]);
+  const resSuffixAllah = searchV2Corpus(ds, { text: "الله", matchMode: "suffix" });
+  assert.deepEqual(resSuffixAllah.allNumberInCorpus, [1]);
+  const resSuffixNonEnd = searchV2Corpus(ds, { text: "الحمد", matchMode: "suffix" });
+  assert.deepEqual(resSuffixNonEnd.allNumberInCorpus, []);
+
+  // Exact (whole-ayah) matching
+  const resExactHit = searchV2Corpus(ds, { text: "بسم الله", matchMode: "exact" });
+  assert.deepEqual(resExactHit.allNumberInCorpus, [1]);
+  const resExactPartial = searchV2Corpus(ds, { text: "بسم", matchMode: "exact" });
+  assert.deepEqual(resExactPartial.allNumberInCorpus, []);
+
+  // No cross-ayah matching (last word of ayah 1 + first word of ayah 2)
+  const resCrossAyah = searchV2Corpus(ds, { text: "الله الحمد", matchMode: "contains" });
+  assert.deepEqual(resCrossAyah.allNumberInCorpus, []);
+
+  // Pagination offset + limit
+  const resPageAll = searchV2Corpus(ds, { page1421h: 1, offset: 0, limit: 1 });
+  assert.equal(resPageAll.total, 2);
+  assert.equal(resPageAll.hits.length, 1);
+  assert.equal(resPageAll.hits[0].verseKey, "1:1");
+  const resPageNext = searchV2Corpus(ds, { page1421h: 1, offset: 1, limit: 1 });
+  assert.equal(resPageNext.total, 2);
+  assert.equal(resPageNext.hits.length, 1);
+  assert.equal(resPageNext.hits[0].verseKey, "1:2");
+
+  // Highlighting preserves canonical displayText byte-for-byte across all match modes
+  const sampleDisplay = resPageAll.hits[0].displayText; // "بِسْمِ ٱللَّهِ"
+  for (const [q, mode, expectedMarked] of [
+    ["بسم", "prefix", "بِسْمِ"],
+    ["الله", "suffix", "ٱللَّهِ"],
+    ["بسم الله", "exact", "بِسْمِ ٱللَّهِ"],
+    ["بِسْمِ", "contains", "بِسْمِ"],
+  ]) {
+    const parts = highlightV2DisplayText(sampleDisplay, q, { matchMode: mode });
+    assert.equal(parts.map((p) => p.text).join(""), sampleDisplay, `Byte-faithful displayText broken for ${mode}`);
+    const marked = parts.filter((p) => p.kind).map((p) => p.text).join(" ");
+    assert.equal(marked, expectedMarked, `Unexpected highlight for mode=${mode}, q=${q}`);
+  }
+
+  // Synchronous cached provider methods eliminate route-transition flashes once loaded
+  assert.equal(provider.getCachedManifest()?.corpusCode, manifest.corpusCode);
+  assert.equal(provider.getCachedNavigation()?.totalPages, 1);
+  assert.equal(provider.getCachedPage(1)?.page, 1);
+
+  const resPage = searchV2Corpus(ds, { page1421h: 1 });
   assert.deepEqual(resPage.allNumberInCorpus, [1, 2]);
-  const resPhrase = searchV2Corpus({ releaseId: manifest.releaseId, core, hafs, search: searchPack, mutashabihat, indexes }, { phraseId: 50 });
+  const resPhrase = searchV2Corpus(ds, { phraseId: 50 });
   assert.deepEqual(resPhrase.allNumberInCorpus, [1, 2]);
 });
 
@@ -573,6 +631,93 @@ if (repoDir && fs.existsSync(repoDir)) {
       );
       assert.equal(pubPhraseRes.total, 0);
       assert.equal(pubPhraseRes.mutashabihatStatus, "empty_pending_scholarly_approval");
+
+      // Independently established full-Quran feature regression assertions for restored match modes (norm-v1 default):
+      // 1. Contains: "الحمد لله" -> 23 ayahs (identical with/without diacritics)
+      const qContainsPlain = searchV2Corpus(searchDs, { text: "الحمد لله", matchMode: "contains", limit: 100 });
+      const qContainsTashkeel = searchV2Corpus(searchDs, { text: "ٱلْحَمْدُ لِلَّهِ", matchMode: "contains", limit: 100 });
+      assert.equal(qContainsPlain.total, 23);
+      assert.deepEqual(qContainsTashkeel.allNumberInCorpus, qContainsPlain.allNumberInCorpus);
+      assert.equal(qContainsPlain.algorithmVersion, "norm-v1");
+
+      // 2. Starts-with (prefix) against complete ayah text:
+      //    - "الحمد لله" starts exactly 6 ayahs: 1:2, 6:1, 14:39, 18:1, 34:1, 35:1 (NOT 10:10 or 39:75 where it appears later!)
+      const qPrefixAlhamd = searchV2Corpus(searchDs, { text: "الحمد لله", matchMode: "prefix", limit: 50 });
+      assert.deepEqual(
+        qPrefixAlhamd.hits.map((h) => h.verseKey),
+        ["1:2", "6:1", "14:39", "18:1", "34:1", "35:1"],
+      );
+      //    - "بسم الله" starts ONLY 1:1 (NOT 27:30!)
+      const qPrefixBasm = searchV2Corpus(searchDs, { text: "بسم الله", matchMode: "prefix", limit: 50 });
+      assert.deepEqual(qPrefixBasm.hits.map((h) => h.verseKey), ["1:1"]);
+
+      // 3. Ends-with (suffix) against complete ayah text:
+      //    - "الرحيم" ends exactly 33 ayahs (starting with 1:1, 1:3, 2:37...)
+      const qSuffixRahim = searchV2Corpus(searchDs, { text: "الرحيم", matchMode: "suffix", limit: 100 });
+      assert.equal(qSuffixRahim.total, 33);
+      assert.equal(qSuffixRahim.hits[0].verseKey, "1:1");
+      assert.equal(qSuffixRahim.hits[1].verseKey, "1:3");
+      //    - "الرحمن" appears mid-ayah in 1:1 and 1:3, so suffix MUST NOT match 1:1 or 1:3
+      const qSuffixRahman = searchV2Corpus(searchDs, { text: "الرحمن", matchMode: "suffix", limit: 100 });
+      assert.ok(!qSuffixRahman.hits.some((h) => h.verseKey === "1:1" || h.verseKey === "1:3"), "Suffix must not match mid-ayah الرحمن in 1:1/1:3");
+
+      // 4. Whole-ayah (exact) matching:
+      //    - "قل هو الله أحد" and "قل هو الله احد" both match ONLY 112:1
+      const qExactIkhlas1 = searchV2Corpus(searchDs, { text: "قل هو الله أحد", matchMode: "exact", limit: 10 });
+      const qExactIkhlas2 = searchV2Corpus(searchDs, { text: "قل هو الله احد", matchMode: "exact", limit: 10 });
+      assert.deepEqual(qExactIkhlas1.hits.map((h) => h.verseKey), ["112:1"]);
+      assert.deepEqual(qExactIkhlas2.hits.map((h) => h.verseKey), ["112:1"]);
+      //    - "الحمد لله" exact matches 0 ayahs (not a complete ayah)
+      assert.equal(searchV2Corpus(searchDs, { text: "الحمد لله", matchMode: "exact" }).total, 0);
+
+      // 5. Zero cross-ayah matches (end of 1:1 + start of 1:2)
+      assert.equal(searchV2Corpus(searchDs, { text: "الرحيم الحمد", matchMode: "contains" }).total, 0);
+
+      // 6. Combined filters + canonical ascending ordering
+      const qJuz30Sajda = searchV2Corpus(searchDs, { juz: 30, sajdaOnly: true, limit: 20 });
+      assert.deepEqual(qJuz30Sajda.hits.map((h) => h.verseKey), ["84:21", "96:19"]);
+      const qFatihaRange = searchV2Corpus(searchDs, { ayahRange: [1, 7], limit: 20 });
+      assert.equal(qFatihaRange.total, 7);
+      assert.equal(qFatihaRange.hits[0].verseKey, "1:1");
+      assert.equal(qFatihaRange.hits[6].verseKey, "1:7");
+      const qBaqarahPrefix = searchV2Corpus(searchDs, { surah: 2, text: "يا أيها الذين آمنوا", matchMode: "prefix", limit: 50 });
+      assert.equal(qBaqarahPrefix.total, 0); // Uthmani spells يَٰٓأَيُّهَا -> يايها without space
+      const qBaqarahPrefixNorm = searchV2Corpus(searchDs, { surah: 2, text: "الذين", matchMode: "prefix", limit: 50 });
+      assert.ok(qBaqarahPrefixNorm.total >= 5);
+      assert.ok(qBaqarahPrefixNorm.hits.every((h) => h.surahNumber === 2));
+
+      // 7. Pagination beyond 120 hits (canonical order preserved)
+      const qAllahP1 = searchV2Corpus(searchDs, { text: "الله", matchMode: "contains", offset: 0, limit: 12 });
+      const qAllahP15 = searchV2Corpus(searchDs, { text: "الله", matchMode: "contains", offset: 150, limit: 12 });
+      assert.ok(qAllahP1.total > 1500, `Expected >1500 distinct ayahs containing الله, got ${qAllahP1.total}`);
+      assert.equal(qAllahP15.hits.length, 12);
+      assert.equal(qAllahP15.hits[0].numberInCorpus, qAllahP1.allNumberInCorpus[150]);
+
+      // 8. Highlighting preserves canonical displayText byte-for-byte on real Quran hits
+      for (const hit of qContainsPlain.hits.slice(0, 10)) {
+        const parts = highlightV2DisplayText(hit.displayText, "الحمد لله", {
+          profileMode: "uthmani_folded",
+          algorithmVersion: "norm-v1",
+          matchMode: "contains",
+        });
+        assert.equal(parts.map((p) => p.text).join(""), hit.displayText);
+        assert.ok(parts.some((p) => p.kind !== ""), `Expected highlight on ${hit.verseKey}`);
+      }
+      // Also verify legacy_compat Imla'i "الصلاة" highlights canonical Uthmani displayText without mutating it
+      const qImlaeiSalat = searchV2Corpus(searchDs, {
+        text: "الصلاة",
+        profileMode: "legacy_compat",
+        matchMode: "contains",
+        limit: 5,
+      });
+      assert.equal(qImlaeiSalat.total, 61);
+      const salatParts = highlightV2DisplayText(qImlaeiSalat.hits[0].displayText, "الصلاة", {
+        profileMode: "legacy_compat",
+        matchMode: "contains",
+        legacyPlainText: qImlaeiSalat.hits[0].legacyPlainText,
+      });
+      assert.equal(salatParts.map((p) => p.text).join(""), qImlaeiSalat.hits[0].displayText);
+      assert.ok(salatParts.some((p) => p.kind !== ""), "Expected word-projected highlight for Imla'i الصلاة");
     }
   });
 }
