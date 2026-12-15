@@ -3,9 +3,19 @@ import { writable } from "svelte/store";
 import { openLibrary } from "./db";
 import { play } from "./playback";
 import type { Catalog, Station } from "./catalog";
+import {
+  IS_V2_PRODUCT,
+  loadV2FavoriteStations,
+  toggleV2FavoriteStation,
+} from "./v2/runtime";
 export const favorites = writable<number[]>([]);
 export async function loadFavorites(stations: Station[]) {
   if (!stations.length) return;
+  if (IS_V2_PRODUCT) {
+    const ids = await loadV2FavoriteStations(stations);
+    favorites.set(ids);
+    return;
+  }
   let old: unknown;
   try {
     old = JSON.parse(localStorage.getItem("fathaker_liked_radios") ?? "[]");
@@ -30,6 +40,11 @@ export async function loadFavorites(stations: Station[]) {
   }
 }
 export async function favorite(id: number) {
+  if (IS_V2_PRODUCT) {
+    const ids = await toggleV2FavoriteStation(id);
+    favorites.set(ids);
+    return;
+  }
   const db = await openLibrary();
   try {
     const tx = db.transaction("personal", "readwrite"),

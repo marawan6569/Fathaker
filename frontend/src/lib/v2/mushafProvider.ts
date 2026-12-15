@@ -42,7 +42,9 @@ import type {
   SurahNavItem,
 } from "../mushaf/types";
 import {
+  DEFAULT_LEASE_TTL_MS,
   DEFAULT_V2_DB_NAME,
+  formatClientLeaseLockName,
   getMeta,
   getPack,
   getPreparedIndexes,
@@ -71,6 +73,10 @@ export interface OfflineMushafProviderOptions {
   contentBaseUrl?: string;
   /** Optional explicit releaseId to pin; defaults to current activeReleaseId at load time. */
   releaseId?: string;
+  /** Optional explicit lease tabId (auto-generated if omitted). */
+  tabId?: string;
+  /** Lease TTL in milliseconds (heartbeat renews at TTL/3; defaults to DEFAULT_LEASE_TTL_MS). */
+  leaseTtlMs?: number;
   /** Preloaded in-memory packs (for unit testing or instant hydration without reopening IDB). */
   preloaded?: OfflineLoadedRelease;
 }
@@ -88,6 +94,7 @@ export interface MutashabihatPhraseSummary {
 
 export interface ExtendedOfflineMushafProvider extends MushafDataProvider {
   readonly kind: "offline-indexeddb";
+  getLeaseTabId(): string;
   getPinnedReleaseId(): Promise<string>;
   getRawManifestV2(): Promise<ManifestV2>;
   getRadioCatalog(): Promise<RadioCatalogPackV2 | null>;
@@ -606,7 +613,8 @@ export function createOfflineMushafDataProvider(
   options: OfflineMushafProviderOptions = {},
 ): ExtendedOfflineMushafProvider {
   const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
-  const tabId = `reader-${Math.random().toString(36).slice(2, 10)}`;
+  const tabId = options.tabId ?? `reader-${Math.random().toString(36).slice(2, 10)}`;
+  const leaseTtlMs = options.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
   let loadedPromise: Promise<OfflineLoadedRelease> | null = options.preloaded
     ? Promise.resolve(options.preloaded)
     : null;
@@ -620,6 +628,92 @@ export function createOfflineMushafDataProvider(
   let cachedNavigation: ReaderNavigation | null = null;
   const pageCache = new Map<number, ReaderPageData>();
   const phraseCache = new Map<number, MutashabihatPhraseDetail | null>();
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  let activeLeasedReleaseId: string | null = null;
+  let releaseWebLock: (() => void) | null = null;
+  let hasHeldWebLock = false;
+  let disposed = false;
+
+  const onPageUnload = () => {
+    releaseWebLock?.();
+    releaseWebLock = null;
+    if (activeLeasedReleaseId && typeof indexedDB !== "undefined") {
+      void updateClientLease(tabId, null, dbName, leaseTtlMs).catch(() => {});
+    }
+  };
+
+  async function acquireLeaseWebLock(): Promise<boolean> {
+    if (
+      disposed ||
+      typeof navigator === "undefined" ||
+      typeof navigator.locks?.request !== "function"
+    ) {
+      return false;
+    }
+    if (hasHeldWebLock) return true;
+    const lockName = formatClientLeaseLockName(dbName, tabId);
+    return new Promise<boolean>((resolve) => {
+      let settled = false;
+      void navigator.locks
+        .request(lockName, { mode: "exclusive" }, () => {
+          hasHeldWebLock = true;
+          if (!settled) {
+            settled = true;
+            resolve(true);
+          }
+          return new Promise<void>((release) => {
+            if (disposed) {
+              hasHeldWebLock = false;
+              release();
+              return;
+            }
+            releaseWebLock = () => {
+              hasHeldWebLock = false;
+              release();
+            };
+          });
+        })
+        .catch(() => {
+          hasHeldWebLock = false;
+          if (!settled) {
+            settled = true;
+            resolve(false);
+          }
+        });
+    });
+  }
+
+  function startLeaseHeartbeat(releaseId: string): void {
+    if (disposed || typeof indexedDB === "undefined") return;
+    activeLeasedReleaseId = releaseId;
+    if (heartbeatTimer !== null) clearInterval(heartbeatTimer);
+    const intervalMs = Math.max(250, Math.floor(leaseTtlMs / 3));
+    heartbeatTimer = setInterval(() => {
+      if (disposed || !activeLeasedReleaseId) return;
+      void updateClientLease(tabId, activeLeasedReleaseId, dbName, leaseTtlMs, hasHeldWebLock).catch(
+        () => {},
+      );
+    }, intervalMs);
+    if (typeof window !== "undefined") {
+      window.addEventListener("pagehide", onPageUnload);
+      window.addEventListener("beforeunload", onPageUnload);
+    }
+  }
+
+  function stopLeaseHeartbeat(): void {
+    if (heartbeatTimer !== null) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    releaseWebLock?.();
+    releaseWebLock = null;
+    hasHeldWebLock = false;
+    if (typeof window !== "undefined") {
+      window.removeEventListener("pagehide", onPageUnload);
+      window.removeEventListener("beforeunload", onPageUnload);
+    }
+    activeLeasedReleaseId = null;
+  }
 
   async function ensureLoaded(): Promise<OfflineLoadedRelease> {
     if (!loadedPromise) {
@@ -629,8 +723,10 @@ export function createOfflineMushafDataProvider(
         releaseId: options.releaseId,
       }).then(async (loaded) => {
         cachedFontUrls = loaded.fontUrls;
-        if (typeof indexedDB !== "undefined") {
-          await updateClientLease(tabId, loaded.releaseId, dbName).catch(() => {});
+        if (!disposed && typeof indexedDB !== "undefined") {
+          const locked = await acquireLeaseWebLock();
+          await updateClientLease(tabId, loaded.releaseId, dbName, leaseTtlMs, locked).catch(() => {});
+          startLeaseHeartbeat(loaded.releaseId);
         }
         return loaded;
       });
@@ -645,6 +741,10 @@ export function createOfflineMushafDataProvider(
 
   return {
     kind: "offline-indexeddb",
+
+    getLeaseTabId(): string {
+      return tabId;
+    },
 
     getCachedManifest(): ReaderManifest | null {
       if (!cachedManifest && loadedSync) cachedManifest = buildReaderManifest(loadedSync);
@@ -751,8 +851,10 @@ export function createOfflineMushafDataProvider(
     },
 
     async dispose(): Promise<void> {
+      disposed = true;
+      stopLeaseHeartbeat();
       if (typeof indexedDB !== "undefined") {
-        await updateClientLease(tabId, null, dbName).catch(() => {});
+        await updateClientLease(tabId, null, dbName, leaseTtlMs).catch(() => {});
       }
     },
   };

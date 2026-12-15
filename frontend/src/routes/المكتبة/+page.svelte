@@ -7,15 +7,23 @@
   import { installPrompt, installApp, iosInstructions } from "../../lib/pwa";
   import { digits } from "../../lib/reader";
   import {
+    adoptActiveV2Release,
     IS_V2_PRODUCT,
     removeV2Bookmark,
+    rollbackV2,
+    setV2Theme,
     toggleFavoriteAyah,
+    v2InstallState,
     v2Navigation,
+    v2PendingReleaseId,
     v2Personal,
+    verifyAndRepairV2,
   } from "../../lib/v2/runtime";
   let theme = $state("system");
   let native = $state(false);
   let used = $state(0);
+  let lifecycleBusy = $state(false);
+  let lifecycleNote = $state("");
   const themes = [
     ["system", "النظام"],
     ["light", "فاتح"],
@@ -59,7 +67,50 @@
     theme = value;
     localStorage.setItem("fathaker-theme", value);
     window.dispatchEvent(new StorageEvent("storage", { key: "fathaker-theme", newValue: value }));
-    void preference("theme", value);
+    if (IS_V2_PRODUCT) void setV2Theme(value);
+    else void preference("theme", value);
+  }
+
+  async function handleV2VerifyRepair() {
+    if (lifecycleBusy) return;
+    lifecycleBusy = true;
+    lifecycleNote = "جارٍ فحص سلامة ملفات المكتبة...";
+    try {
+      const res = await verifyAndRepairV2({ allowOfflineRollback: true });
+      lifecycleNote = res.ok
+        ? res.repaired
+          ? "تم فحص المكتبة وإصلاح الملفات بنجاح."
+          : "جميع ملفات المكتبة والخطوط سليمة وجاهزة دون اتصال."
+        : "تعذر إكمال الإصلاح حاليًا · أعد الاتصال بالإنترنت ثم حاول مجددًا.";
+    } finally {
+      lifecycleBusy = false;
+      void navigator.storage?.estimate().then((s) => (used = Math.round((s.usage ?? 0) / 1048576)));
+    }
+  }
+
+  async function handleV2Rollback() {
+    if (lifecycleBusy) return;
+    lifecycleBusy = true;
+    lifecycleNote = "جارٍ الرجوع إلى الإصدار السابق المحفوظ...";
+    try {
+      const res = await rollbackV2();
+      lifecycleNote = res.ok
+        ? "تم الرجوع إلى الإصدار السابق بنجاح دون فقدان بياناتك."
+        : res.error || "تعذر الرجوع إلى الإصدار السابق.";
+    } finally {
+      lifecycleBusy = false;
+    }
+  }
+
+  async function handleAdoptPendingRelease() {
+    if (lifecycleBusy) return;
+    lifecycleBusy = true;
+    try {
+      await adoptActiveV2Release();
+      lifecycleNote = "تم التبديل إلى الإصدار المحدّث في هذا التبويب.";
+    } finally {
+      lifecycleBusy = false;
+    }
   }
 </script>
 
@@ -84,16 +135,44 @@
         <strong>{used.toLocaleString("ar")} م.ب.</strong>
       </div>
     {/if}
+    {#if IS_V2_PRODUCT && $v2PendingReleaseId}
+      <p class="settings-note" role="status" data-testid="pending-release-notice">
+        تم تفعيل إصدار أحدث للمكتبة في تبويب آخر؛ لا يزال هذا التبويب يعمل بثبات على نسخته الحالية.
+      </p>
+    {/if}
+    {#if IS_V2_PRODUCT && $v2InstallState.shellUpdateWaiting}
+      <p class="settings-note" role="status" data-testid="shell-update-notice">
+        يتوفر تحديث لغلاف التطبيق · أعد فتح تبويبات فذكر لتطبيقه بأمان.
+      </p>
+    {/if}
+    {#if lifecycleNote}
+      <p class="settings-note" role="status" data-testid="lifecycle-note">{lifecycleNote}</p>
+    {/if}
     <div class="settings-actions">
       {#if ["preparing", "downloading"].includes($offline.phase)}
         <button class="ds-button ds-secondary" onclick={pause}>إيقاف التنزيل</button>
       {:else if $offline.phase === "ready" || $offline.phase === "update"}
-        <button class="ds-button ds-secondary" onclick={resume}>التحقق من التحديثات</button>
+        <button class="ds-button ds-secondary" onclick={resume} disabled={lifecycleBusy}>التحقق من التحديثات</button>
+        {#if IS_V2_PRODUCT}
+          <button class="ds-button ds-secondary" onclick={handleV2VerifyRepair} disabled={lifecycleBusy} data-testid="btn-verify-repair">فحص السلامة</button>
+          {#if $v2PendingReleaseId}
+            <button class="ds-button ds-primary" onclick={handleAdoptPendingRelease} disabled={lifecycleBusy} data-testid="btn-adopt-release">تطبيق الإصدار المحدّث</button>
+          {/if}
+          {#if $v2InstallState.canRollbackOffline}
+            <button class="ds-button ds-secondary" onclick={handleV2Rollback} disabled={lifecycleBusy} data-testid="btn-rollback-release">الرجوع للإصدار السابق</button>
+          {/if}
+        {/if}
         {#if !native}
           <button class="ds-button ds-secondary" onclick={pause}>إيقاف التحديثات التلقائية</button>
         {/if}
       {:else}
-        <button class="ds-button ds-primary" onclick={resume}>استئناف</button>
+        <button class="ds-button ds-primary" onclick={resume} disabled={lifecycleBusy}>استئناف</button>
+        {#if IS_V2_PRODUCT}
+          <button class="ds-button ds-secondary" onclick={handleV2VerifyRepair} disabled={lifecycleBusy} data-testid="btn-verify-repair">فحص وإصلاح</button>
+          {#if $v2InstallState.canRollbackOffline}
+            <button class="ds-button ds-secondary" onclick={handleV2Rollback} disabled={lifecycleBusy} data-testid="btn-rollback-release">الرجوع للإصدار السابق</button>
+          {/if}
+        {/if}
       {/if}
     </div>
   </section>

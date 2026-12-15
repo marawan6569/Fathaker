@@ -16,7 +16,12 @@
   import { android } from "../lib/platform";
   import { observeInstall } from "../lib/pwa";
   import { observePopovers, closePopovers } from "../lib/popovers";
-  import { IS_PRIVATE_PREVIEW, IS_V2_PRODUCT } from "../lib/v2/runtime";
+  import {
+    getV2Theme,
+    IS_PRIVATE_PREVIEW,
+    IS_V2_PRODUCT,
+    setV2Theme,
+  } from "../lib/v2/runtime";
   import "./shell.css";
   afterNavigate(() => closePopovers());
   let native = $state(false);
@@ -34,7 +39,8 @@
   }
   function choose(value: string) {
     apply(value);
-    void preference("theme", value);
+    if (IS_V2_PRODUCT) void setV2Theme(value);
+    else void preference("theme", value);
     try {
       localStorage.setItem("fathaker-theme", value);
       window.dispatchEvent(new StorageEvent("storage",{key:"fathaker-theme",newValue:value}));
@@ -50,7 +56,7 @@
       if (e.key === "fathaker-theme") apply(e.newValue ?? "system");
     }
     window.addEventListener("storage", storage);
-    void read<string>("personal", "theme")
+    void (IS_V2_PRODUCT ? getV2Theme() : read<string>("personal", "theme"))
       .then((value) =>
         apply(localStorage.getItem("fathaker-theme") ?? value ?? "system"),
       )

@@ -26,9 +26,13 @@ import type { Track } from "../audio";
 import { play } from "../playback";
 import { android } from "../platform";
 import {
+  DEFAULT_LEASE_TTL_MS,
   DEFAULT_V2_ASSET_CACHE,
   DEFAULT_V2_DB_NAME,
+  gcUnreferencedPacks,
   getPersonal,
+  listActiveClientLeases,
+  PERSONAL_SCHEMA_VERSION,
   setPersonal,
 } from "./db.ts";
 import {
@@ -124,9 +128,12 @@ export interface V2ReadingPosition {
 
 export interface V2PersonalState {
   loaded: boolean;
+  personalSchemaVersion: number;
   favoriteAyahs: string[];
+  favoriteStations: number[];
   bookmarks: V2Bookmark[];
   readingPosition: V2ReadingPosition | null;
+  theme: "light" | "dark" | "system";
   showMutashabihat: boolean;
   fontScale: number;
 }
@@ -137,6 +144,7 @@ const INITIAL_INSTALL_SNAPSHOT: InstallerSnapshot = {
   messageArabic: "جارٍ فحص مكتبة المصحف دون اتصال",
   activeReleaseId: null,
   previousReleaseId: null,
+  stagingReleaseId: null,
   targetReleaseId: null,
   availableUpdateReleaseId: null,
   publicationMode: null,
@@ -152,6 +160,10 @@ const INITIAL_INSTALL_SNAPSHOT: InstallerSnapshot = {
   packsDownloaded: 0,
   packTransfers: [],
   shellVerified: false,
+  shellUpdateWaiting: false,
+  canRollbackOffline: false,
+  storageEstimate: null,
+  lastRepairSummary: null,
   lastError: null,
   timingsMs: {},
   updatedAt: 0,
@@ -159,6 +171,8 @@ const INITIAL_INSTALL_SNAPSHOT: InstallerSnapshot = {
 
 export const v2InstallState = writable<InstallerSnapshot>(INITIAL_INSTALL_SNAPSHOT);
 export const v2Provider = writable<ExtendedOfflineMushafProvider | null>(null);
+export const v2PinnedReleaseId = writable<string | null>(null);
+export const v2PendingReleaseId = writable<string | null>(null);
 export const v2Manifest = writable<ManifestV2 | null>(null);
 export const v2Navigation = writable<ReaderNavigation | null>(null);
 export const v2RadioCatalog = writable<RadioCatalogPackV2 | null>(null);
@@ -166,9 +180,12 @@ export const v2Attribution = writable<SourceAttributionPackV2 | null>(null);
 export const v2Media = writable<LocalMediaCatalog>(EMPTY_MEDIA);
 export const v2Personal = writable<V2PersonalState>({
   loaded: false,
+  personalSchemaVersion: PERSONAL_SCHEMA_VERSION,
   favoriteAyahs: [],
+  favoriteStations: [],
   bookmarks: [],
   readingPosition: null,
+  theme: "system",
   showMutashabihat: false,
   fontScale: 100,
 });
@@ -176,6 +193,16 @@ export const v2Personal = writable<V2PersonalState>({
 let installerInstance: V2OfflineInstaller | null = null;
 let hydratingReleaseId: string | null = null;
 let mediaLoaded = false;
+let adoptNextActivation = false;
+let personalChannel: BroadcastChannel | null = null;
+
+function notifyPersonalUpdated(): void {
+  try {
+    personalChannel?.postMessage({ kind: "personal_updated" });
+  } catch {
+    /* Cross-tab sync is best-effort. */
+  }
+}
 
 export function getV2Installer(): V2OfflineInstaller {
   if (!installerInstance) {
@@ -193,8 +220,19 @@ export function getV2Installer(): V2OfflineInstaller {
     });
     installerInstance.subscribe((snap) => {
       v2InstallState.set(snap);
-      if (snap.activeReleaseId) {
+      if (!snap.activeReleaseId) return;
+      const pinned = get(v2PinnedReleaseId);
+      if (!pinned) {
         void hydrateV2Provider(snap.activeReleaseId, false);
+      } else if (snap.activeReleaseId === pinned) {
+        v2PendingReleaseId.set(null);
+      } else if (adoptNextActivation) {
+        adoptNextActivation = false;
+        v2PendingReleaseId.set(null);
+        void hydrateV2Provider(snap.activeReleaseId, true);
+      } else {
+        // Keep this open tab safely pinned to its leased immutable release until reload or explicit switch!
+        v2PendingReleaseId.set(snap.activeReleaseId);
       }
     });
   }
@@ -221,15 +259,21 @@ export async function loadLocalMedia(): Promise<LocalMediaCatalog> {
 export async function loadV2PersonalData(): Promise<V2PersonalState> {
   if (typeof indexedDB === "undefined") return get(v2Personal);
   try {
-    const [favs, bms, pos, showMut, scale] = await Promise.all([
+    const [schemaVer, favs, favStations, bms, pos, savedTheme, showMut, scale] = await Promise.all([
+      getPersonal<number>("personalSchemaVersion", V2_DB_NAME),
       getPersonal<string[]>("favorites", V2_DB_NAME),
+      getPersonal<number[]>("favoriteStations", V2_DB_NAME),
       getPersonal<V2Bookmark[]>("bookmarks", V2_DB_NAME),
       getPersonal<V2ReadingPosition>("readingPosition", V2_DB_NAME),
+      getPersonal<"light" | "dark" | "system">("theme", V2_DB_NAME),
       getPersonal<boolean>("showMutashabihat", V2_DB_NAME),
       getPersonal<number>("fontScale", V2_DB_NAME),
     ]);
+    if (schemaVer === undefined) {
+      await setPersonal("personalSchemaVersion", PERSONAL_SCHEMA_VERSION, V2_DB_NAME).catch(() => {});
+    }
     let readingPosition = pos ?? null;
-    // Non-destructive read-only fallback to legacy localStorage page if v2 position is unset (full migration is Phase 6B)
+    // Non-destructive read-only fallback for the production website's `fathaker-reading-page` localStorage key
     if (!readingPosition && typeof localStorage !== "undefined") {
       const legacyPage = Number(localStorage.getItem("fathaker-reading-page"));
       if (Number.isInteger(legacyPage) && legacyPage >= 1 && legacyPage <= 604) {
@@ -241,12 +285,20 @@ export async function loadV2PersonalData(): Promise<V2PersonalState> {
         };
       }
     }
+    const rawTheme =
+      savedTheme ??
+      (typeof localStorage !== "undefined" ? localStorage.getItem("fathaker-theme") : null);
+    const theme: "light" | "dark" | "system" =
+      rawTheme === "light" || rawTheme === "dark" || rawTheme === "system" ? rawTheme : "system";
     const validScale = [85, 100, 115, 130, 150].includes(Number(scale)) ? Number(scale) : 100;
     const next: V2PersonalState = {
       loaded: true,
+      personalSchemaVersion: schemaVer ?? PERSONAL_SCHEMA_VERSION,
       favoriteAyahs: Array.isArray(favs) ? favs : [],
+      favoriteStations: Array.isArray(favStations) ? favStations : [],
       bookmarks: Array.isArray(bms) ? bms : [],
       readingPosition,
+      theme,
       showMutashabihat: Boolean(showMut),
       fontScale: validScale,
     };
@@ -257,6 +309,55 @@ export async function loadV2PersonalData(): Promise<V2PersonalState> {
   }
 }
 
+export async function setV2Theme(value: string): Promise<void> {
+  const normalized: "light" | "dark" | "system" =
+    value === "light" || value === "dark" || value === "system" ? value : "system";
+  const cur = get(v2Personal);
+  v2Personal.set({ ...cur, loaded: true, theme: normalized });
+  await setPersonal("theme", normalized, V2_DB_NAME).catch(() => {});
+  notifyPersonalUpdated();
+}
+
+export async function getV2Theme(): Promise<string | undefined> {
+  if (typeof indexedDB === "undefined") return undefined;
+  return getPersonal<string>("theme", V2_DB_NAME).catch(() => undefined);
+}
+
+export async function loadV2FavoriteStations(
+  stations: Array<{ id: number; slug: string }>,
+): Promise<number[]> {
+  if (!stations.length) return [];
+  const existing = await getPersonal<number[]>("favoriteStations", V2_DB_NAME).catch(() => undefined);
+  let ids: number[];
+  if (Array.isArray(existing)) {
+    ids = existing;
+  } else {
+    // Non-destructive read-only fallback for the production website's `fathaker_liked_radios` localStorage key
+    let legacySlugs: unknown = [];
+    try {
+      legacySlugs = JSON.parse(localStorage.getItem("fathaker_liked_radios") ?? "[]");
+    } catch {
+      legacySlugs = [];
+    }
+    const slugSet = new Set(Array.isArray(legacySlugs) ? legacySlugs : []);
+    ids = stations.filter((s) => slugSet.has(s.slug)).map((s) => s.id);
+    await setPersonal("favoriteStations", ids, V2_DB_NAME).catch(() => {});
+  }
+  const cur = get(v2Personal);
+  v2Personal.set({ ...cur, loaded: true, favoriteStations: ids });
+  return ids;
+}
+
+export async function toggleV2FavoriteStation(id: number): Promise<number[]> {
+  const existing = (await getPersonal<number[]>("favoriteStations", V2_DB_NAME).catch(() => undefined)) ?? [];
+  const nextIds = existing.includes(id) ? existing.filter((x) => x !== id) : [...existing, id];
+  const cur = get(v2Personal);
+  v2Personal.set({ ...cur, loaded: true, favoriteStations: nextIds });
+  await setPersonal("favoriteStations", nextIds, V2_DB_NAME);
+  notifyPersonalUpdated();
+  return nextIds;
+}
+
 export async function toggleFavoriteAyah(verseKey: string): Promise<boolean> {
   const cur = get(v2Personal);
   const exists = cur.favoriteAyahs.includes(verseKey);
@@ -265,6 +366,7 @@ export async function toggleFavoriteAyah(verseKey: string): Promise<boolean> {
     : [...cur.favoriteAyahs, verseKey];
   v2Personal.set({ ...cur, loaded: true, favoriteAyahs: nextFavs });
   await setPersonal("favorites", nextFavs, V2_DB_NAME);
+  notifyPersonalUpdated();
   return !exists;
 }
 
@@ -285,6 +387,7 @@ export async function saveV2Bookmark(
   ].slice(0, 60);
   v2Personal.set({ ...cur, loaded: true, bookmarks: nextBms });
   await setPersonal("bookmarks", nextBms, V2_DB_NAME);
+  notifyPersonalUpdated();
   return entry;
 }
 
@@ -293,6 +396,7 @@ export async function removeV2Bookmark(verseKey: string): Promise<void> {
   const nextBms = cur.bookmarks.filter((b) => b.verseKey !== verseKey);
   v2Personal.set({ ...cur, loaded: true, bookmarks: nextBms });
   await setPersonal("bookmarks", nextBms, V2_DB_NAME);
+  notifyPersonalUpdated();
 }
 
 export async function setV2ReaderPreference(
@@ -303,6 +407,7 @@ export async function setV2ReaderPreference(
   const next = { ...cur, loaded: true, [key]: value };
   v2Personal.set(next);
   await setPersonal(key, value, V2_DB_NAME);
+  notifyPersonalUpdated();
 }
 
 export async function updateV2ReadingPosition(
@@ -317,6 +422,7 @@ export async function updateV2ReadingPosition(
   };
   v2Personal.set({ ...cur, loaded: true, readingPosition: nextPos });
   await setPersonal("readingPosition", nextPos, V2_DB_NAME);
+  notifyPersonalUpdated();
   try {
     localStorage.setItem("fathaker-reading-page", String(pos.page));
   } catch {
@@ -334,6 +440,7 @@ export async function hydrateV2Provider(
     !forceReload &&
     (await existing.getPinnedReleaseId().catch(() => null)) === releaseId
   ) {
+    v2PinnedReleaseId.set(releaseId);
     return existing;
   }
   if (hydratingReleaseId === releaseId && !forceReload) {
@@ -341,9 +448,6 @@ export async function hydrateV2Provider(
   }
   hydratingReleaseId = releaseId;
   try {
-    if (existing) {
-      await existing.dispose().catch(() => {});
-    }
     const next = createOfflineMushafDataProvider({
       dbName: V2_DB_NAME,
       contentBaseUrl: V2_CONTENT_BASE,
@@ -362,6 +466,14 @@ export async function hydrateV2Provider(
     v2RadioCatalog.set(radio);
     v2Attribution.set(attr);
     v2Provider.set(next);
+    v2PinnedReleaseId.set(releaseId);
+    if (get(v2PendingReleaseId) === releaseId) {
+      v2PendingReleaseId.set(null);
+    }
+    // Dispose old provider lease ONLY AFTER the new provider has acquired its own lease!
+    if (existing) {
+      await existing.dispose().catch(() => {});
+    }
     // Warm core offline fonts in the background so Search, Mutashabihat, and Mushaf
     // render canonical Uthmanic Hafs and Digital Khatt V2 immediately without flicker.
     const fontUrls = next.getFontAssetUrls();
@@ -378,6 +490,62 @@ export async function hydrateV2Provider(
   }
 }
 
+export async function adoptActiveV2Release(): Promise<ExtendedOfflineMushafProvider | null> {
+  const snap = await getV2Installer().reconcile();
+  if (!snap.activeReleaseId) return null;
+  v2PendingReleaseId.set(null);
+  return hydrateV2Provider(snap.activeReleaseId, true);
+}
+
+export async function rollbackV2(): Promise<{
+  ok: boolean;
+  activeReleaseId: string | null;
+  rolledBackFrom: string | null;
+  durationMs: number;
+  error?: string;
+}> {
+  adoptNextActivation = true;
+  try {
+    const res = await getV2Installer().rollbackToPreviousRelease();
+    if (res.ok && res.activeReleaseId) {
+      await hydrateV2Provider(res.activeReleaseId, true);
+    }
+    return res;
+  } finally {
+    adoptNextActivation = false;
+  }
+}
+
+export async function verifyAndRepairV2(options: {
+  manifestPath?: string;
+  channelPath?: string;
+  allowOfflineRollback?: boolean;
+} = {}) {
+  adoptNextActivation = true;
+  try {
+    const res = await getV2Installer().verifyAndRepair(options);
+    if (res.snapshot.activeReleaseId) {
+      await hydrateV2Provider(res.snapshot.activeReleaseId, true);
+    }
+    return res;
+  } finally {
+    adoptNextActivation = false;
+  }
+}
+
+export async function runV2GarbageCollection(options: {
+  leaseTtlMs?: number;
+  includePreviousRelease?: boolean;
+} = {}) {
+  return gcUnreferencedPacks({
+    dbName: V2_DB_NAME,
+    assetCacheName: V2_ASSET_CACHE,
+    contentBaseUrl: V2_CONTENT_BASE,
+    leaseTtlMs: options.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS,
+    includePreviousRelease: options.includePreviousRelease ?? false,
+  });
+}
+
 export function observeV2Tabs(): () => void {
   if (typeof window === "undefined") return () => {};
   const installer = getV2Installer();
@@ -385,19 +553,39 @@ export function observeV2Tabs(): () => void {
   void loadLocalMedia();
   const stopTabs = installer.observeTabs();
 
+  if (typeof BroadcastChannel !== "undefined") {
+    personalChannel = new BroadcastChannel(`${V2_DB_NAME}-personal`);
+    personalChannel.onmessage = ({ data }) => {
+      if (data?.kind === "personal_updated") {
+        void loadV2PersonalData();
+      }
+    };
+  }
+
   // Expose controlled diagnostic hook for automated qualification in private dev builds only
   if (IS_PRIVATE_PREVIEW) {
     (window as unknown as Record<string, unknown>).__FATHAKER_V2_PRODUCT__ = {
       installer,
       getProvider: () => get(v2Provider),
       getInstallState: () => get(v2InstallState),
+      getPinnedReleaseId: () => get(v2PinnedReleaseId),
+      getPendingReleaseId: () => get(v2PendingReleaseId),
       getPersonal: () => get(v2Personal),
+      adoptActiveRelease: () => adoptActiveV2Release(),
+      rollback: () => rollbackV2(),
+      verifyAndRepair: (opts?: Parameters<typeof verifyAndRepairV2>[0]) => verifyAndRepairV2(opts),
+      runGc: (opts?: Parameters<typeof runV2GarbageCollection>[0]) => runV2GarbageCollection(opts),
+      listClientLeases: (ttlMs?: number) => listActiveClientLeases(V2_DB_NAME, ttlMs),
       dbName: V2_DB_NAME,
       assetCacheName: V2_ASSET_CACHE,
       clientMode: CLIENT_MODE,
     };
   }
-  return stopTabs;
+  return () => {
+    stopTabs();
+    personalChannel?.close();
+    personalChannel = null;
+  };
 }
 
 export async function refreshV2(): Promise<void> {
@@ -406,12 +594,12 @@ export async function refreshV2(): Promise<void> {
   await loadV2PersonalData();
   void loadLocalMedia();
   const current = await installer.reconcile();
-  if (current.activeReleaseId) {
+  if (current.activeReleaseId && !get(v2PinnedReleaseId)) {
     await hydrateV2Provider(current.activeReleaseId, false);
   }
   if (navigator.onLine || !current.readyOffline) {
     const snap = await installer.installOrUpdate();
-    if (snap.activeReleaseId) {
+    if (snap.activeReleaseId && !get(v2PinnedReleaseId)) {
       await hydrateV2Provider(snap.activeReleaseId, false);
     }
   }
@@ -422,9 +610,14 @@ export async function pauseV2(): Promise<void> {
 }
 
 export async function resumeV2(): Promise<void> {
-  const snap = await getV2Installer().resume();
-  if (snap.activeReleaseId) {
-    await hydrateV2Provider(snap.activeReleaseId, false);
+  adoptNextActivation = true;
+  try {
+    const snap = await getV2Installer().resume();
+    if (snap.activeReleaseId) {
+      await hydrateV2Provider(snap.activeReleaseId, true);
+    }
+  } finally {
+    adoptNextActivation = false;
   }
 }
 

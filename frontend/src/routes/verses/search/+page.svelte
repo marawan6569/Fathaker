@@ -27,6 +27,7 @@
     v2Media,
     v2Navigation,
     v2Personal,
+    v2PinnedReleaseId,
   } from "../../../lib/v2/runtime";
 
   type V2MatchingStyle = "default" | "imlaei" | "strict_no_tashkeel" | "broad_hamza";
@@ -147,7 +148,7 @@
     customQuery?: Partial<SearchQueryV2>,
     options: { append?: boolean } = {},
   ) {
-    const rel = $v2InstallState.activeReleaseId;
+    const rel = $v2PinnedReleaseId ?? $v2InstallState.activeReleaseId;
     if (!rel) return;
     const q = buildV2Query(customQuery);
     const hasFilter = Boolean(

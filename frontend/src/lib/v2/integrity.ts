@@ -38,6 +38,7 @@ import {
 } from "../validate.v2.generated.js";
 
 export const APP_SCHEMA_VERSION = 2;
+export const SUPPORTED_READER_CONTRACTS = new Set<string>(["fathaker-v2.0"]);
 export const MAX_RELEASE_TOTAL_BYTES = 32 * 1024 * 1024; // 32 MiB reasonable ceiling for core library
 export const MAX_ARTIFACT_BYTES = 16 * 1024 * 1024; // 16 MiB per single artifact
 
@@ -156,7 +157,11 @@ export function validateChannelPointer(
 
 export async function validateManifestForClient(
   raw: unknown,
-  options: { clientMode: ClientMode; expectedSchemaVersion?: number },
+  options: {
+    clientMode: ClientMode;
+    expectedSchemaVersion?: number;
+    supportedReaderContracts?: ReadonlySet<string>;
+  },
 ): Promise<ManifestV2> {
   if (!validManifestV2(raw)) {
     const schemaNum = (raw as Record<string, unknown> | null)?.schema;
@@ -170,6 +175,7 @@ export async function validateManifestForClient(
   }
   const manifest = raw as ManifestV2;
   const appVer = options.expectedSchemaVersion ?? APP_SCHEMA_VERSION;
+  const readerContracts = options.supportedReaderContracts ?? SUPPORTED_READER_CONTRACTS;
 
   // Explicit application/dataset compatibility gate
   if (
@@ -179,6 +185,12 @@ export async function validateManifestForClient(
     throw new ManifestValidationError(
       "INCOMPATIBLE_SCHEMA",
       `Release '${manifest.releaseId}' requires app schema ${manifest.compatibility.minAppSchemaVersion}..${manifest.compatibility.maxAppSchemaVersion} (client is ${appVer}).`,
+    );
+  }
+  if (!readerContracts.has(manifest.compatibility.readerContractVersion)) {
+    throw new ManifestValidationError(
+      "INCOMPATIBLE_SCHEMA",
+      `Release '${manifest.releaseId}' requires unsupported reader contract '${manifest.compatibility.readerContractVersion}'.`,
     );
   }
 
@@ -336,6 +348,18 @@ export type AnyJsonPackV2 =
   | RadioCatalogPackV2
   | SourceAttributionPackV2;
 
+export function validatePackObject(packId: string, parsed: unknown): boolean {
+  if (packId === "quran-core") return Boolean(validQuranCorePackV2(parsed));
+  if (packId.startsWith("quran-script-")) return Boolean(validQuranScriptPackV2(parsed));
+  if (packId === "mushaf-layout-1421h") return Boolean(validMushafLayoutPackV2(parsed));
+  if (packId === "quran-search") return Boolean(validQuranSearchPackV2(parsed));
+  if (packId === "mutashabihat") return Boolean(validMutashabihatPackV2(parsed));
+  if (packId === "render-profiles") return Boolean(validRenderProfilesPackV2(parsed));
+  if (packId === "radio-catalog") return Boolean(validRadioCatalogPackV2(parsed));
+  if (packId === "source-attribution") return Boolean(validSourceAttributionPackV2(parsed));
+  return false;
+}
+
 export function decodeAndValidateJsonPack(packId: string, bytes: Uint8Array): AnyJsonPackV2 {
   let parsed: unknown;
   try {
@@ -346,18 +370,19 @@ export function decodeAndValidateJsonPack(packId: string, bytes: Uint8Array): An
       `Failed to decode UTF-8 JSON for pack '${packId}': ${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  let ok = false;
-  if (packId === "quran-core") ok = validQuranCorePackV2(parsed);
-  else if (packId.startsWith("quran-script-")) ok = validQuranScriptPackV2(parsed);
-  else if (packId === "mushaf-layout-1421h") ok = validMushafLayoutPackV2(parsed);
-  else if (packId === "quran-search") ok = validQuranSearchPackV2(parsed);
-  else if (packId === "mutashabihat") ok = validMutashabihatPackV2(parsed);
-  else if (packId === "render-profiles") ok = validRenderProfilesPackV2(parsed);
-  else if (packId === "radio-catalog") ok = validRadioCatalogPackV2(parsed);
-  else if (packId === "source-attribution") ok = validSourceAttributionPackV2(parsed);
-  else throw new IntegrityVerificationError("PACK_SCHEMA_INVALID", `Unknown JSON packId '${packId}'.`);
-
-  if (!ok) {
+  const knownPack =
+    packId === "quran-core" ||
+    packId.startsWith("quran-script-") ||
+    packId === "mushaf-layout-1421h" ||
+    packId === "quran-search" ||
+    packId === "mutashabihat" ||
+    packId === "render-profiles" ||
+    packId === "radio-catalog" ||
+    packId === "source-attribution";
+  if (!knownPack) {
+    throw new IntegrityVerificationError("PACK_SCHEMA_INVALID", `Unknown JSON packId '${packId}'.`);
+  }
+  if (!validatePackObject(packId, parsed)) {
     throw new IntegrityVerificationError("PACK_SCHEMA_INVALID", `Pack '${packId}' failed schema-v2 validation.`);
   }
   return parsed as AnyJsonPackV2;

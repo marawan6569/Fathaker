@@ -21,6 +21,7 @@
     playCanonicalSurah,
     saveV2Bookmark,
     setV2ReaderPreference,
+    setV2Theme,
     toggleFavoriteAyah,
     updateV2ReadingPosition,
     v2InstallState,
@@ -78,7 +79,7 @@
     } catch {
       /* fallback */
     }
-    void preference("theme", val).catch(() => {});
+    void setV2Theme(val).catch(() => {});
   }
 
   async function handleV2PlayAyah(ayah: ReaderAyahMeta) {
@@ -219,6 +220,7 @@
   let touchX = 0,
     touchY = 0;
   onMount(() => {
+    if (IS_V2_PRODUCT) return;
     void read<number>("personal","reader-scale").then(n=>{if([85,100,115,130,150].includes(n??0))fontSize=n!;});
     void read<number>("personal", "reading-page")
       .then((v) => {

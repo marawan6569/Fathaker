@@ -197,13 +197,26 @@ async function isInstallPaused() {
   }
 }
 
-async function stageShell() {
+async function verifyCachedShellEntry(cache, p) {
+  const existing = await cache.match(p);
+  if (!existing || !existing.ok) return false;
+  const bytes = await existing.arrayBuffer();
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  const actual = Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
+  return actual === hashes[p];
+}
+
+async function stageShell(verifyExisting = false) {
   const cache = await caches.open(cacheName);
   let complete = 0;
   const interval = Math.max(1, Math.ceil(shell.length / 20));
   for (const p of shell) {
     if (await isInstallPaused()) throw new Error("paused");
-    if (!(await cache.match(p))) {
+    const okExisting = verifyExisting
+      ? await verifyCachedShellEntry(cache, p)
+      : Boolean(await cache.match(p));
+    if (!okExisting) {
+      await cache.delete(p).catch(() => {});
       const res = await fetch(
         new Request(p, { cache: "reload", credentials: "omit", redirect: "error" }),
       );
@@ -228,7 +241,7 @@ async function stageShell() {
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    stageShell().catch(async (err) => {
+    stageShell(false).catch(async (err) => {
       await caches.delete(cacheName);
       throw err;
     }),
@@ -253,12 +266,34 @@ self.addEventListener("message", (event) => {
     event.waitUntil(clients.claim());
     return;
   }
-  if (!["check", "repair"].includes(event.data) || !event.ports[0]) return;
+  if (event.data === "meta" && event.ports[0]) {
+    event.ports[0].postMessage({
+      cacheName,
+      assetCacheName,
+      v2DbName,
+      appSchemaVersion,
+      readerContractVersion,
+      shellCount: shell.length,
+    });
+    return;
+  }
+  if (!["check", "verify", "repair"].includes(event.data) || !event.ports[0]) return;
   event.waitUntil(
     (async () => {
       try {
-        if (event.data === "repair") await stageShell();
+        if (event.data === "repair") await stageShell(true);
         const cache = await caches.open(cacheName);
+        if (event.data === "verify") {
+          let allValid = true;
+          for (const p of shell) {
+            if (!(await verifyCachedShellEntry(cache, p))) {
+              allValid = false;
+              break;
+            }
+          }
+          event.ports[0].postMessage(allValid);
+          return;
+        }
         const present = new Set((await cache.keys()).map((req) => new URL(req.url).pathname));
         event.ports[0].postMessage(shell.every((p) => present.has(p)));
       } catch {
@@ -330,7 +365,7 @@ fs.writeFileSync(
   path.join(outDir, "sw.js"),
   `const hashes=${JSON.stringify(hashes)}, shell=${JSON.stringify(urls)}, ` +
     `cacheName=${JSON.stringify(cacheName)}, assetCacheName=${JSON.stringify(assetCacheName)}, ` +
-    `v2DbName=${JSON.stringify(dbName)};\n` +
+    `v2DbName=${JSON.stringify(dbName)}, appSchemaVersion=2, readerContractVersion="fathaker-v2.0";\n` +
     swCode,
   "utf8",
 );

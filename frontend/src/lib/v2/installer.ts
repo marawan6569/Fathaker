@@ -24,23 +24,31 @@ import type {
   QuranCorePackV2,
 } from "../contracts.v2.generated";
 import {
+  acquireInstallerLock,
   buildPreparedReleaseIndexes,
   cacheAssetBytes,
   commitActiveRelease,
+  DEFAULT_INSTALLER_LOCK_TTL_MS,
+  DEFAULT_LEASE_TTL_MS,
   DEFAULT_V2_ASSET_CACHE,
   DEFAULT_V2_DB_NAME,
+  deleteCachedAsset,
+  deletePack,
   gcUnreferencedPacks,
   getMeta,
   getPack,
   getPersonal,
   getRelease,
-  hasCachedAsset,
-  hasPack,
+  inspectCachedAsset,
+  inspectStoredPack,
   putPack,
   putPreparedIndexes,
   putRelease,
   reconcileActiveStorage,
+  releaseInstallerLock,
+  renewInstallerLock,
   setPersonal,
+  setStagingInstall,
   verifyPersistedRelease,
 } from "./db.ts";
 import {
@@ -86,12 +94,28 @@ export interface PackTransferRecord {
   decodedSha256: string;
 }
 
+export interface StorageEstimateSnapshot {
+  usageBytes: number;
+  quotaBytes: number;
+  availableBytes: number;
+  persisted: boolean | null;
+}
+
+export interface RepairSummary {
+  repairedPacks: string[];
+  repairedFonts: string[];
+  rebuiltIndexesOffline: boolean;
+  repairedShell: boolean;
+  rolledBackOfflineTo: string | null;
+}
+
 export interface InstallerSnapshot {
   state: InstallLifecycleState;
   readyOffline: boolean;
   messageArabic: string;
   activeReleaseId: string | null;
   previousReleaseId: string | null;
+  stagingReleaseId: string | null;
   targetReleaseId: string | null;
   availableUpdateReleaseId: string | null;
   publicationMode: string | null;
@@ -107,6 +131,10 @@ export interface InstallerSnapshot {
   packsDownloaded: number;
   packTransfers: PackTransferRecord[];
   shellVerified: boolean;
+  shellUpdateWaiting: boolean;
+  canRollbackOffline: boolean;
+  storageEstimate: StorageEstimateSnapshot | null;
+  lastRepairSummary: RepairSummary | null;
   lastError: string | null;
   timingsMs: {
     manifestMs?: number;
@@ -132,6 +160,10 @@ export interface V2InstallerConfig {
   serviceWorkerUrl?: string;
   maxRetries?: number;
   retryBaseDelayMs?: number;
+  leaseTtlMs?: number;
+  installerLockTtlMs?: number;
+  quotaHeadroomBytes?: number;
+  quotaHeadroomRatio?: number;
   fetchImpl?: typeof fetch;
   checkShellReady?: () => Promise<boolean>;
   repairShell?: (signal: AbortSignal) => Promise<boolean>;
@@ -255,13 +287,19 @@ export class V2OfflineInstaller {
       | "serviceWorkerUrl"
       | "maxRetries"
       | "retryBaseDelayMs"
+      | "leaseTtlMs"
+      | "installerLockTtlMs"
+      | "quotaHeadroomBytes"
+      | "quotaHeadroomRatio"
     >
   > &
     Pick<V2InstallerConfig, "channelPath" | "manifestPath" | "fetchImpl" | "checkShellReady" | "repairShell">;
 
+  private readonly ownerId = `inst-${Math.random().toString(36).slice(2, 10)}`;
   private snapshot: InstallerSnapshot;
   private listeners = new Set<(snap: InstallerSnapshot) => void>();
   private activeTask: AbortController | null = null;
+  private activeTaskPromise: Promise<InstallerSnapshot> | null = null;
   private pendingRerun = false;
   private bc: BroadcastChannel | null = null;
 
@@ -279,6 +317,10 @@ export class V2OfflineInstaller {
       serviceWorkerUrl: config.serviceWorkerUrl ?? "/sw-v2.js",
       maxRetries: config.maxRetries ?? 2,
       retryBaseDelayMs: config.retryBaseDelayMs ?? 300,
+      leaseTtlMs: config.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS,
+      installerLockTtlMs: config.installerLockTtlMs ?? DEFAULT_INSTALLER_LOCK_TTL_MS,
+      quotaHeadroomBytes: config.quotaHeadroomBytes ?? 1024 * 1024,
+      quotaHeadroomRatio: config.quotaHeadroomRatio ?? 1.15,
       fetchImpl: config.fetchImpl,
       checkShellReady: config.checkShellReady,
       repairShell: config.repairShell,
@@ -290,6 +332,7 @@ export class V2OfflineInstaller {
       messageArabic: "جارٍ فحص مكتبة المصحف دون اتصال",
       activeReleaseId: null,
       previousReleaseId: null,
+      stagingReleaseId: null,
       targetReleaseId: null,
       availableUpdateReleaseId: null,
       publicationMode: null,
@@ -305,6 +348,10 @@ export class V2OfflineInstaller {
       packsDownloaded: 0,
       packTransfers: [],
       shellVerified: false,
+      shellUpdateWaiting: false,
+      canRollbackOffline: false,
+      storageEstimate: null,
+      lastRepairSummary: null,
       lastError: null,
       timingsMs: {},
       updatedAt: Date.now(),
@@ -358,8 +405,8 @@ export class V2OfflineInstaller {
     };
   }
 
-  private async queryServiceWorker(op: "check" | "repair"): Promise<boolean> {
-    if (op === "check" && this.cfg.checkShellReady) return this.cfg.checkShellReady();
+  private async queryServiceWorker(op: "check" | "verify" | "repair"): Promise<boolean> {
+    if ((op === "check" || op === "verify") && this.cfg.checkShellReady) return this.cfg.checkShellReady();
     if (op === "repair" && this.cfg.repairShell) return this.cfg.repairShell(new AbortController().signal);
     if (!this.cfg.requireServiceWorkerShell) return true;
     if (typeof navigator === "undefined" || !navigator.serviceWorker) return false;
@@ -379,6 +426,72 @@ export class V2OfflineInstaller {
     });
   }
 
+  private async readStorageEstimate(): Promise<StorageEstimateSnapshot | null> {
+    if (typeof navigator === "undefined" || !navigator.storage?.estimate) return null;
+    try {
+      const est = await navigator.storage.estimate();
+      const usageBytes = est.usage ?? 0;
+      const quotaBytes = est.quota ?? 0;
+      let persisted: boolean | null = null;
+      if (typeof navigator.storage.persisted === "function") {
+        persisted = await navigator.storage.persisted().catch(() => null);
+      }
+      return {
+        usageBytes,
+        quotaBytes,
+        availableBytes: Math.max(0, quotaBytes - usageBytes),
+        persisted,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  private async runWithInstallerLock<T>(
+    signal: AbortSignal,
+    useWebLocks: boolean,
+    fn: () => Promise<T>,
+  ): Promise<T> {
+    const canWebLock =
+      useWebLocks &&
+      typeof navigator !== "undefined" &&
+      typeof navigator.locks?.request === "function";
+    if (canWebLock) {
+      return navigator.locks.request(this.cfg.lockName, { signal }, fn);
+    }
+
+    // Fallback cross-tab coordination using atomic IndexedDB lease lock
+    const waitDeadline = Date.now() + Math.max(this.cfg.installerLockTtlMs * 2, 15_000);
+    let acquired = false;
+    while (!acquired) {
+      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
+      acquired = await acquireInstallerLock(this.ownerId, {
+        dbName: this.cfg.dbName,
+        ttlMs: this.cfg.installerLockTtlMs,
+      });
+      if (!acquired) {
+        if (Date.now() > waitDeadline) {
+          throw new Error("تعذر تنسيق التثبيت مع التبويب الآخر.");
+        }
+        await sleep(150, signal);
+      }
+    }
+
+    const renewMs = Math.max(1000, Math.floor(this.cfg.installerLockTtlMs / 3));
+    const timer = setInterval(() => {
+      void renewInstallerLock(this.ownerId, {
+        dbName: this.cfg.dbName,
+        ttlMs: this.cfg.installerLockTtlMs,
+      }).catch(() => {});
+    }, renewMs);
+    try {
+      return await fn();
+    } finally {
+      clearInterval(timer);
+      await releaseInstallerLock(this.ownerId, this.cfg.dbName).catch(() => {});
+    }
+  }
+
   private async ensureServiceWorkerShell(signal: AbortSignal): Promise<boolean> {
     if (this.cfg.repairShell) {
       return this.cfg.repairShell(signal);
@@ -388,6 +501,15 @@ export class V2OfflineInstaller {
     const reg = await navigator.serviceWorker.register(this.cfg.serviceWorkerUrl, {
       updateViaCache: "none",
     });
+    const observeWaiting = () => {
+      if (reg.waiting && navigator.serviceWorker.controller) {
+        this.emit({ shellUpdateWaiting: true });
+      }
+    };
+    observeWaiting();
+    reg.onupdatefound = () => {
+      reg.installing?.addEventListener("statechange", observeWaiting);
+    };
     if (!navigator.serviceWorker.controller) {
       await new Promise<void>((resolve, reject) => {
         const events = new AbortController();
@@ -416,20 +538,82 @@ export class V2OfflineInstaller {
     return this.queryServiceWorker("repair");
   }
 
+  private async tryRebuildIndexesOffline(releaseId: string, manifest: ManifestV2): Promise<boolean> {
+    const packById = new Map(manifest.packs.map((p) => [p.id, p]));
+    const coreMeta = packById.get("quran-core");
+    const layoutMeta = packById.get("mushaf-layout-1421h");
+    const mutMeta = packById.get("mutashabihat");
+    if (!coreMeta || !layoutMeta || !mutMeta) return false;
+    const [coreRec, layoutRec, mutRec] = await Promise.all([
+      getPack<QuranCorePackV2>(coreMeta.packSha256, this.cfg.dbName),
+      getPack<MushafLayoutPackV2>(layoutMeta.packSha256, this.cfg.dbName),
+      getPack<MutashabihatPackV2>(mutMeta.packSha256, this.cfg.dbName),
+    ]);
+    if (!coreRec || !layoutRec || !mutRec) return false;
+    const prepared = buildPreparedReleaseIndexes(
+      releaseId,
+      coreRec.data,
+      layoutRec.data,
+      mutRec.data,
+    );
+    await putPreparedIndexes(prepared, this.cfg.dbName);
+    return true;
+  }
+
   /**
    * Reconcile actual persisted IndexedDB + Cache Storage + Service Worker shell state.
+   * Automatically rebuilds missing derived indexes offline if all source packs are intact.
    */
-  async reconcile(): Promise<InstallerSnapshot> {
-    const rec = await reconcileActiveStorage({
+  async reconcile(options: { deepVerify?: boolean } = {}): Promise<InstallerSnapshot> {
+    let rec = await reconcileActiveStorage({
       dbName: this.cfg.dbName,
       assetCacheName: this.cfg.assetCacheName,
       contentBaseUrl: this.cfg.contentBaseUrl,
       checkAssetCache: typeof caches !== "undefined",
+      deepVerify: options.deepVerify ?? false,
     });
+
+    // Zero-network self-healing: if packs + fonts are 100% intact and only derived indexes were lost, rebuild locally!
+    let rebuiltIndexesOffline = false;
+    if (
+      rec.activeReleaseId &&
+      rec.manifest &&
+      rec.missingIndexes &&
+      rec.missingPackIds.length === 0 &&
+      rec.corruptedPackIds.length === 0 &&
+      rec.missingFontAssetIds.length === 0 &&
+      rec.corruptedFontAssetIds.length === 0
+    ) {
+      rebuiltIndexesOffline = await this.tryRebuildIndexesOffline(rec.activeReleaseId, rec.manifest).catch(
+        () => false,
+      );
+      if (rebuiltIndexesOffline) {
+        rec = await reconcileActiveStorage({
+          dbName: this.cfg.dbName,
+          assetCacheName: this.cfg.assetCacheName,
+          contentBaseUrl: this.cfg.contentBaseUrl,
+          checkAssetCache: typeof caches !== "undefined",
+          deepVerify: options.deepVerify ?? false,
+        });
+      }
+    }
+
     const shellOk = this.cfg.requireServiceWorkerShell
-      ? await this.queryServiceWorker("check")
+      ? await this.queryServiceWorker(options.deepVerify ? "verify" : "check")
       : true;
     const isPaused = Boolean(await getPersonal<boolean>("paused", this.cfg.dbName));
+    const storageEstimate = await this.readStorageEstimate();
+
+    let canRollbackOffline = false;
+    if (rec.previousReleaseId && rec.previousReleaseId !== rec.activeReleaseId) {
+      const prevCheck = await verifyPersistedRelease(rec.previousReleaseId, {
+        dbName: this.cfg.dbName,
+        assetCacheName: this.cfg.assetCacheName,
+        contentBaseUrl: this.cfg.contentBaseUrl,
+        checkAssetCache: typeof caches !== "undefined",
+      });
+      canRollbackOffline = prevCheck.isComplete;
+    }
 
     const readyOffline = rec.isComplete && shellOk && !!rec.activeReleaseId;
     const totalReleaseBytes = rec.manifest
@@ -445,8 +629,17 @@ export class V2OfflineInstaller {
       state = "paused";
       msg = "تم إيقاف تنزيل المكتبة مؤقتًا";
     } else if (rec.activeReleaseId) {
+      state =
+        rec.corruptedPackIds.length > 0 || rec.corruptedFontAssetIds.length > 0
+          ? "verification_failed"
+          : "interrupted";
+      msg =
+        rec.corruptedPackIds.length > 0 || rec.corruptedFontAssetIds.length > 0
+          ? "تم رصد تلف في بعض ملفات المكتبة وتحتاج إلى إصلاح"
+          : "بعض ملفات المكتبة مفقودة وتحتاج إلى استعادة";
+    } else if (rec.stagingReleaseId) {
       state = "interrupted";
-      msg = "بعض ملفات المكتبة مفقودة وتحتاج إلى استعادة";
+      msg = "انقطع التثبيت السابق · سيتم استئنافه مع إعادة استخدام الحزم المكتملة";
     } else {
       state = "not_installed";
       msg = "المكتبة غير مثبّتة بعد للاستخدام دون اتصال";
@@ -458,6 +651,7 @@ export class V2OfflineInstaller {
       messageArabic: msg,
       activeReleaseId: rec.activeReleaseId,
       previousReleaseId: rec.previousReleaseId,
+      stagingReleaseId: rec.stagingReleaseId,
       publicationMode: rec.manifest?.publicationMode ?? null,
       mutashabihatStatus: rec.manifest?.mutashabihatStatus ?? null,
       totalReleaseBytes,
@@ -465,6 +659,19 @@ export class V2OfflineInstaller {
       packsVerified: readyOffline ? (rec.manifest?.packs.length ?? 0) : 0,
       progressPercent: readyOffline ? 100 : null,
       shellVerified: shellOk,
+      canRollbackOffline,
+      storageEstimate,
+      ...(rebuiltIndexesOffline
+        ? {
+            lastRepairSummary: {
+              repairedPacks: [],
+              repairedFonts: [],
+              rebuiltIndexesOffline: true,
+              repairedShell: false,
+              rolledBackOfflineTo: null,
+            },
+          }
+        : {}),
     });
     return this.snapshot;
   }
@@ -582,17 +789,93 @@ export class V2OfflineInstaller {
     };
   }
 
-  private async isPackPersisted(pack: ManifestPackV2): Promise<boolean> {
+  private async isPackPersisted(pack: ManifestPackV2, deepVerify = false): Promise<boolean> {
     if (pack.kind === "indexeddb-json") {
-      return hasPack(pack.packSha256, this.cfg.dbName);
+      const art = pack.artifacts[0];
+      const status = await inspectStoredPack(
+        pack.packSha256,
+        {
+          packId: pack.id,
+          decodedSha256: art.decodedSha256,
+          decodedBytes: art.decodedBytes,
+        },
+        { dbName: this.cfg.dbName, deepVerify },
+      );
+      if (status === "corrupted") {
+        await deletePack(pack.packSha256, this.cfg.dbName).catch(() => {});
+        return false;
+      }
+      return status === "ok";
     }
     if (typeof caches === "undefined") return false;
     for (const art of pack.artifacts) {
       const url = resolveSafeContentUrl(this.cfg.contentBaseUrl, art.path);
-      const ok = await hasCachedAsset(this.cfg.assetCacheName, url, art.decodedBytes);
-      if (!ok) return false;
+      const status = await inspectCachedAsset(
+        this.cfg.assetCacheName,
+        url,
+        art.decodedBytes,
+        art.decodedSha256,
+      );
+      if (status === "corrupted") {
+        await deleteCachedAsset(this.cfg.assetCacheName, url).catch(() => {});
+        return false;
+      }
+      if (status !== "ok") return false;
     }
     return true;
+  }
+
+  /**
+   * Ensure sufficient storage quota before downloading `missingBytes`, reclaiming unreferenced
+   * packs via reference-aware GC before reporting `insufficient_storage`.
+   */
+  private async ensureStorageQuotaForDownload(
+    missingBytes: number,
+    hasActiveRelease: boolean,
+  ): Promise<void> {
+    if (missingBytes <= 0 || typeof navigator === "undefined" || !navigator.storage?.estimate) {
+      return;
+    }
+    const checkEst = async () => {
+      const est = await navigator.storage.estimate();
+      if (est.quota === undefined || est.usage === undefined) return { ok: true, available: Infinity };
+      const available = Math.max(0, est.quota - est.usage);
+      const comfortable = Math.ceil(missingBytes * this.cfg.quotaHeadroomRatio) + this.cfg.quotaHeadroomBytes;
+      return { ok: available >= missingBytes, comfortableOk: available >= comfortable, available };
+    };
+
+    let status = await checkEst();
+    if (status.comfortableOk) return;
+
+    // Step 1: Reclaim unreferenced / expired releases (NEVER touches active, previous, live leases, or personal!)
+    await gcUnreferencedPacks({
+      dbName: this.cfg.dbName,
+      assetCacheName: this.cfg.assetCacheName,
+      contentBaseUrl: this.cfg.contentBaseUrl,
+      leaseTtlMs: this.cfg.leaseTtlMs,
+      includePreviousRelease: false,
+    }).catch(() => {});
+
+    status = await checkEst();
+    if (status.ok) return;
+
+    // Step 2: Under real quota shortage during an update, reclaim unleased previousReleaseId if present
+    if (hasActiveRelease) {
+      await gcUnreferencedPacks({
+        dbName: this.cfg.dbName,
+        assetCacheName: this.cfg.assetCacheName,
+        contentBaseUrl: this.cfg.contentBaseUrl,
+        leaseTtlMs: this.cfg.leaseTtlMs,
+        includePreviousRelease: true,
+      }).catch(() => {});
+      status = await checkEst();
+      if (status.ok) return;
+    }
+
+    throw new DOMException(
+      `Insufficient storage quota for offline Quran library (need ${missingBytes} B, available ${status.available} B).`,
+      "QuotaExceededError",
+    );
   }
 
   /**
@@ -604,9 +887,38 @@ export class V2OfflineInstaller {
       channelPath?: string;
       bypassSaveDataCheck?: boolean;
       useWebLocks?: boolean;
+      deepVerify?: boolean;
     } = {},
   ): Promise<InstallerSnapshot> {
-    if (this.activeTask) return this.snapshot;
+    if (this.activeTaskPromise) {
+      const hasExplicitTarget = Boolean(
+        options.manifestPath || options.channelPath || options.deepVerify,
+      );
+      if (!hasExplicitTarget) {
+        return this.activeTaskPromise;
+      }
+      await this.activeTaskPromise.catch(() => {});
+    }
+    const taskPromise = this.runInstallOrUpdate(options);
+    this.activeTaskPromise = taskPromise;
+    try {
+      return await taskPromise;
+    } finally {
+      if (this.activeTaskPromise === taskPromise) {
+        this.activeTaskPromise = null;
+      }
+    }
+  }
+
+  private async runInstallOrUpdate(
+    options: {
+      manifestPath?: string;
+      channelPath?: string;
+      bypassSaveDataCheck?: boolean;
+      useWebLocks?: boolean;
+      deepVerify?: boolean;
+    } = {},
+  ): Promise<InstallerSnapshot> {
     const controller = (this.activeTask = new AbortController());
     const tTotal0 = performance.now();
     const timings: InstallerSnapshot["timingsMs"] = {};
@@ -659,13 +971,18 @@ export class V2OfflineInstaller {
         publicationMode: manifest.publicationMode,
         mutashabihatStatus: manifest.mutashabihatStatus,
         packsTotal: manifest.packs.filter((p) => p.required).length,
+        packsVerified: 0,
+        packsReused: 0,
+        packsDownloaded: 0,
+        downloadedBytes: 0,
+        reusedBytes: 0,
         totalReleaseBytes: manifest.packs.reduce((a, p) => a + p.totalDecodedBytes, 0),
         messageArabic: `جارٍ مطابقة الحزم المتاحة للإصدار ${manifest.releaseId}...`,
       });
 
       const currentActiveId = await getMeta<string>("activeReleaseId", this.cfg.dbName);
 
-      // Stage 2: Check existing verified content-addressed packs (skip unchanged packs!)
+      // Stage 2: Check existing verified content-addressed packs & per-font artifacts (self-healing corrupted ones!)
       this.emit({
         state: "checking_existing_packs",
         messageArabic: "جارٍ فحص الحزم المحفوظة مسبقًا لإعادة استخدامها...",
@@ -673,17 +990,29 @@ export class V2OfflineInstaller {
 
       const requiredPacks = manifest.packs.filter((p) => p.required);
       const missingPacks: ManifestPackV2[] = [];
+      const missingFontArtifactsByPack = new Map<string, ManifestArtifactV2[]>();
       const transfers: PackTransferRecord[] = [];
       let reusedBytes = 0;
       let missingBytes = 0;
       let packsReused = 0;
+      const repairedPacks: string[] = [];
+      const repairedFonts: string[] = [];
 
       for (const pack of requiredPacks) {
-        const present = await this.isPackPersisted(pack);
-        if (present) {
-          packsReused += 1;
-          reusedBytes += pack.totalDecodedBytes;
-          for (const art of pack.artifacts) {
+        if (pack.kind === "indexeddb-json") {
+          const art = pack.artifacts[0];
+          const status = await inspectStoredPack(
+            pack.packSha256,
+            {
+              packId: pack.id,
+              decodedSha256: art.decodedSha256,
+              decodedBytes: art.decodedBytes,
+            },
+            { dbName: this.cfg.dbName, deepVerify: options.deepVerify ?? false },
+          );
+          if (status === "ok") {
+            packsReused += 1;
+            reusedBytes += pack.totalDecodedBytes;
             transfers.push({
               packId: pack.id,
               artifactId: art.id,
@@ -693,11 +1022,13 @@ export class V2OfflineInstaller {
               status: "reused",
               decodedSha256: art.decodedSha256,
             });
-          }
-        } else {
-          missingPacks.push(pack);
-          missingBytes += pack.totalDecodedBytes;
-          for (const art of pack.artifacts) {
+          } else {
+            if (status === "corrupted") {
+              await deletePack(pack.packSha256, this.cfg.dbName).catch(() => {});
+              repairedPacks.push(pack.id);
+            }
+            missingPacks.push(pack);
+            missingBytes += pack.totalDecodedBytes;
             transfers.push({
               packId: pack.id,
               artifactId: art.id,
@@ -708,22 +1039,82 @@ export class V2OfflineInstaller {
               decodedSha256: art.decodedSha256,
             });
           }
+        } else if (pack.kind === "cache-assets") {
+          const missingArts: ManifestArtifactV2[] = [];
+          for (const art of pack.artifacts) {
+            const url = resolveSafeContentUrl(this.cfg.contentBaseUrl, art.path);
+            const status =
+              typeof caches !== "undefined"
+                ? await inspectCachedAsset(
+                    this.cfg.assetCacheName,
+                    url,
+                    art.decodedBytes,
+                    art.decodedSha256,
+                  )
+                : "missing";
+            if (status === "ok") {
+              reusedBytes += art.decodedBytes;
+              transfers.push({
+                packId: pack.id,
+                artifactId: art.id,
+                path: art.path,
+                kind: pack.kind,
+                decodedBytes: art.decodedBytes,
+                status: "reused",
+                decodedSha256: art.decodedSha256,
+              });
+            } else {
+              if (status === "corrupted") {
+                await deleteCachedAsset(this.cfg.assetCacheName, url).catch(() => {});
+                repairedFonts.push(art.id);
+              }
+              missingArts.push(art);
+              missingBytes += art.decodedBytes;
+              transfers.push({
+                packId: pack.id,
+                artifactId: art.id,
+                path: art.path,
+                kind: pack.kind,
+                decodedBytes: art.decodedBytes,
+                status: "pending",
+                decodedSha256: art.decodedSha256,
+              });
+            }
+          }
+          if (missingArts.length === 0) {
+            packsReused += 1;
+          } else {
+            missingPacks.push(pack);
+            missingFontArtifactsByPack.set(pack.id, missingArts);
+          }
         }
       }
 
       // Fast path: already active, complete, and shell verified
       if (currentActiveId === manifest.releaseId && missingPacks.length === 0) {
-        const existingCheck = await verifyPersistedRelease(manifest.releaseId, {
+        let existingCheck = await verifyPersistedRelease(manifest.releaseId, {
           dbName: this.cfg.dbName,
           assetCacheName: this.cfg.assetCacheName,
           contentBaseUrl: this.cfg.contentBaseUrl,
+          deepVerify: options.deepVerify ?? false,
         });
+        if (existingCheck.missingIndexes && existingCheck.missingPackIds.length === 0) {
+          await this.tryRebuildIndexesOffline(manifest.releaseId, manifest).catch(() => {});
+          existingCheck = await verifyPersistedRelease(manifest.releaseId, {
+            dbName: this.cfg.dbName,
+            assetCacheName: this.cfg.assetCacheName,
+            contentBaseUrl: this.cfg.contentBaseUrl,
+            deepVerify: options.deepVerify ?? false,
+          });
+        }
         const shellReady = await this.ensureServiceWorkerShell(controller.signal);
         if (existingCheck.isComplete && shellReady) {
+          const storageEstimate = await this.readStorageEstimate();
           this.emit({
             state: "ready_offline",
             readyOffline: true,
             activeReleaseId: manifest.releaseId,
+            stagingReleaseId: null,
             packsVerified: requiredPacks.length,
             packsReused,
             packsDownloaded: 0,
@@ -733,6 +1124,7 @@ export class V2OfflineInstaller {
             progressPercent: 100,
             packTransfers: transfers,
             shellVerified: true,
+            storageEstimate,
             timingsMs: { ...timings, totalMs: +(performance.now() - tTotal0).toFixed(2) },
             messageArabic: "المصحف والمكتبة جاهزان بالكامل دون اتصال",
           });
@@ -740,28 +1132,35 @@ export class V2OfflineInstaller {
         }
       }
 
-      // Check storage quota before downloading missing bytes
-      if (missingBytes > 0 && typeof navigator !== "undefined" && navigator.storage?.estimate) {
-        const est = await navigator.storage.estimate();
-        if (est.quota !== undefined && est.usage !== undefined && est.quota - est.usage < missingBytes) {
-          throw new DOMException("Insufficient storage quota for offline Quran library.", "QuotaExceededError");
-        }
-      }
+      // Check & reclaim storage quota before downloading missing bytes
+      await this.ensureStorageQuotaForDownload(missingBytes, Boolean(currentActiveId));
 
-      // Record staged release metadata (does NOT change activeReleaseId yet!)
-      await putRelease(
+      // Record staging marker & staged release metadata (does NOT change activeReleaseId yet!)
+      const stageStartedAt = Date.now();
+      await setStagingInstall(
         {
           releaseId: manifest.releaseId,
-          manifest,
-          manifestSha256,
-          status: "staged",
-          stagedAt: Date.now(),
-          activatedAt: null,
+          ownerId: this.ownerId,
+          startedAt: stageStartedAt,
+          updatedAt: stageStartedAt,
         },
         this.cfg.dbName,
       );
+      if (currentActiveId !== manifest.releaseId) {
+        await putRelease(
+          {
+            releaseId: manifest.releaseId,
+            manifest,
+            manifestSha256,
+            status: "staged",
+            stagedAt: stageStartedAt,
+            activatedAt: null,
+          },
+          this.cfg.dbName,
+        );
+      }
 
-      // Stage 3: Download & cryptographically verify missing packs
+      // Stage 3: Download & cryptographically verify missing packs / fonts
       let downloadedBytes = 0;
       let packsDownloaded = 0;
       let downloadMsAccum = 0;
@@ -770,6 +1169,7 @@ export class V2OfflineInstaller {
       if (missingPacks.length > 0) {
         this.emit({
           state: "downloading_packs",
+          stagingReleaseId: manifest.releaseId,
           downloadedBytes: 0,
           totalToDownloadBytes: missingBytes,
           reusedBytes,
@@ -838,17 +1238,9 @@ export class V2OfflineInstaller {
             const tr = transfers.find((x) => x.packId === pack.id && x.artifactId === art.id);
             if (tr) tr.status = "downloaded";
           } else if (pack.kind === "cache-assets") {
-            for (const art of pack.artifacts) {
+            const artsToFetch = missingFontArtifactsByPack.get(pack.id) ?? pack.artifacts;
+            for (const art of artsToFetch) {
               const url = resolveSafeContentUrl(this.cfg.contentBaseUrl, art.path);
-              const alreadyCached =
-                typeof caches !== "undefined"
-                  ? await hasCachedAsset(this.cfg.assetCacheName, url, art.decodedBytes)
-                  : false;
-              if (alreadyCached) {
-                const tr = transfers.find((x) => x.packId === pack.id && x.artifactId === art.id);
-                if (tr) tr.status = "reused";
-                continue;
-              }
               const tDl0 = performance.now();
               const res = await fetchWithBoundedRetry(
                 fetcher,
@@ -886,6 +1278,16 @@ export class V2OfflineInstaller {
             }
           }
           packsDownloaded += 1;
+          // Refresh staging heartbeat so reference-aware GC protects in-flight packs
+          await setStagingInstall(
+            {
+              releaseId: manifest.releaseId,
+              ownerId: this.ownerId,
+              startedAt: stageStartedAt,
+              updatedAt: Date.now(),
+            },
+            this.cfg.dbName,
+          ).catch(() => {});
           this.emit({
             packsDownloaded,
             packsVerified: packsReused + packsDownloaded,
@@ -924,7 +1326,7 @@ export class V2OfflineInstaller {
       await putPreparedIndexes(prepared, this.cfg.dbName);
       timings.indexMs = +(performance.now() - tIdx0).toFixed(2);
 
-      // Stage 5: Verify all required assets (IndexedDB packs + Cache Storage fonts + SW shell)
+      // Stage 5: Verify all required assets (IndexedDB packs + Cache Storage fonts SHA-256 + SW shell)
       this.emit({
         state: "verifying_assets",
         messageArabic: "جارٍ التأكد من اكتمال الخطوط وملفات التطبيق دون اتصال...",
@@ -939,6 +1341,7 @@ export class V2OfflineInstaller {
         assetCacheName: this.cfg.assetCacheName,
         contentBaseUrl: this.cfg.contentBaseUrl,
         checkAssetCache: typeof caches !== "undefined",
+        deepVerify: options.deepVerify ?? false,
       });
       if (!persistedCheck.isComplete) {
         throw new IntegrityVerificationError(
@@ -953,7 +1356,7 @@ export class V2OfflineInstaller {
           manifest,
           manifestSha256,
           status: "verified",
-          stagedAt: Date.now(),
+          stagedAt: stageStartedAt,
           activatedAt: null,
         },
         this.cfg.dbName,
@@ -964,7 +1367,7 @@ export class V2OfflineInstaller {
         messageArabic: "اكتمل التحقق · جارٍ تفعيل الإصدار الجديد ذريًا...",
       });
 
-      // Stage 6: Atomic activation pointer flip
+      // Stage 6: Atomic activation pointer flip (clears stagingInstall atomically)
       const tAct0 = performance.now();
       const activated = await commitActiveRelease(manifest.releaseId, currentActiveId, controller.signal, {
         dbName: this.cfg.dbName,
@@ -976,23 +1379,34 @@ export class V2OfflineInstaller {
         state: "atomically_activated",
         activeReleaseId: activated.activeReleaseId,
         previousReleaseId: activated.previousReleaseId ?? this.snapshot.previousReleaseId,
+        stagingReleaseId: null,
         availableUpdateReleaseId: null,
         messageArabic: "تم تفعيل إصدار المكتبة بنجاح",
       });
 
-      // Safe GC (preserves activeReleaseId, previousReleaseId, and active tab leases!)
+      // Reference-aware atomic GC (preserves activeReleaseId, previousReleaseId, and active tab leases!)
       await gcUnreferencedPacks({
         dbName: this.cfg.dbName,
         assetCacheName: this.cfg.assetCacheName,
         contentBaseUrl: this.cfg.contentBaseUrl,
+        leaseTtlMs: this.cfg.leaseTtlMs,
       }).catch(() => {});
+
+      // Best-effort persistent storage request after verified offline install
+      if (typeof navigator !== "undefined" && typeof navigator.storage?.persist === "function") {
+        await navigator.storage.persist().catch(() => false);
+      }
+      const storageEstimate = await this.readStorageEstimate();
+      const prevIdNow = (await getMeta<string>("previousReleaseId", this.cfg.dbName)) ?? null;
 
       timings.totalMs = +(performance.now() - tTotal0).toFixed(2);
       this.emit({
         state: "ready_offline",
         readyOffline: true,
         activeReleaseId: activated.activeReleaseId,
-        previousReleaseId: (await getMeta<string>("previousReleaseId", this.cfg.dbName)) ?? null,
+        previousReleaseId: prevIdNow,
+        stagingReleaseId: null,
+        canRollbackOffline: Boolean(prevIdNow && prevIdNow !== activated.activeReleaseId),
         downloadedBytes,
         totalToDownloadBytes: missingBytes,
         reusedBytes,
@@ -1002,6 +1416,18 @@ export class V2OfflineInstaller {
         packsDownloaded,
         packTransfers: transfers,
         shellVerified: true,
+        storageEstimate,
+        ...(repairedPacks.length > 0 || repairedFonts.length > 0
+          ? {
+              lastRepairSummary: {
+                repairedPacks,
+                repairedFonts,
+                rebuiltIndexesOffline: false,
+                repairedShell: false,
+                rolledBackOfflineTo: null,
+              },
+            }
+          : {}),
         timingsMs: timings,
         messageArabic: "المصحف والمكتبة جاهزان بالكامل دون اتصال",
       });
@@ -1009,15 +1435,7 @@ export class V2OfflineInstaller {
     };
 
     try {
-      const canLock =
-        (options.useWebLocks ?? true) &&
-        typeof navigator !== "undefined" &&
-        typeof navigator.locks?.request === "function";
-      if (canLock) {
-        await navigator.locks.request(this.cfg.lockName, { signal: controller.signal }, run);
-      } else {
-        await run();
-      }
+      await this.runWithInstallerLock(controller.signal, options.useWebLocks ?? true, run);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       await this.reconcile().catch(() => {});
@@ -1073,10 +1491,133 @@ export class V2OfflineInstaller {
   }
 
   /**
-   * Safely roll back to `previousReleaseId` after verifying that the rollback target's packs,
-   * indexes, and font assets are still 100% intact. Never corrupts the active release on failure.
+   * Deep integrity verification & surgical self-healing for missing or corrupted packs,
+   * fonts, derived indexes, or Service Worker app-shell assets.
    */
-  async rollbackToPreviousRelease(): Promise<{
+  async verifyAndRepair(
+    options: {
+      manifestPath?: string;
+      channelPath?: string;
+      allowOfflineRollback?: boolean;
+      useWebLocks?: boolean;
+    } = {},
+  ): Promise<{
+    ok: boolean;
+    repaired: boolean;
+    summary: RepairSummary;
+    snapshot: InstallerSnapshot;
+  }> {
+    const summary: RepairSummary = {
+      repairedPacks: [],
+      repairedFonts: [],
+      rebuiltIndexesOffline: false,
+      repairedShell: false,
+      rolledBackOfflineTo: null,
+    };
+
+    const before = await reconcileActiveStorage({
+      dbName: this.cfg.dbName,
+      assetCacheName: this.cfg.assetCacheName,
+      contentBaseUrl: this.cfg.contentBaseUrl,
+      checkAssetCache: typeof caches !== "undefined",
+      deepVerify: true,
+    });
+
+    // Zero-network local index rebuild if only derived indexes are missing/corrupted
+    if (
+      before.activeReleaseId &&
+      before.manifest &&
+      before.missingIndexes &&
+      before.missingPackIds.length === 0 &&
+      before.corruptedPackIds.length === 0 &&
+      before.missingFontAssetIds.length === 0 &&
+      before.corruptedFontAssetIds.length === 0
+    ) {
+      summary.rebuiltIndexesOffline = await this.tryRebuildIndexesOffline(
+        before.activeReleaseId,
+        before.manifest,
+      ).catch(() => false);
+    }
+
+    const shellVerified = this.cfg.requireServiceWorkerShell
+      ? await this.queryServiceWorker("verify")
+      : true;
+
+    const afterLocal = await this.reconcile({ deepVerify: true });
+    if (afterLocal.readyOffline && shellVerified) {
+      this.emit({ lastRepairSummary: summary });
+      return {
+        ok: true,
+        repaired: summary.rebuiltIndexesOffline,
+        summary,
+        snapshot: this.snapshot,
+      };
+    }
+
+    // If offline and active release is damaged while previous release is intact, optionally roll back offline
+    const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
+    if (isOffline) {
+      if (options.allowOfflineRollback && afterLocal.canRollbackOffline) {
+        const rb = await this.rollbackToPreviousRelease({ useWebLocks: options.useWebLocks });
+        if (rb.ok && rb.activeReleaseId) {
+          summary.rolledBackOfflineTo = rb.activeReleaseId;
+          this.emit({ lastRepairSummary: summary });
+          return { ok: true, repaired: true, summary, snapshot: this.snapshot };
+        }
+      }
+      return { ok: false, repaired: summary.rebuiltIndexesOffline, summary, snapshot: afterLocal };
+    }
+
+    // Online surgical repair: delete corrupted shell/packs/fonts and re-fetch ONLY what is missing/corrupted
+    if (!shellVerified && this.cfg.requireServiceWorkerShell) {
+      summary.repairedShell = await this.queryServiceWorker("repair");
+    }
+    const manifestPath =
+      options.manifestPath ??
+      (before.activeReleaseId ? `releases/${before.activeReleaseId}/manifest.json` : undefined);
+    const snap = await this.installOrUpdate({
+      manifestPath,
+      channelPath: options.channelPath,
+      bypassSaveDataCheck: true,
+      useWebLocks: options.useWebLocks,
+      deepVerify: true,
+    });
+    summary.repairedPacks = Array.from(
+      new Set([
+        ...before.missingPackIds,
+        ...before.corruptedPackIds,
+        ...(snap.lastRepairSummary?.repairedPacks ?? []),
+      ]),
+    );
+    summary.repairedFonts = Array.from(
+      new Set([
+        ...before.missingFontAssetIds,
+        ...before.corruptedFontAssetIds,
+        ...(snap.lastRepairSummary?.repairedFonts ?? []),
+      ]),
+    );
+    this.emit({ lastRepairSummary: summary });
+    return {
+      ok: snap.readyOffline,
+      repaired:
+        summary.rebuiltIndexesOffline ||
+        summary.repairedShell ||
+        summary.repairedPacks.length > 0 ||
+        summary.repairedFonts.length > 0 ||
+        snap.packsDownloaded > 0,
+      summary,
+      snapshot: this.snapshot,
+    };
+  }
+
+  /**
+   * Safely roll back to `previousReleaseId` under the installer lock after deep-verifying
+   * that the rollback target's packs, indexes, and font SHA-256s are 100% intact.
+   * Works completely offline and never corrupts the active release on failure.
+   */
+  async rollbackToPreviousRelease(
+    options: { useWebLocks?: boolean } = {},
+  ): Promise<{
     ok: boolean;
     activeReleaseId: string | null;
     rolledBackFrom: string | null;
@@ -1084,47 +1625,52 @@ export class V2OfflineInstaller {
     error?: string;
   }> {
     const t0 = performance.now();
-    const currentActiveId = (await getMeta<string>("activeReleaseId", this.cfg.dbName)) ?? null;
-    const prevId = (await getMeta<string>("previousReleaseId", this.cfg.dbName)) ?? null;
-    if (!prevId || prevId === currentActiveId) {
-      return {
-        ok: false,
-        activeReleaseId: currentActiveId,
-        rolledBackFrom: null,
-        durationMs: +(performance.now() - t0).toFixed(2),
-        error: "لا يوجد إصدار سابق محفوظ للرجوع إليه.",
-      };
-    }
-
-    const check = await verifyPersistedRelease(prevId, {
-      dbName: this.cfg.dbName,
-      assetCacheName: this.cfg.assetCacheName,
-      contentBaseUrl: this.cfg.contentBaseUrl,
-      checkAssetCache: typeof caches !== "undefined",
-    });
-    if (!check.isComplete) {
-      return {
-        ok: false,
-        activeReleaseId: currentActiveId,
-        rolledBackFrom: null,
-        durationMs: +(performance.now() - t0).toFixed(2),
-        error: `تعذر الرجوع إلى الإصدار ${prevId} لأن بعض حزمه غير مكتملة (${check.missingPackIds.join(",")} ${check.missingFontAssetIds.join(",")}).`,
-      };
-    }
-
+    this.activeTask?.abort();
     const ac = new AbortController();
-    await commitActiveRelease(prevId, currentActiveId ?? undefined, ac.signal, {
-      dbName: this.cfg.dbName,
-      preservePrevious: true,
-      ignorePaused: true,
+
+    return this.runWithInstallerLock(ac.signal, options.useWebLocks ?? true, async () => {
+      const currentActiveId = (await getMeta<string>("activeReleaseId", this.cfg.dbName)) ?? null;
+      const prevId = (await getMeta<string>("previousReleaseId", this.cfg.dbName)) ?? null;
+      if (!prevId || prevId === currentActiveId) {
+        return {
+          ok: false,
+          activeReleaseId: currentActiveId,
+          rolledBackFrom: null,
+          durationMs: +(performance.now() - t0).toFixed(2),
+          error: "لا يوجد إصدار سابق محفوظ للرجوع إليه.",
+        };
+      }
+
+      const check = await verifyPersistedRelease(prevId, {
+        dbName: this.cfg.dbName,
+        assetCacheName: this.cfg.assetCacheName,
+        contentBaseUrl: this.cfg.contentBaseUrl,
+        checkAssetCache: typeof caches !== "undefined",
+        deepVerify: true,
+      });
+      if (!check.isComplete) {
+        return {
+          ok: false,
+          activeReleaseId: currentActiveId,
+          rolledBackFrom: null,
+          durationMs: +(performance.now() - t0).toFixed(2),
+          error: `تعذر الرجوع إلى الإصدار ${prevId} لأن بعض حزمه غير مكتملة (${check.missingPackIds.join(",")} ${check.missingFontAssetIds.join(",")}).`,
+        };
+      }
+
+      await commitActiveRelease(prevId, currentActiveId ?? undefined, ac.signal, {
+        dbName: this.cfg.dbName,
+        preservePrevious: true,
+        ignorePaused: true,
+      });
+      await this.reconcile();
+      this.bc?.postMessage({ kind: "rolled_back", releaseId: prevId });
+      return {
+        ok: true,
+        activeReleaseId: prevId,
+        rolledBackFrom: currentActiveId,
+        durationMs: +(performance.now() - t0).toFixed(2),
+      };
     });
-    await this.reconcile();
-    this.bc?.postMessage({ kind: "rolled_back", releaseId: prevId });
-    return {
-      ok: true,
-      activeReleaseId: prevId,
-      rolledBackFrom: currentActiveId,
-      durationMs: +(performance.now() - t0).toFixed(2),
-    };
   }
 }

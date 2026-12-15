@@ -27,11 +27,19 @@ import type {
   MutashabihatPackV2,
   QuranCorePackV2,
 } from "../contracts.v2.generated";
-import type { AnyJsonPackV2 } from "./integrity";
+import { sha256Hex, validatePackObject, type AnyJsonPackV2 } from "./integrity.ts";
 
 export const DEFAULT_V2_DB_NAME = "fathaker-library-v2";
 export const DEFAULT_V2_ASSET_CACHE = "fathaker-v2-assets";
+export const PERSONAL_SCHEMA_VERSION = 1;
+export const DEFAULT_LEASE_TTL_MS = 90_000;
+export const DEFAULT_INSTALLER_LOCK_TTL_MS = 45_000;
+export const LEASE_LOCK_PREFIX = "fathaker-v2-lease:";
 const DB_VERSION = 1;
+
+export function formatClientLeaseLockName(dbName: string, tabId: string): string {
+  return `${LEASE_LOCK_PREFIX}${dbName}:${tabId}`;
+}
 
 export interface StoredPackRecord {
   packSha256: string;
@@ -72,15 +80,33 @@ export interface ClientLease {
   tabId: string;
   releaseId: string;
   updatedAt: number;
+  hasWebLock?: boolean;
+}
+
+export interface StagingInstallRecord {
+  releaseId: string;
+  ownerId: string;
+  startedAt: number;
+  updatedAt: number;
+}
+
+export interface InstallerLeaseLock {
+  ownerId: string;
+  acquiredAt: number;
+  expiresAt: number;
 }
 
 export interface UserPersonalData {
+  personalSchemaVersion?: number;
   paused?: boolean;
   favorites?: string[];
+  favoriteStations?: number[];
   bookmarks?: Array<{ verseKey: string; page: number; label?: string; savedAt: number }>;
   readingPosition?: { page: number; verseKey?: string | null; mode: "printed" | "flexible"; updatedAt: number };
   audioPreferences?: { reciterId?: string; volume?: number; autoAdvance?: boolean };
   theme?: "light" | "dark" | "system";
+  showMutashabihat?: boolean;
+  fontScale?: number;
 }
 
 function idbReq<T>(req: IDBRequest<T>): Promise<T> {
@@ -171,6 +197,161 @@ export async function hasPack(packSha256: string, dbName: string = DEFAULT_V2_DB
   try {
     const key = await idbReq(db.transaction("packs", "readonly").objectStore("packs").getKey(packSha256));
     return key !== undefined;
+  } finally {
+    db.close();
+  }
+}
+
+export async function inspectStoredPack(
+  packSha256: string,
+  expected: { packId: string; decodedSha256: string; decodedBytes: number },
+  options: { dbName?: string; deepVerify?: boolean } = {},
+): Promise<"ok" | "missing" | "corrupted"> {
+  const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
+  const db = await openV2Database(dbName);
+  try {
+    const rec = (await idbReq(
+      db.transaction("packs", "readonly").objectStore("packs").get(packSha256),
+    )) as StoredPackRecord | undefined;
+    if (!rec) return "missing";
+    if (
+      rec.packSha256 !== packSha256 ||
+      rec.packId !== expected.packId ||
+      rec.decodedSha256 !== expected.decodedSha256 ||
+      rec.decodedBytes !== expected.decodedBytes ||
+      !rec.data ||
+      typeof rec.data !== "object" ||
+      (rec.data as { schema?: unknown }).schema !== 2
+    ) {
+      return "corrupted";
+    }
+    if (options.deepVerify && !validatePackObject(expected.packId, rec.data)) {
+      return "corrupted";
+    }
+    return "ok";
+  } finally {
+    db.close();
+  }
+}
+
+export async function deletePack(packSha256: string, dbName: string = DEFAULT_V2_DB_NAME): Promise<void> {
+  const db = await openV2Database(dbName);
+  try {
+    const tx = db.transaction("packs", "readwrite", { durability: "strict" });
+    tx.objectStore("packs").delete(packSha256);
+    await idbTxDone(tx);
+  } finally {
+    db.close();
+  }
+}
+
+export async function getStagingInstall(
+  dbName: string = DEFAULT_V2_DB_NAME,
+): Promise<StagingInstallRecord | null> {
+  return (await getMeta<StagingInstallRecord | null>("stagingInstall", dbName)) ?? null;
+}
+
+export async function setStagingInstall(
+  record: StagingInstallRecord | null,
+  dbName: string = DEFAULT_V2_DB_NAME,
+): Promise<void> {
+  const db = await openV2Database(dbName);
+  try {
+    const tx = db.transaction("meta", "readwrite", { durability: "strict" });
+    if (record) tx.objectStore("meta").put(record, "stagingInstall");
+    else tx.objectStore("meta").delete("stagingInstall");
+    await idbTxDone(tx);
+  } finally {
+    db.close();
+  }
+}
+
+export async function acquireInstallerLock(
+  ownerId: string,
+  options: { dbName?: string; ttlMs?: number } = {},
+): Promise<boolean> {
+  const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
+  const ttlMs = options.ttlMs ?? DEFAULT_INSTALLER_LOCK_TTL_MS;
+  const db = await openV2Database(dbName);
+  try {
+    const tx = db.transaction("meta", "readwrite", { durability: "strict" });
+    const done = idbTxDone(tx);
+    const store = tx.objectStore("meta");
+    let acquired = false;
+    const req = store.get("installerLock");
+    req.onsuccess = () => {
+      const now = Date.now();
+      const existing = req.result as InstallerLeaseLock | undefined;
+      if (!existing || existing.ownerId === ownerId || existing.expiresAt <= now) {
+        acquired = true;
+        store.put(
+          {
+            ownerId,
+            acquiredAt: existing?.ownerId === ownerId ? existing.acquiredAt : now,
+            expiresAt: now + ttlMs,
+          } satisfies InstallerLeaseLock,
+          "installerLock",
+        );
+      }
+    };
+    await done;
+    return acquired;
+  } finally {
+    db.close();
+  }
+}
+
+export async function renewInstallerLock(
+  ownerId: string,
+  options: { dbName?: string; ttlMs?: number } = {},
+): Promise<boolean> {
+  const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
+  const ttlMs = options.ttlMs ?? DEFAULT_INSTALLER_LOCK_TTL_MS;
+  const db = await openV2Database(dbName);
+  try {
+    const tx = db.transaction("meta", "readwrite", { durability: "strict" });
+    const done = idbTxDone(tx);
+    const store = tx.objectStore("meta");
+    let renewed = false;
+    const req = store.get("installerLock");
+    req.onsuccess = () => {
+      const existing = req.result as InstallerLeaseLock | undefined;
+      if (existing && existing.ownerId === ownerId) {
+        renewed = true;
+        store.put(
+          {
+            ownerId,
+            acquiredAt: existing.acquiredAt,
+            expiresAt: Date.now() + ttlMs,
+          } satisfies InstallerLeaseLock,
+          "installerLock",
+        );
+      }
+    };
+    await done;
+    return renewed;
+  } finally {
+    db.close();
+  }
+}
+
+export async function releaseInstallerLock(
+  ownerId: string,
+  dbName: string = DEFAULT_V2_DB_NAME,
+): Promise<void> {
+  const db = await openV2Database(dbName);
+  try {
+    const tx = db.transaction("meta", "readwrite", { durability: "strict" });
+    const done = idbTxDone(tx);
+    const store = tx.objectStore("meta");
+    const req = store.get("installerLock");
+    req.onsuccess = () => {
+      const existing = req.result as InstallerLeaseLock | undefined;
+      if (existing && existing.ownerId === ownerId) {
+        store.delete("installerLock");
+      }
+    };
+    await done;
   } finally {
     db.close();
   }
@@ -380,8 +561,9 @@ export async function commitActiveRelease(
     const pausedReq = personalStore.get("paused");
     const curReq = metaStore.get("activeReleaseId");
     const targetRelReq = relStore.get(releaseId);
+    const stagingReq = metaStore.get("stagingInstall");
 
-    targetRelReq.onsuccess = () => {
+    stagingReq.onsuccess = () => {
       if ((!options.ignorePaused && pausedReq.result) || signal.aborted) {
         tx.abort();
         return;
@@ -392,7 +574,7 @@ export async function commitActiveRelease(
         return;
       }
       const targetRel = targetRelReq.result as StoredReleaseRecord | undefined;
-      if (!targetRel) {
+      if (!targetRel || targetRel.status === "staged") {
         tx.abort();
         return;
       }
@@ -411,6 +593,10 @@ export async function commitActiveRelease(
       relStore.put({ ...targetRel, status: "active", activatedAt: now });
       metaStore.put(releaseId, "activeReleaseId");
       metaStore.put(now, "lastActivatedAt");
+      const staging = stagingReq.result as StagingInstallRecord | undefined;
+      if (staging && staging.releaseId === releaseId) {
+        metaStore.delete("stagingInstall");
+      }
     };
 
     await done;
@@ -440,35 +626,76 @@ export async function cacheAssetBytes(
   await cache.put(assetUrl, response);
 }
 
+export async function inspectCachedAsset(
+  cacheName: string,
+  assetUrl: string,
+  expectedBytes?: number,
+  expectedSha256?: string,
+): Promise<"ok" | "missing" | "corrupted"> {
+  if (typeof caches === "undefined") return "missing";
+  const cache = await caches.open(cacheName);
+  const matched = await cache.match(assetUrl);
+  if (!matched) return "missing";
+  if (!matched.ok) return "corrupted";
+  const buf = await matched.arrayBuffer();
+  if (expectedBytes !== undefined && buf.byteLength !== expectedBytes) {
+    return "corrupted";
+  }
+  if (expectedSha256) {
+    const actualSha = await sha256Hex(new Uint8Array(buf));
+    if (actualSha !== expectedSha256) {
+      return "corrupted";
+    }
+  }
+  return "ok";
+}
+
 export async function hasCachedAsset(
   cacheName: string,
   assetUrl: string,
   expectedBytes?: number,
+  expectedSha256?: string,
 ): Promise<boolean> {
+  return (await inspectCachedAsset(cacheName, assetUrl, expectedBytes, expectedSha256)) === "ok";
+}
+
+export async function deleteCachedAsset(cacheName: string, assetUrl: string): Promise<boolean> {
   if (typeof caches === "undefined") return false;
   const cache = await caches.open(cacheName);
-  const matched = await cache.match(assetUrl);
-  if (!matched || !matched.ok) return false;
-  if (expectedBytes !== undefined) {
-    const buf = await matched.arrayBuffer();
-    if (buf.byteLength !== expectedBytes) return false;
-  }
-  return true;
+  return cache.delete(assetUrl);
 }
 
 export interface StorageReconciliationResult {
   activeReleaseId: string | null;
   previousReleaseId: string | null;
+  stagingReleaseId: string | null;
   isComplete: boolean;
   missingPackIds: string[];
+  corruptedPackIds: string[];
   missingFontAssetIds: string[];
+  corruptedFontAssetIds: string[];
   missingIndexes: boolean;
   manifest: ManifestV2 | null;
 }
 
+function isPreparedIndexValid(idx: PreparedReleaseIndexes | undefined): boolean {
+  if (!idx || typeof idx !== "object") return false;
+  return (
+    Array.isArray(idx.ayahStartPage) &&
+    idx.ayahStartPage.length > 1 &&
+    Array.isArray(idx.ayahEndPage) &&
+    idx.ayahEndPage.length === idx.ayahStartPage.length &&
+    typeof idx.surahPageBounds === "object" &&
+    idx.surahPageBounds !== null &&
+    Object.keys(idx.surahPageBounds).length > 0 &&
+    typeof idx.pageToAyahIndices === "object" &&
+    idx.pageToAyahIndices !== null
+  );
+}
+
 /**
  * Reconcile persisted IndexedDB + Cache Storage state for a release.
- * Detects storage eviction, partial writes after abrupt termination, or missing fonts.
+ * Detects storage eviction, partial writes after abrupt termination, corrupted packs, or corrupted/missing fonts.
  */
 export async function verifyPersistedRelease(
   releaseId: string,
@@ -477,55 +704,92 @@ export async function verifyPersistedRelease(
     assetCacheName?: string;
     contentBaseUrl?: string;
     checkAssetCache?: boolean;
+    deepVerify?: boolean;
   } = {},
 ): Promise<StorageReconciliationResult> {
   const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
   const cacheName = options.assetCacheName ?? DEFAULT_V2_ASSET_CACHE;
   const baseUrl = (options.contentBaseUrl ?? "/content-v2").replace(/\/+$/, "");
   const checkCache = options.checkAssetCache ?? typeof caches !== "undefined";
+  const deepVerify = options.deepVerify ?? false;
 
   const rec = await getRelease(releaseId, dbName);
   const prevId = (await getMeta<string>("previousReleaseId", dbName)) ?? null;
+  const staging = await getStagingInstall(dbName);
   if (!rec) {
     return {
       activeReleaseId: null,
       previousReleaseId: prevId,
+      stagingReleaseId: staging?.releaseId ?? null,
       isComplete: false,
       missingPackIds: ["manifest"],
+      corruptedPackIds: [],
       missingFontAssetIds: [],
+      corruptedFontAssetIds: [],
       missingIndexes: true,
       manifest: null,
     };
   }
 
   const missingPackIds: string[] = [];
+  const corruptedPackIds: string[] = [];
   const missingFontAssetIds: string[] = [];
+  const corruptedFontAssetIds: string[] = [];
 
   for (const pack of rec.manifest.packs) {
     if (!pack.required) continue;
     if (pack.kind === "indexeddb-json") {
-      const present = await hasPack(pack.packSha256, dbName);
-      if (!present) missingPackIds.push(pack.id);
+      const art = pack.artifacts[0];
+      const status = await inspectStoredPack(
+        pack.packSha256,
+        {
+          packId: pack.id,
+          decodedSha256: art.decodedSha256,
+          decodedBytes: art.decodedBytes,
+        },
+        { dbName, deepVerify },
+      );
+      if (status === "missing") missingPackIds.push(pack.id);
+      else if (status === "corrupted") {
+        missingPackIds.push(pack.id);
+        corruptedPackIds.push(pack.id);
+      }
     } else if (pack.kind === "cache-assets" && checkCache) {
       for (const art of pack.artifacts) {
         const assetUrl = `${baseUrl}/${art.path}`;
-        const present = await hasCachedAsset(cacheName, assetUrl, art.decodedBytes);
-        if (!present) missingFontAssetIds.push(art.id);
+        const status = await inspectCachedAsset(
+          cacheName,
+          assetUrl,
+          art.decodedBytes,
+          art.decodedSha256,
+        );
+        if (status === "missing") missingFontAssetIds.push(art.id);
+        else if (status === "corrupted") {
+          missingFontAssetIds.push(art.id);
+          corruptedFontAssetIds.push(art.id);
+        }
       }
     }
   }
 
   const idx = await getPreparedIndexes(releaseId, dbName);
-  const missingIndexes = !idx;
+  const missingIndexes = !isPreparedIndexValid(idx);
   const isComplete =
-    missingPackIds.length === 0 && missingFontAssetIds.length === 0 && !missingIndexes;
+    missingPackIds.length === 0 &&
+    corruptedPackIds.length === 0 &&
+    missingFontAssetIds.length === 0 &&
+    corruptedFontAssetIds.length === 0 &&
+    !missingIndexes;
 
   return {
     activeReleaseId: releaseId,
     previousReleaseId: prevId,
+    stagingReleaseId: staging?.releaseId ?? null,
     isComplete,
     missingPackIds,
+    corruptedPackIds,
     missingFontAssetIds,
+    corruptedFontAssetIds,
     missingIndexes,
     manifest: rec.manifest,
   };
@@ -536,17 +800,22 @@ export async function reconcileActiveStorage(options: {
   assetCacheName?: string;
   contentBaseUrl?: string;
   checkAssetCache?: boolean;
+  deepVerify?: boolean;
 } = {}): Promise<StorageReconciliationResult> {
   const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
   const activeId = await getMeta<string>("activeReleaseId", dbName);
   const prevId = (await getMeta<string>("previousReleaseId", dbName)) ?? null;
+  const staging = await getStagingInstall(dbName);
   if (!activeId) {
     return {
       activeReleaseId: null,
       previousReleaseId: prevId,
+      stagingReleaseId: staging?.releaseId ?? null,
       isComplete: false,
       missingPackIds: [],
+      corruptedPackIds: [],
       missingFontAssetIds: [],
+      corruptedFontAssetIds: [],
       missingIndexes: true,
       manifest: null,
     };
@@ -555,99 +824,200 @@ export async function reconcileActiveStorage(options: {
 }
 
 /**
- * Register a client tab lease so garbage collection never deletes packs pinned by an open reader/worker tab.
+ * Atomically register, heartbeat, or release a client tab lease inside ONE strict-durability
+ * IndexedDB transaction so concurrent tabs can never clobber each other's leases.
  */
 export async function updateClientLease(
   tabId: string,
   releaseId: string | null,
   dbName: string = DEFAULT_V2_DB_NAME,
-): Promise<void> {
+  leaseTtlMs: number = DEFAULT_LEASE_TTL_MS,
+  hasWebLock = false,
+): Promise<Record<string, ClientLease>> {
+  const db = await openV2Database(dbName);
+  try {
+    const tx = db.transaction("meta", "readwrite", { durability: "strict" });
+    const done = idbTxDone(tx);
+    const store = tx.objectStore("meta");
+    let cleaned: Record<string, ClientLease> = {};
+    const req = store.get("clientLeases");
+    req.onsuccess = () => {
+      const now = Date.now();
+      const existing = (req.result as Record<string, ClientLease> | undefined) ?? {};
+      cleaned = {};
+      for (const [k, lease] of Object.entries(existing)) {
+        if (now - lease.updatedAt < leaseTtlMs && k !== tabId) {
+          cleaned[k] = lease;
+        }
+      }
+      if (releaseId) {
+        cleaned[tabId] = { tabId, releaseId, updatedAt: now, hasWebLock };
+      }
+      store.put(cleaned, "clientLeases");
+    };
+    await done;
+    return cleaned;
+  } finally {
+    db.close();
+  }
+}
+
+async function queryHeldLeaseLockNames(): Promise<Set<string> | null> {
+  if (typeof navigator === "undefined" || typeof navigator.locks?.query !== "function") {
+    return null;
+  }
+  try {
+    const snapshot = await navigator.locks.query();
+    return new Set(
+      (snapshot.held ?? [])
+        .map((item) => item.name)
+        .filter((name): name is string => typeof name === "string"),
+    );
+  } catch {
+    return null;
+  }
+}
+
+export async function listActiveClientLeases(
+  dbName: string = DEFAULT_V2_DB_NAME,
+  leaseTtlMs: number = DEFAULT_LEASE_TTL_MS,
+): Promise<ClientLease[]> {
+  const [existing, heldLocks] = await Promise.all([
+    getMeta<Record<string, ClientLease>>("clientLeases", dbName),
+    queryHeldLeaseLockNames(),
+  ]);
   const now = Date.now();
-  const existing = (await getMeta<Record<string, ClientLease>>("clientLeases", dbName)) ?? {};
-  // Prune stale leases older than 10 minutes
-  const cleaned: Record<string, ClientLease> = {};
-  for (const [k, lease] of Object.entries(existing)) {
-    if (now - lease.updatedAt < 10 * 60 * 1000 && k !== tabId) {
-      cleaned[k] = lease;
+  return Object.values(existing ?? {}).filter((lease) => {
+    if (now - lease.updatedAt >= leaseTtlMs) return false;
+    if (lease.hasWebLock && heldLocks !== null) {
+      return heldLocks.has(formatClientLeaseLockName(dbName, lease.tabId));
     }
-  }
-  if (releaseId) {
-    cleaned[tabId] = { tabId, releaseId, updatedAt: now };
-  }
-  await setMeta("clientLeases", cleaned, dbName);
+    return true;
+  });
 }
 
 /**
- * Safely garbage-collect unreferenced packs, old releases, and orphaned font cache entries.
- * NEVER touches `personal` store or packs referenced by activeReleaseId, previousReleaseId, or active tab leases.
+ * Atomically garbage-collect unreferenced packs, old releases, and orphaned font cache entries.
+ * All IndexedDB protection-set calculations and deletions execute in a SINGLE strict-durability
+ * transaction so concurrent leases or staging installs can never be raced.
+ * NEVER touches `personal` store or packs referenced by activeReleaseId, live client leases,
+ * active staging installs, or (by default) previousReleaseId.
  */
 export async function gcUnreferencedPacks(options: {
   dbName?: string;
   assetCacheName?: string;
   contentBaseUrl?: string;
-} = {}): Promise<{ deletedPacks: number; deletedReleases: number; deletedAssets: number }> {
+  leaseTtlMs?: number;
+  includePreviousRelease?: boolean;
+} = {}): Promise<{
+  deletedPacks: number;
+  deletedReleases: number;
+  deletedAssets: number;
+  freedPackBytes: number;
+  protectedReleaseIds: string[];
+}> {
   const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
   const cacheName = options.assetCacheName ?? DEFAULT_V2_ASSET_CACHE;
   const baseUrl = (options.contentBaseUrl ?? "/content-v2").replace(/\/+$/, "");
-
-  const activeId = await getMeta<string>("activeReleaseId", dbName);
-  const prevId = await getMeta<string>("previousReleaseId", dbName);
-  const leases = (await getMeta<Record<string, ClientLease>>("clientLeases", dbName)) ?? {};
-
-  const protectedReleaseIds = new Set<string>();
-  if (activeId) protectedReleaseIds.add(activeId);
-  if (prevId) protectedReleaseIds.add(prevId);
-  const now = Date.now();
-  for (const lease of Object.values(leases)) {
-    if (now - lease.updatedAt < 10 * 60 * 1000) {
-      protectedReleaseIds.add(lease.releaseId);
-    }
-  }
-
-  const allReleases = await listReleases(dbName);
-  const referencedPackShas = new Set<string>();
-  const referencedAssetUrls = new Set<string>();
-
-  for (const rel of allReleases) {
-    if (!protectedReleaseIds.has(rel.releaseId)) continue;
-    for (const pack of rel.manifest.packs) {
-      if (pack.kind === "indexeddb-json") {
-        referencedPackShas.add(pack.packSha256);
-      } else if (pack.kind === "cache-assets") {
-        for (const art of pack.artifacts) {
-          referencedAssetUrls.add(`${baseUrl}/${art.path}`);
-        }
-      }
-    }
-  }
+  const leaseTtlMs = options.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS;
+  const includePreviousRelease = options.includePreviousRelease ?? false;
 
   let deletedPacks = 0;
   let deletedReleases = 0;
   let deletedAssets = 0;
+  let freedPackBytes = 0;
+  const protectedReleaseIds = new Set<string>();
+  const referencedAssetUrls = new Set<string>();
+  const heldLeaseLocks = await queryHeldLeaseLockNames();
 
   const db = await openV2Database(dbName);
   try {
-    const tx = db.transaction(["packs", "releases", "indexes"], "readwrite", { durability: "strict" });
+    const tx = db.transaction(["meta", "packs", "releases", "indexes"], "readwrite", {
+      durability: "strict",
+    });
+    const done = idbTxDone(tx);
+    const metaStore = tx.objectStore("meta");
     const packStore = tx.objectStore("packs");
     const relStore = tx.objectStore("releases");
     const idxStore = tx.objectStore("indexes");
 
-    const packKeys = await idbReq<IDBValidKey[]>(packStore.getAllKeys());
-    for (const k of packKeys) {
-      const sha = String(k);
-      if (!referencedPackShas.has(sha)) {
-        packStore.delete(sha);
-        deletedPacks += 1;
+    const activeReq = metaStore.get("activeReleaseId");
+    const prevReq = metaStore.get("previousReleaseId");
+    const leasesReq = metaStore.get("clientLeases");
+    const stagingReq = metaStore.get("stagingInstall");
+    const allRelReq = relStore.getAll();
+    const allPacksReq = packStore.getAll();
+
+    allPacksReq.onsuccess = () => {
+      const now = Date.now();
+      const activeId = activeReq.result as string | undefined;
+      const prevId = prevReq.result as string | undefined;
+      const leases = (leasesReq.result as Record<string, ClientLease> | undefined) ?? {};
+      const staging = stagingReq.result as StagingInstallRecord | undefined;
+      const allReleases = (allRelReq.result as StoredReleaseRecord[]) ?? [];
+      const allPacks = (allPacksReq.result as StoredPackRecord[]) ?? [];
+
+      const liveLeasedReleases = new Set<string>();
+      const cleanedLeases: Record<string, ClientLease> = {};
+      for (const [k, lease] of Object.entries(leases)) {
+        const lockAlive =
+          !lease.hasWebLock ||
+          heldLeaseLocks === null ||
+          heldLeaseLocks.has(formatClientLeaseLockName(dbName, lease.tabId));
+        if (now - lease.updatedAt < leaseTtlMs && lockAlive) {
+          cleanedLeases[k] = lease;
+          liveLeasedReleases.add(lease.releaseId);
+          protectedReleaseIds.add(lease.releaseId);
+        }
       }
-    }
-    for (const rel of allReleases) {
-      if (!protectedReleaseIds.has(rel.releaseId)) {
-        relStore.delete(rel.releaseId);
-        idxStore.delete(rel.releaseId);
-        deletedReleases += 1;
+      metaStore.put(cleanedLeases, "clientLeases");
+
+      if (activeId) protectedReleaseIds.add(activeId);
+      if (prevId) {
+        if (!includePreviousRelease || liveLeasedReleases.has(prevId)) {
+          protectedReleaseIds.add(prevId);
+        } else {
+          // Only cleared during explicit emergency quota reclamation when NO tab leases prevId
+          metaStore.delete("previousReleaseId");
+        }
       }
-    }
-    await idbTxDone(tx);
+      if (staging && now - staging.updatedAt < leaseTtlMs) {
+        protectedReleaseIds.add(staging.releaseId);
+      } else if (staging) {
+        metaStore.delete("stagingInstall");
+      }
+
+      const referencedPackShas = new Set<string>();
+      for (const rel of allReleases) {
+        if (!protectedReleaseIds.has(rel.releaseId)) continue;
+        for (const pack of rel.manifest.packs) {
+          if (pack.kind === "indexeddb-json") {
+            referencedPackShas.add(pack.packSha256);
+          } else if (pack.kind === "cache-assets") {
+            for (const art of pack.artifacts) {
+              referencedAssetUrls.add(`${baseUrl}/${art.path}`);
+            }
+          }
+        }
+      }
+
+      for (const packRec of allPacks) {
+        if (!referencedPackShas.has(packRec.packSha256)) {
+          packStore.delete(packRec.packSha256);
+          deletedPacks += 1;
+          freedPackBytes += packRec.decodedBytes || 0;
+        }
+      }
+      for (const rel of allReleases) {
+        if (!protectedReleaseIds.has(rel.releaseId)) {
+          relStore.delete(rel.releaseId);
+          idxStore.delete(rel.releaseId);
+          deletedReleases += 1;
+        }
+      }
+    };
+
+    await done;
   } finally {
     db.close();
   }
@@ -664,5 +1034,11 @@ export async function gcUnreferencedPacks(options: {
     }
   }
 
-  return { deletedPacks, deletedReleases, deletedAssets };
+  return {
+    deletedPacks,
+    deletedReleases,
+    deletedAssets,
+    freedPackBytes,
+    protectedReleaseIds: Array.from(protectedReleaseIds).sort(),
+  };
 }
