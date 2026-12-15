@@ -39,8 +39,10 @@ import {
   getPack,
   getPersonal,
   getRelease,
+  getStagingInstall,
   inspectCachedAsset,
   inspectStoredPack,
+  InstallerLockLostError,
   putPack,
   putPreparedIndexes,
   putRelease,
@@ -296,6 +298,7 @@ export class V2OfflineInstaller {
     Pick<V2InstallerConfig, "channelPath" | "manifestPath" | "fetchImpl" | "checkShellReady" | "repairShell">;
 
   private readonly ownerId = `inst-${Math.random().toString(36).slice(2, 10)}`;
+  private activeFallbackLockOwnerId: string | undefined = undefined;
   private snapshot: InstallerSnapshot;
   private listeners = new Set<(snap: InstallerSnapshot) => void>();
   private activeTask: AbortController | null = null;
@@ -478,16 +481,27 @@ export class V2OfflineInstaller {
     }
 
     const renewMs = Math.max(1000, Math.floor(this.cfg.installerLockTtlMs / 3));
+    let ownershipLost = false;
     const timer = setInterval(() => {
       void renewInstallerLock(this.ownerId, {
         dbName: this.cfg.dbName,
         ttlMs: this.cfg.installerLockTtlMs,
-      }).catch(() => {});
+      })
+        .then((ok) => {
+          if (!ok) ownershipLost = true;
+        })
+        .catch(() => {});
     }, renewMs);
+    this.activeFallbackLockOwnerId = this.ownerId;
     try {
-      return await fn();
+      const result = await fn();
+      if (ownershipLost) {
+        throw new InstallerLockLostError();
+      }
+      return result;
     } finally {
       clearInterval(timer);
+      this.activeFallbackLockOwnerId = undefined;
       await releaseInstallerLock(this.ownerId, this.cfg.dbName).catch(() => {});
     }
   }
@@ -854,7 +868,10 @@ export class V2OfflineInstaller {
       contentBaseUrl: this.cfg.contentBaseUrl,
       leaseTtlMs: this.cfg.leaseTtlMs,
       includePreviousRelease: false,
-    }).catch(() => {});
+      expectedLockOwnerId: this.activeFallbackLockOwnerId,
+    }).catch((err) => {
+      if (err instanceof InstallerLockLostError) throw err;
+    });
 
     status = await checkEst();
     if (status.ok) return;
@@ -867,7 +884,10 @@ export class V2OfflineInstaller {
         contentBaseUrl: this.cfg.contentBaseUrl,
         leaseTtlMs: this.cfg.leaseTtlMs,
         includePreviousRelease: true,
-      }).catch(() => {});
+        expectedLockOwnerId: this.activeFallbackLockOwnerId,
+      }).catch((err) => {
+        if (err instanceof InstallerLockLostError) throw err;
+      });
       status = await checkEst();
       if (status.ok) return;
     }
@@ -981,6 +1001,9 @@ export class V2OfflineInstaller {
       });
 
       const currentActiveId = await getMeta<string>("activeReleaseId", this.cfg.dbName);
+      const existingStaging = await getStagingInstall(this.cfg.dbName);
+      // Automatically enforce cryptographic content-hash verification when resuming an interrupted install!
+      const effectiveDeepVerify = Boolean(options.deepVerify || existingStaging);
 
       // Stage 2: Check existing verified content-addressed packs & per-font artifacts (self-healing corrupted ones!)
       this.emit({
@@ -1008,7 +1031,7 @@ export class V2OfflineInstaller {
               decodedSha256: art.decodedSha256,
               decodedBytes: art.decodedBytes,
             },
-            { dbName: this.cfg.dbName, deepVerify: options.deepVerify ?? false },
+            { dbName: this.cfg.dbName, deepVerify: effectiveDeepVerify },
           );
           if (status === "ok") {
             packsReused += 1;
@@ -1367,11 +1390,12 @@ export class V2OfflineInstaller {
         messageArabic: "اكتمل التحقق · جارٍ تفعيل الإصدار الجديد ذريًا...",
       });
 
-      // Stage 6: Atomic activation pointer flip (clears stagingInstall atomically)
+      // Stage 6: Atomic activation pointer flip (clears stagingInstall atomically & enforces fallback lock fencing)
       const tAct0 = performance.now();
       const activated = await commitActiveRelease(manifest.releaseId, currentActiveId, controller.signal, {
         dbName: this.cfg.dbName,
         preservePrevious: true,
+        expectedLockOwnerId: this.activeFallbackLockOwnerId,
       });
       timings.activateMs = +(performance.now() - tAct0).toFixed(2);
 
@@ -1384,13 +1408,16 @@ export class V2OfflineInstaller {
         messageArabic: "تم تفعيل إصدار المكتبة بنجاح",
       });
 
-      // Reference-aware atomic GC (preserves activeReleaseId, previousReleaseId, and active tab leases!)
+      // Reference-aware atomic GC (preserves activeReleaseId, previousReleaseId, and active tab leases; fenced!)
       await gcUnreferencedPacks({
         dbName: this.cfg.dbName,
         assetCacheName: this.cfg.assetCacheName,
         contentBaseUrl: this.cfg.contentBaseUrl,
         leaseTtlMs: this.cfg.leaseTtlMs,
-      }).catch(() => {});
+        expectedLockOwnerId: this.activeFallbackLockOwnerId,
+      }).catch((err) => {
+        if (err instanceof InstallerLockLostError) throw err;
+      });
 
       // Best-effort persistent storage request after verified offline install
       if (typeof navigator !== "undefined" && typeof navigator.storage?.persist === "function") {
@@ -1662,6 +1689,7 @@ export class V2OfflineInstaller {
         dbName: this.cfg.dbName,
         preservePrevious: true,
         ignorePaused: true,
+        expectedLockOwnerId: this.activeFallbackLockOwnerId,
       });
       await this.reconcile();
       this.bc?.postMessage({ kind: "rolled_back", releaseId: prevId });

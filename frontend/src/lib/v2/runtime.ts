@@ -26,13 +26,17 @@ import type { Track } from "../audio";
 import { play } from "../playback";
 import { android } from "../platform";
 import {
+  acquireInstallerLock,
+  commitActiveRelease,
   DEFAULT_LEASE_TTL_MS,
   DEFAULT_V2_ASSET_CACHE,
   DEFAULT_V2_DB_NAME,
   gcUnreferencedPacks,
   getPersonal,
   listActiveClientLeases,
+  mutatePersonal,
   PERSONAL_SCHEMA_VERSION,
+  releaseInstallerLock,
   setPersonal,
 } from "./db.ts";
 import {
@@ -272,9 +276,10 @@ export async function loadV2PersonalData(): Promise<V2PersonalState> {
     if (schemaVer === undefined) {
       await setPersonal("personalSchemaVersion", PERSONAL_SCHEMA_VERSION, V2_DB_NAME).catch(() => {});
     }
-    let readingPosition = pos ?? null;
-    // Non-destructive read-only fallback for the production website's `fathaker-reading-page` localStorage key
-    if (!readingPosition && typeof localStorage !== "undefined") {
+    let readingPosition: V2ReadingPosition | null = pos ?? null;
+    // Non-destructive one-time read-only fallback for production `fathaker-reading-page` ONLY when unset (`pos === undefined`).
+    // Explicitly cleared (`pos === null`) or updated positions are NEVER resurrected by localStorage!
+    if (pos === undefined && typeof localStorage !== "undefined") {
       const legacyPage = Number(localStorage.getItem("fathaker-reading-page"));
       if (Number.isInteger(legacyPage) && legacyPage >= 1 && legacyPage <= 604) {
         readingPosition = {
@@ -283,11 +288,19 @@ export async function loadV2PersonalData(): Promise<V2PersonalState> {
           mode: "printed",
           updatedAt: Date.now(),
         };
+        await mutatePersonal<V2ReadingPosition | null>(
+          "readingPosition",
+          (existing) => (existing !== undefined ? existing : readingPosition),
+          V2_DB_NAME,
+        ).catch(() => {});
       }
     }
     const rawTheme =
-      savedTheme ??
-      (typeof localStorage !== "undefined" ? localStorage.getItem("fathaker-theme") : null);
+      savedTheme !== undefined
+        ? savedTheme
+        : typeof localStorage !== "undefined"
+          ? localStorage.getItem("fathaker-theme")
+          : null;
     const theme: "light" | "dark" | "system" =
       rawTheme === "light" || rawTheme === "dark" || rawTheme === "system" ? rawTheme : "system";
     const validScale = [85, 100, 115, 130, 150].includes(Number(scale)) ? Number(scale) : 100;
@@ -312,9 +325,10 @@ export async function loadV2PersonalData(): Promise<V2PersonalState> {
 export async function setV2Theme(value: string): Promise<void> {
   const normalized: "light" | "dark" | "system" =
     value === "light" || value === "dark" || value === "system" ? value : "system";
-  const cur = get(v2Personal);
-  v2Personal.set({ ...cur, loaded: true, theme: normalized });
-  await setPersonal("theme", normalized, V2_DB_NAME).catch(() => {});
+  await mutatePersonal<"light" | "dark" | "system">("theme", () => normalized, V2_DB_NAME).catch(
+    () => {},
+  );
+  v2Personal.update((cur) => ({ ...cur, loaded: true, theme: normalized }));
   notifyPersonalUpdated();
 }
 
@@ -327,75 +341,92 @@ export async function loadV2FavoriteStations(
   stations: Array<{ id: number; slug: string }>,
 ): Promise<number[]> {
   if (!stations.length) return [];
-  const existing = await getPersonal<number[]>("favoriteStations", V2_DB_NAME).catch(() => undefined);
-  let ids: number[];
-  if (Array.isArray(existing)) {
-    ids = existing;
-  } else {
-    // Non-destructive read-only fallback for the production website's `fathaker_liked_radios` localStorage key
-    let legacySlugs: unknown = [];
-    try {
-      legacySlugs = JSON.parse(localStorage.getItem("fathaker_liked_radios") ?? "[]");
-    } catch {
-      legacySlugs = [];
-    }
-    const slugSet = new Set(Array.isArray(legacySlugs) ? legacySlugs : []);
-    ids = stations.filter((s) => slugSet.has(s.slug)).map((s) => s.id);
-    await setPersonal("favoriteStations", ids, V2_DB_NAME).catch(() => {});
-  }
-  const cur = get(v2Personal);
-  v2Personal.set({ ...cur, loaded: true, favoriteStations: ids });
+  // Atomic single-transaction initialization: imports production `fathaker_liked_radios` ONLY
+  // when `favoriteStations` is `undefined`. Once initialized (even as `[]`), deleted stations
+  // can NEVER be resurrected by localStorage!
+  const ids = await mutatePersonal<number[]>(
+    "favoriteStations",
+    (existing) => {
+      if (Array.isArray(existing)) return existing;
+      let legacySlugs: unknown = [];
+      try {
+        legacySlugs = JSON.parse(localStorage.getItem("fathaker_liked_radios") ?? "[]");
+      } catch {
+        legacySlugs = [];
+      }
+      const slugSet = new Set(Array.isArray(legacySlugs) ? legacySlugs : []);
+      return stations.filter((s) => slugSet.has(s.slug)).map((s) => s.id);
+    },
+    V2_DB_NAME,
+  ).catch(() => []);
+  v2Personal.update((cur) => ({ ...cur, loaded: true, favoriteStations: ids }));
   return ids;
 }
 
 export async function toggleV2FavoriteStation(id: number): Promise<number[]> {
-  const existing = (await getPersonal<number[]>("favoriteStations", V2_DB_NAME).catch(() => undefined)) ?? [];
-  const nextIds = existing.includes(id) ? existing.filter((x) => x !== id) : [...existing, id];
-  const cur = get(v2Personal);
-  v2Personal.set({ ...cur, loaded: true, favoriteStations: nextIds });
-  await setPersonal("favoriteStations", nextIds, V2_DB_NAME);
+  const nextIds = await mutatePersonal<number[]>(
+    "favoriteStations",
+    (existing) => {
+      const list = Array.isArray(existing) ? existing : [];
+      return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
+    },
+    V2_DB_NAME,
+  );
+  v2Personal.update((cur) => ({ ...cur, loaded: true, favoriteStations: nextIds }));
   notifyPersonalUpdated();
   return nextIds;
 }
 
 export async function toggleFavoriteAyah(verseKey: string): Promise<boolean> {
-  const cur = get(v2Personal);
-  const exists = cur.favoriteAyahs.includes(verseKey);
-  const nextFavs = exists
-    ? cur.favoriteAyahs.filter((k) => k !== verseKey)
-    : [...cur.favoriteAyahs, verseKey];
-  v2Personal.set({ ...cur, loaded: true, favoriteAyahs: nextFavs });
-  await setPersonal("favorites", nextFavs, V2_DB_NAME);
+  let added = false;
+  const nextFavs = await mutatePersonal<string[]>(
+    "favorites",
+    (existing) => {
+      const list = Array.isArray(existing) ? existing : [];
+      if (list.includes(verseKey)) {
+        added = false;
+        return list.filter((k) => k !== verseKey);
+      }
+      added = true;
+      return [...list, verseKey];
+    },
+    V2_DB_NAME,
+  );
+  v2Personal.update((cur) => ({ ...cur, loaded: true, favoriteAyahs: nextFavs }));
   notifyPersonalUpdated();
-  return !exists;
+  return added;
 }
 
 export async function saveV2Bookmark(
   pos: CanonicalReadingPosition,
   surahName?: string,
 ): Promise<V2Bookmark> {
-  const cur = get(v2Personal);
   const entry: V2Bookmark = {
     verseKey: pos.verseKey || `page:${pos.page}`,
     page: pos.page,
     surahName,
     savedAt: Date.now(),
   };
-  const nextBms = [
-    entry,
-    ...cur.bookmarks.filter((b) => b.verseKey !== entry.verseKey),
-  ].slice(0, 60);
-  v2Personal.set({ ...cur, loaded: true, bookmarks: nextBms });
-  await setPersonal("bookmarks", nextBms, V2_DB_NAME);
+  const nextBms = await mutatePersonal<V2Bookmark[]>(
+    "bookmarks",
+    (existing) => {
+      const list = Array.isArray(existing) ? existing : [];
+      return [entry, ...list.filter((b) => b.verseKey !== entry.verseKey)].slice(0, 60);
+    },
+    V2_DB_NAME,
+  );
+  v2Personal.update((cur) => ({ ...cur, loaded: true, bookmarks: nextBms }));
   notifyPersonalUpdated();
   return entry;
 }
 
 export async function removeV2Bookmark(verseKey: string): Promise<void> {
-  const cur = get(v2Personal);
-  const nextBms = cur.bookmarks.filter((b) => b.verseKey !== verseKey);
-  v2Personal.set({ ...cur, loaded: true, bookmarks: nextBms });
-  await setPersonal("bookmarks", nextBms, V2_DB_NAME);
+  const nextBms = await mutatePersonal<V2Bookmark[]>(
+    "bookmarks",
+    (existing) => (Array.isArray(existing) ? existing.filter((b) => b.verseKey !== verseKey) : []),
+    V2_DB_NAME,
+  );
+  v2Personal.update((cur) => ({ ...cur, loaded: true, bookmarks: nextBms }));
   notifyPersonalUpdated();
 }
 
@@ -403,31 +434,34 @@ export async function setV2ReaderPreference(
   key: "showMutashabihat" | "fontScale",
   value: boolean | number,
 ): Promise<void> {
-  const cur = get(v2Personal);
-  const next = { ...cur, loaded: true, [key]: value };
-  v2Personal.set(next);
-  await setPersonal(key, value, V2_DB_NAME);
+  await mutatePersonal<boolean | number>(key, () => value, V2_DB_NAME);
+  v2Personal.update((cur) => ({ ...cur, loaded: true, [key]: value }));
   notifyPersonalUpdated();
 }
 
 export async function updateV2ReadingPosition(
   pos: CanonicalReadingPosition,
 ): Promise<void> {
-  const cur = get(v2Personal);
   const nextPos: V2ReadingPosition = {
     page: pos.page,
     verseKey: pos.verseKey ?? null,
     mode: pos.mode,
     updatedAt: Date.now(),
   };
-  v2Personal.set({ ...cur, loaded: true, readingPosition: nextPos });
-  await setPersonal("readingPosition", nextPos, V2_DB_NAME);
+  await mutatePersonal<V2ReadingPosition | null>("readingPosition", () => nextPos, V2_DB_NAME);
+  v2Personal.update((cur) => ({ ...cur, loaded: true, readingPosition: nextPos }));
   notifyPersonalUpdated();
   try {
     localStorage.setItem("fathaker-reading-page", String(pos.page));
   } catch {
     /* IndexedDB is authoritative. */
   }
+}
+
+export async function clearV2ReadingPosition(): Promise<void> {
+  await mutatePersonal<V2ReadingPosition | null>("readingPosition", () => null, V2_DB_NAME);
+  v2Personal.update((cur) => ({ ...cur, loaded: true, readingPosition: null }));
+  notifyPersonalUpdated();
 }
 
 export async function hydrateV2Provider(
@@ -571,10 +605,41 @@ export function observeV2Tabs(): () => void {
       getPinnedReleaseId: () => get(v2PinnedReleaseId),
       getPendingReleaseId: () => get(v2PendingReleaseId),
       getPersonal: () => get(v2Personal),
+      loadPersonalData: () => loadV2PersonalData(),
+      toggleFavoriteAyah: (vk: string) => toggleFavoriteAyah(vk),
+      saveBookmark: (pos: CanonicalReadingPosition, surahName?: string) => saveV2Bookmark(pos, surahName),
+      removeBookmark: (vk: string) => removeV2Bookmark(vk),
+      loadFavoriteStations: (stations: Array<{ id: number; slug: string }>) => loadV2FavoriteStations(stations),
+      toggleFavoriteStation: (id: number) => toggleV2FavoriteStation(id),
+      setReaderPreference: (key: "showMutashabihat" | "fontScale", value: boolean | number) =>
+        setV2ReaderPreference(key, value),
+      clearReadingPosition: () => clearV2ReadingPosition(),
       adoptActiveRelease: () => adoptActiveV2Release(),
       rollback: () => rollbackV2(),
       verifyAndRepair: (opts?: Parameters<typeof verifyAndRepairV2>[0]) => verifyAndRepairV2(opts),
-      runGc: (opts?: Parameters<typeof runV2GarbageCollection>[0]) => runV2GarbageCollection(opts),
+      runGc: (opts?: Parameters<typeof runV2GarbageCollection>[0] & { expectedLockOwnerId?: string }) =>
+        gcUnreferencedPacks({
+          dbName: V2_DB_NAME,
+          assetCacheName: V2_ASSET_CACHE,
+          contentBaseUrl: V2_CONTENT_BASE,
+          leaseTtlMs: opts?.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS,
+          includePreviousRelease: opts?.includePreviousRelease ?? false,
+          expectedLockOwnerId: opts?.expectedLockOwnerId,
+        }),
+      acquireFallbackLock: (ownerId: string, ttlMs?: number) =>
+        acquireInstallerLock(ownerId, { dbName: V2_DB_NAME, ttlMs }),
+      releaseFallbackLock: (ownerId: string) => releaseInstallerLock(ownerId, V2_DB_NAME),
+      commitActiveReleaseFenced: (
+        releaseId: string,
+        expectedCurrentActiveId: string | undefined,
+        expectedLockOwnerId: string,
+      ) =>
+        commitActiveRelease(releaseId, expectedCurrentActiveId, new AbortController().signal, {
+          dbName: V2_DB_NAME,
+          preservePrevious: true,
+          ignorePaused: true,
+          expectedLockOwnerId,
+        }),
       listClientLeases: (ttlMs?: number) => listActiveClientLeases(V2_DB_NAME, ttlMs),
       dbName: V2_DB_NAME,
       assetCacheName: V2_ASSET_CACHE,

@@ -27,7 +27,19 @@ import type {
   MutashabihatPackV2,
   QuranCorePackV2,
 } from "../contracts.v2.generated";
-import { sha256Hex, validatePackObject, type AnyJsonPackV2 } from "./integrity.ts";
+import {
+  canonicalJsonString,
+  sha256Hex,
+  validatePackObject,
+  type AnyJsonPackV2,
+} from "./integrity.ts";
+
+export class InstallerLockLostError extends Error {
+  constructor(message = "Fallback IndexedDB installer lock ownership was lost or expired.") {
+    super(message);
+    this.name = "InstallerLockLostError";
+  }
+}
 
 export const DEFAULT_V2_DB_NAME = "fathaker-library-v2";
 export const DEFAULT_V2_ASSET_CACHE = "fathaker-v2-assets";
@@ -177,6 +189,33 @@ export async function setPersonal(key: string, value: unknown, dbName: string = 
   }
 }
 
+/**
+ * Atomically read, transform, and write a `personal` store entry inside ONE strict-durability
+ * IndexedDB transaction so simultaneous edits from multiple tabs can never clobber each other.
+ */
+export async function mutatePersonal<T>(
+  key: string,
+  updater: (current: T | undefined) => T,
+  dbName: string = DEFAULT_V2_DB_NAME,
+): Promise<T> {
+  const db = await openV2Database(dbName);
+  try {
+    const tx = db.transaction("personal", "readwrite", { durability: "strict" });
+    const done = idbTxDone(tx);
+    const store = tx.objectStore("personal");
+    let nextValue!: T;
+    const req = store.get(key);
+    req.onsuccess = () => {
+      nextValue = updater(req.result as T | undefined);
+      store.put(nextValue, key);
+    };
+    await done;
+    return nextValue;
+  } finally {
+    db.close();
+  }
+}
+
 export async function getAllPersonal(dbName: string = DEFAULT_V2_DB_NAME): Promise<Record<string, unknown>> {
   const db = await openV2Database(dbName);
   try {
@@ -225,8 +264,21 @@ export async function inspectStoredPack(
     ) {
       return "corrupted";
     }
-    if (options.deepVerify && !validatePackObject(expected.packId, rec.data)) {
-      return "corrupted";
+    if (options.deepVerify) {
+      if (!validatePackObject(expected.packId, rec.data)) {
+        return "corrupted";
+      }
+      // Cryptographic content integrity check against deterministic canonical JSON serialization
+      // (matches Python publisher's `canonical_json_sha256` across all 9 schema-v2 JSON packs).
+      // Catches schema-valid but altered Quran text, tokens, layout, or Mutashabihat ranges!
+      const canonicalBytes = new TextEncoder().encode(canonicalJsonString(rec.data));
+      if (canonicalBytes.byteLength !== expected.decodedBytes) {
+        return "corrupted";
+      }
+      const actualSha = await sha256Hex(canonicalBytes);
+      if (actualSha !== expected.decodedSha256) {
+        return "corrupted";
+      }
     }
     return "ok";
   } finally {
@@ -545,7 +597,12 @@ export async function commitActiveRelease(
   releaseId: string,
   expectedCurrentActiveId: string | undefined,
   signal: AbortSignal,
-  options: { dbName?: string; preservePrevious?: boolean; ignorePaused?: boolean } = {},
+  options: {
+    dbName?: string;
+    preservePrevious?: boolean;
+    ignorePaused?: boolean;
+    expectedLockOwnerId?: string;
+  } = {},
 ): Promise<{ previousReleaseId: string | undefined; activeReleaseId: string }> {
   const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
   const preservePrevious = options.preservePrevious ?? true;
@@ -558,12 +615,23 @@ export async function commitActiveRelease(
     const personalStore = tx.objectStore("personal");
 
     let resolvedPrev: string | undefined = undefined;
+    let lockLost = false;
     const pausedReq = personalStore.get("paused");
     const curReq = metaStore.get("activeReleaseId");
     const targetRelReq = relStore.get(releaseId);
     const stagingReq = metaStore.get("stagingInstall");
+    const lockReq = metaStore.get("installerLock");
 
-    stagingReq.onsuccess = () => {
+    lockReq.onsuccess = () => {
+      const now = Date.now();
+      if (options.expectedLockOwnerId) {
+        const lock = lockReq.result as InstallerLeaseLock | undefined;
+        if (!lock || lock.ownerId !== options.expectedLockOwnerId || lock.expiresAt <= now) {
+          lockLost = true;
+          tx.abort();
+          return;
+        }
+      }
       if ((!options.ignorePaused && pausedReq.result) || signal.aborted) {
         tx.abort();
         return;
@@ -578,7 +646,6 @@ export async function commitActiveRelease(
         tx.abort();
         return;
       }
-      const now = Date.now();
       if (currentActive && currentActive !== releaseId && preservePrevious) {
         resolvedPrev = currentActive;
         metaStore.put(currentActive, "previousReleaseId");
@@ -599,7 +666,12 @@ export async function commitActiveRelease(
       }
     };
 
-    await done;
+    try {
+      await done;
+    } catch (err) {
+      if (lockLost) throw new InstallerLockLostError();
+      throw err;
+    }
     return { previousReleaseId: resolvedPrev, activeReleaseId: releaseId };
   } finally {
     db.close();
@@ -909,6 +981,7 @@ export async function gcUnreferencedPacks(options: {
   contentBaseUrl?: string;
   leaseTtlMs?: number;
   includePreviousRelease?: boolean;
+  expectedLockOwnerId?: string;
 } = {}): Promise<{
   deletedPacks: number;
   deletedReleases: number;
@@ -926,6 +999,7 @@ export async function gcUnreferencedPacks(options: {
   let deletedReleases = 0;
   let deletedAssets = 0;
   let freedPackBytes = 0;
+  let lockLost = false;
   const protectedReleaseIds = new Set<string>();
   const referencedAssetUrls = new Set<string>();
   const heldLeaseLocks = await queryHeldLeaseLockNames();
@@ -945,11 +1019,20 @@ export async function gcUnreferencedPacks(options: {
     const prevReq = metaStore.get("previousReleaseId");
     const leasesReq = metaStore.get("clientLeases");
     const stagingReq = metaStore.get("stagingInstall");
+    const lockReq = metaStore.get("installerLock");
     const allRelReq = relStore.getAll();
     const allPacksReq = packStore.getAll();
 
     allPacksReq.onsuccess = () => {
       const now = Date.now();
+      if (options.expectedLockOwnerId) {
+        const lock = lockReq.result as InstallerLeaseLock | undefined;
+        if (!lock || lock.ownerId !== options.expectedLockOwnerId || lock.expiresAt <= now) {
+          lockLost = true;
+          tx.abort();
+          return;
+        }
+      }
       const activeId = activeReq.result as string | undefined;
       const prevId = prevReq.result as string | undefined;
       const leases = (leasesReq.result as Record<string, ClientLease> | undefined) ?? {};
@@ -995,7 +1078,8 @@ export async function gcUnreferencedPacks(options: {
             referencedPackShas.add(pack.packSha256);
           } else if (pack.kind === "cache-assets") {
             for (const art of pack.artifacts) {
-              referencedAssetUrls.add(`${baseUrl}/${art.path}`);
+              const normPath = new URL(`${baseUrl}/${art.path}`, "http://127.0.0.1").pathname;
+              referencedAssetUrls.add(normPath);
             }
           }
         }
@@ -1017,7 +1101,12 @@ export async function gcUnreferencedPacks(options: {
       }
     };
 
-    await done;
+    try {
+      await done;
+    } catch (err) {
+      if (lockLost) throw new InstallerLockLostError();
+      throw err;
+    }
   } finally {
     db.close();
   }
