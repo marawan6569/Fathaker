@@ -93,9 +93,15 @@ async function buildSyntheticValidManifest(overrides = {}) {
     ]),
   ];
 
+  const pubMode = overrides.publicationMode ?? "public_eligible";
+  const trustDomain =
+    overrides.trustDomain ?? (pubMode === "private_development" ? "private_development" : "production");
+
   return {
     schema: 2,
     releaseId: "2026-12-10-unit-r1",
+    releaseSequence: 1,
+    trustDomain,
     corpusCode: "hafs-asim-kufi",
     editionCode: "madani-1421h-15lines",
     layoutVersion: "v1",
@@ -104,7 +110,7 @@ async function buildSyntheticValidManifest(overrides = {}) {
       maxAppSchemaVersion: 2,
       readerContractVersion: "fathaker-v2.0",
     },
-    publicationMode: "public_eligible",
+    publicationMode: pubMode,
     distributionEligible: true,
     deploymentEligible: true,
     containsPrivatePreviewData: false,
@@ -113,7 +119,10 @@ async function buildSyntheticValidManifest(overrides = {}) {
     trustModel: {
       hashScope: "decoded_uncompressed_bytes",
       hashAlgorithm: "SHA-256",
-      authenticityStatus: "signed_manifest_required_for_prod",
+      authenticityStatus: "ed25519_detached_signed_v1",
+      sigContractVersion: "fathaker-sig-v1",
+      signatureAlgorithm: "Ed25519",
+      signingKeyIds: ["unit-test-k1"],
       manifestDeliveryPolicy: "same-origin",
       productionSigningRequirement: "Ed25519",
     },

@@ -37,6 +37,13 @@ import {
   validSourceAttributionPackV2,
 } from "../validate.v2.generated.js";
 
+import {
+  canonicalJsonStringStrict,
+  SignatureVerificationError,
+} from "./signing.ts";
+
+export { SignatureVerificationError } from "./signing.ts";
+
 export const APP_SCHEMA_VERSION = 2;
 export const SUPPORTED_READER_CONTRACTS = new Set<string>(["fathaker-v2.0"]);
 export const MAX_RELEASE_TOTAL_BYTES = 32 * 1024 * 1024; // 32 MiB reasonable ceiling for core library
@@ -55,7 +62,13 @@ export class ManifestValidationError extends Error {
     | "INVALID_DEPENDENCY"
     | "PACK_HASH_MISMATCH"
     | "SIZE_LIMIT_EXCEEDED"
-    | "EXCLUDED_ASSET";
+    | "EXCLUDED_ASSET"
+    | "UNSIGNED_MANIFEST"
+    | "TRUST_DOMAIN_MISMATCH"
+    | "CHANNEL_MISMATCH"
+    | "REPLAY_DETECTED"
+    | "MANIFEST_SUBSTITUTION"
+    | "UNAUTHORIZED_DOWNGRADE";
 
   constructor(code: ManifestValidationError["code"], message: string) {
     super(message);
@@ -82,23 +95,11 @@ export async function sha256Hex(data: Uint8Array): Promise<string> {
 }
 
 /**
- * Compute canonical JSON SHA-256 matching Python's `canonical_json_sha256`
- * (`json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))`).
+ * Compute canonical JSON matching Python's `canonical_json_bytes_strict`
+ * (`json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)`).
  */
 export function canonicalJsonString(value: unknown): string {
-  if (value === null || typeof value !== "object") {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return "[" + value.map((item) => canonicalJsonString(item)).join(",") + "]";
-  }
-  const obj = value as Record<string, unknown>;
-  const keys = Object.keys(obj).sort();
-  return (
-    "{" +
-    keys.map((k) => JSON.stringify(k) + ":" + canonicalJsonString(obj[k])).join(",") +
-    "}"
-  );
+  return canonicalJsonStringStrict(value);
 }
 
 export async function computePackSha256(artifacts: ManifestArtifactV2[]): Promise<string> {
@@ -122,8 +123,25 @@ export function isSafeArtifactPath(relPath: string): boolean {
   return /^(packs|assets)\/[a-zA-Z0-9._-]+$/.test(relPath);
 }
 
+export function isSafeMetadataPath(relPath: string): boolean {
+  if (!relPath || relPath.startsWith("/") || relPath.includes("..") || relPath.includes("\\") || relPath.includes("?") || relPath.includes("#") || relPath.includes("%")) {
+    return false;
+  }
+  return (
+    /^releases\/[a-zA-Z0-9._-]+\/manifest(?:\.sig)?\.json$/.test(relPath) ||
+    /^channels\/[a-zA-Z0-9._-]+(?:\.sig)?\.json$/.test(relPath)
+  );
+}
+
+export function deriveDetachedSignaturePath(relPath: string): string {
+  if (!isSafeMetadataPath(relPath) || relPath.endsWith(".sig.json") || !relPath.endsWith(".json")) {
+    throw new ManifestValidationError("UNSAFE_PATH", `Cannot derive detached signature path for: ${relPath}`);
+  }
+  return relPath.slice(0, -".json".length) + ".sig.json";
+}
+
 export function resolveSafeContentUrl(baseUrl: string, relPath: string, allowedOrigin?: string): string {
-  if (!isSafeArtifactPath(relPath) && !/^releases\/[a-zA-Z0-9._-]+\/manifest\.json$/.test(relPath) && !/^channels\/[a-zA-Z0-9._-]+\.json$/.test(relPath)) {
+  if (!isSafeArtifactPath(relPath) && !isSafeMetadataPath(relPath)) {
     throw new ManifestValidationError("UNSAFE_PATH", `Rejected unsafe artifact path: ${relPath}`);
   }
   const normalizedBase = baseUrl.endsWith("/") ? baseUrl : baseUrl + "/";
@@ -135,22 +153,58 @@ export function resolveSafeContentUrl(baseUrl: string, relPath: string, allowedO
       `Rejected cross-origin artifact URL: ${resolved.origin} !== ${new URL(originRef).origin}`,
     );
   }
+  if (resolved.search || resolved.hash) {
+    throw new ManifestValidationError("UNSAFE_PATH", `Rejected query/fragment in content URL: ${relPath}`);
+  }
   return resolved.pathname;
 }
 
 export function validateChannelPointer(
   raw: unknown,
-  options: { clientMode: ClientMode },
+  options: { clientMode: ClientMode; expectedChannel?: string },
 ): ChannelPointerV2 {
   if (!validChannelV2(raw)) {
     throw new ManifestValidationError("INVALID_SCHEMA", "Invalid schema-v2 channel pointer.");
   }
   const channel = raw as ChannelPointerV2;
+  const expectedPubMode = options.clientMode === "production" ? "public_eligible" : "private_development";
   if (options.clientMode === "production" && channel.publicationMode !== "public_eligible") {
     throw new ManifestValidationError(
       "PRIVATE_MANIFEST_REJECTED",
       "Production client rejected non-public channel pointer.",
     );
+  }
+  if (channel.trustDomain !== options.clientMode || channel.publicationMode !== expectedPubMode) {
+    throw new ManifestValidationError(
+      "TRUST_DOMAIN_MISMATCH",
+      `Channel '${channel.channel}' trustDomain='${channel.trustDomain}' / publicationMode='${channel.publicationMode}' does not match clientMode='${options.clientMode}'.`,
+    );
+  }
+  if (options.expectedChannel && channel.channel !== options.expectedChannel) {
+    throw new ManifestValidationError(
+      "CHANNEL_MISMATCH",
+      `Channel payload declares channel='${channel.channel}' != expected '${options.expectedChannel}'.`,
+    );
+  }
+  const expectedManifestPath = `releases/${channel.activeReleaseId}/manifest.json`;
+  const expectedSigPath = `releases/${channel.activeReleaseId}/manifest.sig.json`;
+  if (channel.manifestPath !== expectedManifestPath || channel.manifestSignaturePath !== expectedSigPath) {
+    throw new ManifestValidationError(
+      "MANIFEST_SUBSTITUTION",
+      `Channel '${channel.channel}' manifest paths do not strictly bind to activeReleaseId '${channel.activeReleaseId}'.`,
+    );
+  }
+  if (channel.rollbackAuthorization) {
+    if (
+      channel.rollbackAuthorization.authorized !== true ||
+      channel.rollbackAuthorization.toReleaseId !== channel.activeReleaseId ||
+      channel.rollbackAuthorization.fromReleaseId === channel.activeReleaseId
+    ) {
+      throw new ManifestValidationError(
+        "INVALID_SCHEMA",
+        `Channel '${channel.channel}' carries inconsistent rollbackAuthorization metadata.`,
+      );
+    }
   }
   return channel;
 }
@@ -159,6 +213,7 @@ export async function validateManifestForClient(
   raw: unknown,
   options: {
     clientMode: ClientMode;
+    expectedReleaseId?: string;
     expectedSchemaVersion?: number;
     supportedReaderContracts?: ReadonlySet<string>;
   },
@@ -198,6 +253,7 @@ export async function validateManifestForClient(
   if (options.clientMode === "production") {
     if (
       manifest.publicationMode !== "public_eligible" ||
+      manifest.trustDomain !== "production" ||
       !manifest.distributionEligible ||
       !manifest.deploymentEligible ||
       manifest.containsPrivatePreviewData
@@ -207,6 +263,25 @@ export async function validateManifestForClient(
         `Production client refused private or non-public-eligible release '${manifest.releaseId}'.`,
       );
     }
+  } else if (manifest.trustDomain !== "private_development" || manifest.publicationMode !== "private_development") {
+    throw new ManifestValidationError(
+      "TRUST_DOMAIN_MISMATCH",
+      `Private development client refused cross-domain manifest '${manifest.releaseId}' (trustDomain='${manifest.trustDomain}').`,
+    );
+  }
+
+  // Mandatory detached Ed25519 authenticity policy (no unsigned fallback!)
+  if (manifest.trustModel.authenticityStatus !== "ed25519_detached_signed_v1") {
+    throw new ManifestValidationError(
+      "UNSIGNED_MANIFEST",
+      `Manifest '${manifest.releaseId}' does not declare signed authenticityStatus ('${manifest.trustModel.authenticityStatus}').`,
+    );
+  }
+  if (options.expectedReleaseId && manifest.releaseId !== options.expectedReleaseId) {
+    throw new ManifestValidationError(
+      "MANIFEST_SUBSTITUTION",
+      `Manifest declares releaseId='${manifest.releaseId}' != expected '${options.expectedReleaseId}'.`,
+    );
   }
 
   // Verify unique pack IDs, safe artifact paths, size bounds, packSha256, and acyclic dependency DAG

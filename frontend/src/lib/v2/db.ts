@@ -22,6 +22,7 @@
  */
 
 import type {
+  DetachedSignatureEnvelopeV2,
   ManifestV2,
   MushafLayoutPackV2,
   MutashabihatPackV2,
@@ -29,10 +30,18 @@ import type {
 } from "../contracts.v2.generated";
 import {
   canonicalJsonString,
+  computePackSha256,
   sha256Hex,
+  validateManifestForClient,
   validatePackObject,
   type AnyJsonPackV2,
+  type ClientMode,
 } from "./integrity.ts";
+import {
+  canonicalJsonBytesStrict,
+  verifyDetachedSignature,
+  type TrustRootKey,
+} from "./signing.ts";
 
 export class InstallerLockLostError extends Error {
   constructor(message = "Fallback IndexedDB installer lock ownership was lost or expired.") {
@@ -66,9 +75,22 @@ export interface StoredReleaseRecord {
   releaseId: string;
   manifest: ManifestV2;
   manifestSha256: string;
+  manifestSignature: DetachedSignatureEnvelopeV2;
+  verifiedKeyIds?: string[];
   status: "staged" | "verified" | "active" | "previous";
   stagedAt: number;
   activatedAt: number | null;
+}
+
+export interface ChannelTrustState {
+  channel: string;
+  trustDomain: ClientMode;
+  highWaterChannelSequence: number;
+  highWaterReleaseSequence: number;
+  highWaterReleaseId: string;
+  highWaterManifestSha256: string;
+  lastAuthorizedRollbackIncidentId?: string | null;
+  updatedAt: number;
 }
 
 export interface PreparedReleaseIndexes {
@@ -295,6 +317,13 @@ export async function deletePack(packSha256: string, dbName: string = DEFAULT_V2
   } finally {
     db.close();
   }
+}
+
+export async function getChannelTrustState(
+  channel: string,
+  dbName: string = DEFAULT_V2_DB_NAME,
+): Promise<ChannelTrustState | null> {
+  return (await getMeta<ChannelTrustState | null>(`channelTrustState:${channel}`, dbName)) ?? null;
 }
 
 export async function getStagingInstall(
@@ -602,6 +631,8 @@ export async function commitActiveRelease(
     preservePrevious?: boolean;
     ignorePaused?: boolean;
     expectedLockOwnerId?: string;
+    /** Optional monotonic anti-replay state update committed atomically with activation (NEVER passed on local rollback). */
+    channelTrustUpdate?: ChannelTrustState;
   } = {},
 ): Promise<{ previousReleaseId: string | undefined; activeReleaseId: string }> {
   const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
@@ -660,6 +691,9 @@ export async function commitActiveRelease(
       relStore.put({ ...targetRel, status: "active", activatedAt: now });
       metaStore.put(releaseId, "activeReleaseId");
       metaStore.put(now, "lastActivatedAt");
+      if (options.channelTrustUpdate) {
+        metaStore.put(options.channelTrustUpdate, `channelTrustState:${options.channelTrustUpdate.channel}`);
+      }
       const staging = stagingReq.result as StagingInstallRecord | undefined;
       if (staging && staging.releaseId === releaseId) {
         metaStore.delete("stagingInstall");
@@ -742,6 +776,8 @@ export interface StorageReconciliationResult {
   previousReleaseId: string | null;
   stagingReleaseId: string | null;
   isComplete: boolean;
+  manifestSignatureValid: boolean;
+  manifestSignatureError?: string | null;
   missingPackIds: string[];
   corruptedPackIds: string[];
   missingFontAssetIds: string[];
@@ -749,6 +785,14 @@ export interface StorageReconciliationResult {
   missingIndexes: boolean;
   manifest: ManifestV2 | null;
 }
+
+const AUTHORITATIVE_QURAN_PACK_IDS = new Set([
+  "quran-core",
+  "quran-script-qpc-hafs",
+  "quran-script-digital-khatt-v2",
+  "mushaf-layout-1421h",
+  "mutashabihat",
+]);
 
 function isPreparedIndexValid(idx: PreparedReleaseIndexes | undefined): boolean {
   if (!idx || typeof idx !== "object") return false;
@@ -767,7 +811,9 @@ function isPreparedIndexValid(idx: PreparedReleaseIndexes | undefined): boolean 
 
 /**
  * Reconcile persisted IndexedDB + Cache Storage state for a release.
- * Detects storage eviction, partial writes after abrupt termination, corrupted packs, or corrupted/missing fonts.
+ * Authenticates the stored manifest via detached Ed25519 signature against pinned trust roots
+ * BEFORE trusting stored manifest pack hashes, preventing a modified IndexedDB record from
+ * self-authorizing altered Quran text.
  */
 export async function verifyPersistedRelease(
   releaseId: string,
@@ -777,6 +823,9 @@ export async function verifyPersistedRelease(
     contentBaseUrl?: string;
     checkAssetCache?: boolean;
     deepVerify?: boolean;
+    verifyQuranPacks?: boolean;
+    clientMode?: ClientMode;
+    trustRoots?: readonly TrustRootKey[];
   } = {},
 ): Promise<StorageReconciliationResult> {
   const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
@@ -784,6 +833,7 @@ export async function verifyPersistedRelease(
   const baseUrl = (options.contentBaseUrl ?? "/content-v2").replace(/\/+$/, "");
   const checkCache = options.checkAssetCache ?? typeof caches !== "undefined";
   const deepVerify = options.deepVerify ?? false;
+  const verifyQuranPacks = options.verifyQuranPacks ?? true;
 
   const rec = await getRelease(releaseId, dbName);
   const prevId = (await getMeta<string>("previousReleaseId", dbName)) ?? null;
@@ -794,8 +844,72 @@ export async function verifyPersistedRelease(
       previousReleaseId: prevId,
       stagingReleaseId: staging?.releaseId ?? null,
       isComplete: false,
+      manifestSignatureValid: false,
+      manifestSignatureError: "Stored release record missing.",
       missingPackIds: ["manifest"],
       corruptedPackIds: [],
+      missingFontAssetIds: [],
+      corruptedFontAssetIds: [],
+      missingIndexes: true,
+      manifest: null,
+    };
+  }
+
+  // Authenticate stored manifest against pinned Ed25519 trust roots BEFORE trusting any pack hash!
+  let manifestSignatureValid = false;
+  let manifestSignatureError: string | null = null;
+  if (options.trustRoots && options.clientMode) {
+    try {
+      if (!rec.manifestSignature) {
+        throw new Error("Stored release is missing its detached Ed25519 manifestSignature.");
+      }
+      const canonicalManifestBytes = canonicalJsonBytesStrict(rec.manifest);
+      const actualManifestSha = await sha256Hex(canonicalManifestBytes);
+      if (actualManifestSha !== rec.manifestSha256) {
+        throw new Error(
+          `Stored manifest SHA-256 mismatch: record=${rec.manifestSha256}, actual=${actualManifestSha}.`,
+        );
+      }
+      await verifyDetachedSignature(canonicalManifestBytes, rec.manifestSignature, {
+        expectedTrustDomain: options.clientMode,
+        expectedArtifactType: "manifest",
+        expectedSubject: `releases/${releaseId}/manifest.json`,
+        trustRoots: options.trustRoots,
+      });
+      await validateManifestForClient(rec.manifest, {
+        clientMode: options.clientMode,
+        expectedReleaseId: releaseId,
+      });
+      manifestSignatureValid = true;
+    } catch (err) {
+      manifestSignatureValid = false;
+      manifestSignatureError = err instanceof Error ? err.message : String(err);
+    }
+  } else {
+    // Caller did not supply trustRoots (e.g. legacy low-level helper call); still verify self-consistency
+    try {
+      const canonicalManifestBytes = canonicalJsonBytesStrict(rec.manifest);
+      const actualManifestSha = await sha256Hex(canonicalManifestBytes);
+      manifestSignatureValid = actualManifestSha === rec.manifestSha256 && Boolean(rec.manifestSignature);
+      if (!manifestSignatureValid) {
+        manifestSignatureError = "Stored manifest digest or signature missing/invalid.";
+      }
+    } catch (err) {
+      manifestSignatureValid = false;
+      manifestSignatureError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  if (!manifestSignatureValid) {
+    return {
+      activeReleaseId: releaseId,
+      previousReleaseId: prevId,
+      stagingReleaseId: staging?.releaseId ?? null,
+      isComplete: false,
+      manifestSignatureValid: false,
+      manifestSignatureError,
+      missingPackIds: ["manifest"],
+      corruptedPackIds: ["manifest"],
       missingFontAssetIds: [],
       corruptedFontAssetIds: [],
       missingIndexes: true,
@@ -810,8 +924,15 @@ export async function verifyPersistedRelease(
 
   for (const pack of rec.manifest.packs) {
     if (!pack.required) continue;
+    const expectedPackSha = await computePackSha256(pack.artifacts);
+    if (expectedPackSha !== pack.packSha256) {
+      missingPackIds.push(pack.id);
+      corruptedPackIds.push(pack.id);
+      continue;
+    }
     if (pack.kind === "indexeddb-json") {
       const art = pack.artifacts[0];
+      const shouldDeepCheck = deepVerify || (verifyQuranPacks && AUTHORITATIVE_QURAN_PACK_IDS.has(pack.id));
       const status = await inspectStoredPack(
         pack.packSha256,
         {
@@ -819,7 +940,7 @@ export async function verifyPersistedRelease(
           decodedSha256: art.decodedSha256,
           decodedBytes: art.decodedBytes,
         },
-        { dbName, deepVerify },
+        { dbName, deepVerify: shouldDeepCheck },
       );
       if (status === "missing") missingPackIds.push(pack.id);
       else if (status === "corrupted") {
@@ -847,6 +968,7 @@ export async function verifyPersistedRelease(
   const idx = await getPreparedIndexes(releaseId, dbName);
   const missingIndexes = !isPreparedIndexValid(idx);
   const isComplete =
+    manifestSignatureValid &&
     missingPackIds.length === 0 &&
     corruptedPackIds.length === 0 &&
     missingFontAssetIds.length === 0 &&
@@ -858,6 +980,8 @@ export async function verifyPersistedRelease(
     previousReleaseId: prevId,
     stagingReleaseId: staging?.releaseId ?? null,
     isComplete,
+    manifestSignatureValid,
+    manifestSignatureError: null,
     missingPackIds,
     corruptedPackIds,
     missingFontAssetIds,
@@ -873,6 +997,9 @@ export async function reconcileActiveStorage(options: {
   contentBaseUrl?: string;
   checkAssetCache?: boolean;
   deepVerify?: boolean;
+  verifyQuranPacks?: boolean;
+  clientMode?: ClientMode;
+  trustRoots?: readonly TrustRootKey[];
 } = {}): Promise<StorageReconciliationResult> {
   const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
   const activeId = await getMeta<string>("activeReleaseId", dbName);
@@ -884,6 +1011,8 @@ export async function reconcileActiveStorage(options: {
       previousReleaseId: prevId,
       stagingReleaseId: staging?.releaseId ?? null,
       isComplete: false,
+      manifestSignatureValid: false,
+      manifestSignatureError: null,
       missingPackIds: [],
       corruptedPackIds: [],
       missingFontAssetIds: [],

@@ -49,9 +49,21 @@ import {
   getPack,
   getPreparedIndexes,
   getRelease,
+  inspectStoredPack,
   updateClientLease,
   type PreparedReleaseIndexes,
 } from "./db.ts";
+import {
+  sha256Hex,
+  validateManifestForClient,
+  type ClientMode,
+} from "./integrity.ts";
+import {
+  canonicalJsonBytesStrict,
+  verifyDetachedSignature,
+  type TrustRootKey,
+} from "./signing.ts";
+import { getPinnedTrustRoots } from "./trustRoots.ts";
 
 export interface OfflineLoadedRelease {
   releaseId: string;
@@ -73,6 +85,10 @@ export interface OfflineMushafProviderOptions {
   contentBaseUrl?: string;
   /** Optional explicit releaseId to pin; defaults to current activeReleaseId at load time. */
   releaseId?: string;
+  /** Client trust domain for authenticating stored release manifest signatures. */
+  clientMode?: ClientMode;
+  /** Pinned Ed25519 public trust roots (defaults to compile-time pinned keys for `clientMode`). */
+  trustRoots?: readonly TrustRootKey[];
   /** Optional explicit lease tabId (auto-generated if omitted). */
   tabId?: string;
   /** Lease TTL in milliseconds (heartbeat renews at TTL/3; defaults to DEFAULT_LEASE_TTL_MS). */
@@ -552,7 +568,13 @@ export function buildReaderManifest(loaded: OfflineLoadedRelease): ReaderManifes
 }
 
 export async function loadPinnedReleaseFromIndexedDB(
-  options: { dbName?: string; contentBaseUrl?: string; releaseId?: string } = {},
+  options: {
+    dbName?: string;
+    contentBaseUrl?: string;
+    releaseId?: string;
+    clientMode?: ClientMode;
+    trustRoots?: readonly TrustRootKey[];
+  } = {},
 ): Promise<OfflineLoadedRelease> {
   const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
   const baseUrl = options.contentBaseUrl ?? "/content-v2";
@@ -565,10 +587,55 @@ export async function loadPinnedReleaseFromIndexedDB(
   if (!relRec) {
     throw new Error(`Release '${targetReleaseId}' metadata missing in IndexedDB.`);
   }
+
+  // Authenticate stored manifest against pinned Ed25519 trust roots BEFORE presenting Quran text!
+  const effectiveMode: ClientMode = options.clientMode ?? relRec.manifest.trustDomain;
+  const effectiveRoots = options.trustRoots ?? getPinnedTrustRoots(effectiveMode);
+  if (!relRec.manifestSignature) {
+    throw new Error(`Release '${targetReleaseId}' is missing its detached Ed25519 manifestSignature.`);
+  }
+  const canonicalManifestBytes = canonicalJsonBytesStrict(relRec.manifest);
+  const actualManifestSha = await sha256Hex(canonicalManifestBytes);
+  if (actualManifestSha !== relRec.manifestSha256) {
+    throw new Error(`Stored manifest SHA-256 tampering detected for release '${targetReleaseId}'.`);
+  }
+  await verifyDetachedSignature(canonicalManifestBytes, relRec.manifestSignature, {
+    expectedTrustDomain: effectiveMode,
+    expectedArtifactType: "manifest",
+    expectedSubject: `releases/${targetReleaseId}/manifest.json`,
+    trustRoots: effectiveRoots,
+  });
+  await validateManifestForClient(relRec.manifest, {
+    clientMode: effectiveMode,
+    expectedReleaseId: targetReleaseId,
+  });
+
+  const AUTHORITATIVE_VERIFY = new Set([
+    "quran-core",
+    "quran-script-qpc-hafs",
+    "quran-script-digital-khatt-v2",
+    "mushaf-layout-1421h",
+    "mutashabihat",
+  ]);
   const packById = new Map(relRec.manifest.packs.map((p) => [p.id, p]));
   const loadPack = async <T>(id: string): Promise<T> => {
     const pMeta = packById.get(id);
     if (!pMeta) throw new Error(`Pack '${id}' missing from manifest '${targetReleaseId}'.`);
+    const art = pMeta.artifacts[0];
+    if (AUTHORITATIVE_VERIFY.has(id) && art) {
+      const status = await inspectStoredPack(
+        pMeta.packSha256,
+        {
+          packId: pMeta.id,
+          decodedSha256: art.decodedSha256,
+          decodedBytes: art.decodedBytes,
+        },
+        { dbName, deepVerify: true },
+      );
+      if (status !== "ok") {
+        throw new Error(`Stored Quran pack '${id}' failed cryptographic integrity verification (${status}).`);
+      }
+    }
     const rec = await getPack(pMeta.packSha256, dbName);
     if (!rec) throw new Error(`Pack '${id}' (${pMeta.packSha256}) missing in IndexedDB.`);
     return rec.data as T;
@@ -721,6 +788,8 @@ export function createOfflineMushafDataProvider(
         dbName,
         contentBaseUrl: options.contentBaseUrl,
         releaseId: options.releaseId,
+        clientMode: options.clientMode,
+        trustRoots: options.trustRoots,
       }).then(async (loaded) => {
         cachedFontUrls = loaded.fontUrls;
         if (!disposed && typeof indexedDB !== "undefined") {

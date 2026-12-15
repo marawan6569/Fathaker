@@ -12,6 +12,7 @@ export default {
     __FATHAKER_V2_CONTENT_BASE__: JSON.stringify(process.env.FATHAKER_V2_CONTENT_BASE || "/content-v2"),
     __FATHAKER_V2_DB_NAME__: JSON.stringify(process.env.FATHAKER_V2_DB_NAME || "fathaker-product-v2"),
     __FATHAKER_V2_ASSET_CACHE__: JSON.stringify(process.env.FATHAKER_V2_ASSET_CACHE || "fathaker-product-v2-assets"),
+    __FATHAKER_V2_TRUST_ROOTS__: process.env.FATHAKER_V2_TRUST_ROOTS_JSON || "undefined",
   },
   plugins: [
     sveltekit({

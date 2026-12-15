@@ -18,6 +18,8 @@
  */
 
 import type {
+  ChannelPointerV2,
+  DetachedSignatureEnvelopeV2,
   ManifestV2,
   MushafLayoutPackV2,
   MutashabihatPackV2,
@@ -35,6 +37,7 @@ import {
   deleteCachedAsset,
   deletePack,
   gcUnreferencedPacks,
+  getChannelTrustState,
   getMeta,
   getPack,
   getPersonal,
@@ -52,13 +55,16 @@ import {
   setPersonal,
   setStagingInstall,
   verifyPersistedRelease,
+  type ChannelTrustState,
 } from "./db.ts";
 import {
   decodeAndValidateJsonPack,
+  deriveDetachedSignaturePath,
   IntegrityVerificationError,
   ManifestValidationError,
   resolveSafeContentUrl,
   sha256Hex,
+  SignatureVerificationError,
   validateChannelPointer,
   validateManifestForClient,
   verifyDecodedArtifactBytes,
@@ -66,6 +72,12 @@ import {
   type ManifestArtifactV2,
   type ManifestPackV2,
 } from "./integrity.ts";
+import {
+  verifyDetachedSignature,
+  type Ed25519Engine,
+  type TrustRootKey,
+} from "./signing.ts";
+import { getPinnedTrustRoots } from "./trustRoots.ts";
 
 export type InstallLifecycleState =
   | "not_installed"
@@ -166,6 +178,10 @@ export interface V2InstallerConfig {
   installerLockTtlMs?: number;
   quotaHeadroomBytes?: number;
   quotaHeadroomRatio?: number;
+  /** Pinned Ed25519 trust roots; defaults to compile-time pinned keys for `clientMode`. */
+  trustRoots?: readonly TrustRootKey[];
+  /** Optional Ed25519 engine selector ("auto" | "webcrypto" | "noble") for compatibility testing. */
+  cryptoEngine?: Ed25519Engine;
   fetchImpl?: typeof fetch;
   checkShellReady?: () => Promise<boolean>;
   repairShell?: (signal: AbortSignal) => Promise<boolean>;
@@ -295,7 +311,12 @@ export class V2OfflineInstaller {
       | "quotaHeadroomRatio"
     >
   > &
-    Pick<V2InstallerConfig, "channelPath" | "manifestPath" | "fetchImpl" | "checkShellReady" | "repairShell">;
+    Pick<
+      V2InstallerConfig,
+      "channelPath" | "manifestPath" | "fetchImpl" | "checkShellReady" | "repairShell" | "cryptoEngine"
+    > & {
+      trustRoots: readonly TrustRootKey[];
+    };
 
   private readonly ownerId = `inst-${Math.random().toString(36).slice(2, 10)}`;
   private activeFallbackLockOwnerId: string | undefined = undefined;
@@ -324,6 +345,8 @@ export class V2OfflineInstaller {
       installerLockTtlMs: config.installerLockTtlMs ?? DEFAULT_INSTALLER_LOCK_TTL_MS,
       quotaHeadroomBytes: config.quotaHeadroomBytes ?? 1024 * 1024,
       quotaHeadroomRatio: config.quotaHeadroomRatio ?? 1.15,
+      trustRoots: config.trustRoots ?? getPinnedTrustRoots(config.clientMode),
+      cryptoEngine: config.cryptoEngine,
       fetchImpl: config.fetchImpl,
       checkShellReady: config.checkShellReady,
       repairShell: config.repairShell,
@@ -585,12 +608,16 @@ export class V2OfflineInstaller {
       contentBaseUrl: this.cfg.contentBaseUrl,
       checkAssetCache: typeof caches !== "undefined",
       deepVerify: options.deepVerify ?? false,
+      verifyQuranPacks: true,
+      clientMode: this.cfg.clientMode,
+      trustRoots: this.cfg.trustRoots,
     });
 
     // Zero-network self-healing: if packs + fonts are 100% intact and only derived indexes were lost, rebuild locally!
     let rebuiltIndexesOffline = false;
     if (
       rec.activeReleaseId &&
+      rec.manifestSignatureValid &&
       rec.manifest &&
       rec.missingIndexes &&
       rec.missingPackIds.length === 0 &&
@@ -608,6 +635,9 @@ export class V2OfflineInstaller {
           contentBaseUrl: this.cfg.contentBaseUrl,
           checkAssetCache: typeof caches !== "undefined",
           deepVerify: options.deepVerify ?? false,
+          verifyQuranPacks: true,
+          clientMode: this.cfg.clientMode,
+          trustRoots: this.cfg.trustRoots,
         });
       }
     }
@@ -625,6 +655,9 @@ export class V2OfflineInstaller {
         assetCacheName: this.cfg.assetCacheName,
         contentBaseUrl: this.cfg.contentBaseUrl,
         checkAssetCache: typeof caches !== "undefined",
+        verifyQuranPacks: true,
+        clientMode: this.cfg.clientMode,
+        trustRoots: this.cfg.trustRoots,
       });
       canRollbackOffline = prevCheck.isComplete;
     }
@@ -707,55 +740,269 @@ export class V2OfflineInstaller {
     return this.installOrUpdate();
   }
 
-  private async fetchAndValidateManifest(
+  private async fetchDetachedSignatureEnvelope(
+    fetcher: typeof fetch,
+    sigRelPath: string,
     signal: AbortSignal,
-    overrideManifestPath?: string,
-    overrideChannelPath?: string,
-  ): Promise<{ manifest: ManifestV2; manifestSha256: string }> {
-    const fetcher = this.getFetcher();
-    let manifestRelPath = overrideManifestPath ?? this.cfg.manifestPath;
-    let expectedManifestSha: string | null = null;
-
-    if (!manifestRelPath) {
-      const chPath = overrideChannelPath ?? this.cfg.channelPath ?? "channels/private-dev.json";
-      const chUrl = resolveSafeContentUrl(this.cfg.contentBaseUrl, chPath);
-      const chRes = await fetchWithBoundedRetry(
+  ): Promise<DetachedSignatureEnvelopeV2> {
+    const sigUrl = resolveSafeContentUrl(this.cfg.contentBaseUrl, sigRelPath);
+    let sigRes: Response;
+    try {
+      sigRes = await fetchWithBoundedRetry(
         fetcher,
-        chUrl,
+        sigUrl,
         signal,
         this.cfg.maxRetries,
         this.cfg.retryBaseDelayMs,
       );
-      const chRaw = await chRes.json();
-      const channel = validateChannelPointer(chRaw, { clientMode: this.cfg.clientMode });
+    } catch (err) {
+      throw new SignatureVerificationError(
+        "MISSING_SIGNATURE",
+        `Required detached Ed25519 signature '${sigRelPath}' unavailable: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    try {
+      const sigText = new TextDecoder("utf-8", { fatal: true }).decode(
+        new Uint8Array(await sigRes.arrayBuffer()),
+      );
+      return JSON.parse(sigText) as DetachedSignatureEnvelopeV2;
+    } catch {
+      throw new SignatureVerificationError(
+        "MALFORMED_ENVELOPE",
+        `Detached signature file '${sigRelPath}' is not valid UTF-8 JSON.`,
+      );
+    }
+  }
+
+  private async fetchAndValidateManifest(
+    signal: AbortSignal,
+    overrideManifestPath?: string,
+    overrideChannelPath?: string,
+    options: { allowRepairActiveReleaseId?: string | null } = {},
+  ): Promise<{
+    manifest: ManifestV2;
+    manifestSha256: string;
+    manifestSignature: DetachedSignatureEnvelopeV2;
+    verifiedKeyIds: string[];
+    channel: ChannelPointerV2 | null;
+    channelTrustUpdate?: ChannelTrustState;
+  }> {
+    const fetcher = this.getFetcher();
+    let manifestRelPath = overrideManifestPath ?? this.cfg.manifestPath;
+    let manifestSigRelPath: string | null = null;
+    let expectedManifestSha: string | null = null;
+    let expectedReleaseId: string | undefined = undefined;
+    let verifiedChannel: ChannelPointerV2 | null = null;
+    let priorTrustState: ChannelTrustState | null = null;
+
+    if (!manifestRelPath) {
+      const chPath = overrideChannelPath ?? this.cfg.channelPath ?? "channels/public.json";
+      const chSigPath = deriveDetachedSignaturePath(chPath);
+      const expectedChName = chPath.replace(/^channels\//, "").replace(/\.json$/, "");
+
+      const chUrl = resolveSafeContentUrl(this.cfg.contentBaseUrl, chPath);
+      const [chRes, chSigEnvelope] = await Promise.all([
+        fetchWithBoundedRetry(fetcher, chUrl, signal, this.cfg.maxRetries, this.cfg.retryBaseDelayMs),
+        this.fetchDetachedSignatureEnvelope(fetcher, chSigPath, signal),
+      ]);
+      const chRawBytes = new Uint8Array(await chRes.arrayBuffer());
+
+      // Parse only to read channelSequence for key-retirement window checks; NEVER trust before verifying!
+      let chParsed: unknown;
+      try {
+        chParsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(chRawBytes));
+      } catch {
+        throw new ManifestValidationError("INVALID_SCHEMA", "Channel pointer is not valid UTF-8 JSON.");
+      }
+      const declaredSeq =
+        chParsed && typeof chParsed === "object" && typeof (chParsed as { channelSequence?: unknown }).channelSequence === "number"
+          ? ((chParsed as { channelSequence: number }).channelSequence)
+          : undefined;
+
+      // 1. Cryptographically authenticate detached Ed25519 signature of channel BEFORE trusting metadata!
+      await verifyDetachedSignature(chRawBytes, chSigEnvelope, {
+        expectedTrustDomain: this.cfg.clientMode,
+        expectedArtifactType: "channel",
+        expectedSubject: chPath,
+        trustRoots: this.cfg.trustRoots,
+        channelSequence: declaredSeq,
+        engine: this.cfg.cryptoEngine,
+      });
+
+      // 2. Validate strict channel schema, trust-domain binding, and manifest path binding
+      const channel = validateChannelPointer(chParsed, {
+        clientMode: this.cfg.clientMode,
+        expectedChannel: expectedChName,
+      });
+
+      // 3. Enforce monotonic anti-replay & authorized rollback policy against stored ChannelTrustState!
+      priorTrustState = await getChannelTrustState(channel.channel, this.cfg.dbName);
+      if (priorTrustState) {
+        if (priorTrustState.trustDomain !== this.cfg.clientMode) {
+          throw new ManifestValidationError(
+            "TRUST_DOMAIN_MISMATCH",
+            `Stored trust state domain '${priorTrustState.trustDomain}' mismatches clientMode '${this.cfg.clientMode}'.`,
+          );
+        }
+        if (channel.channelSequence < priorTrustState.highWaterChannelSequence) {
+          throw new ManifestValidationError(
+            "REPLAY_DETECTED",
+            `Rejected replayed channel '${channel.channel}': sequence ${channel.channelSequence} < trusted high-water mark ${priorTrustState.highWaterChannelSequence}.`,
+          );
+        }
+        if (
+          channel.channelSequence === priorTrustState.highWaterChannelSequence &&
+          (channel.activeReleaseId !== priorTrustState.highWaterReleaseId ||
+            channel.manifestSha256 !== priorTrustState.highWaterManifestSha256)
+        ) {
+          throw new ManifestValidationError(
+            "MANIFEST_SUBSTITUTION",
+            `Rejected substituted channel metadata at sequence ${channel.channelSequence}: release/manifest digest changed without advancing sequence.`,
+          );
+        }
+      }
+
+      verifiedChannel = channel;
       manifestRelPath = channel.manifestPath;
+      manifestSigRelPath = channel.manifestSignaturePath;
       expectedManifestSha = channel.manifestSha256;
+      expectedReleaseId = channel.activeReleaseId;
+    } else {
+      manifestSigRelPath = deriveDetachedSignaturePath(manifestRelPath);
+      const mMatch = /^releases\/([a-zA-Z0-9._-]+)\/manifest\.json$/.exec(manifestRelPath);
+      if (mMatch) expectedReleaseId = mMatch[1];
     }
 
+    // 4. Fetch manifest + its detached Ed25519 signature envelope
     const manifestUrl = resolveSafeContentUrl(this.cfg.contentBaseUrl, manifestRelPath);
-    const mRes = await fetchWithBoundedRetry(
-      fetcher,
-      manifestUrl,
-      signal,
-      this.cfg.maxRetries,
-      this.cfg.retryBaseDelayMs,
-    );
+    const [mRes, manifestSigEnvelope] = await Promise.all([
+      fetchWithBoundedRetry(fetcher, manifestUrl, signal, this.cfg.maxRetries, this.cfg.retryBaseDelayMs),
+      this.fetchDetachedSignatureEnvelope(fetcher, manifestSigRelPath, signal),
+    ]);
     const rawBytes = new Uint8Array(await mRes.arrayBuffer());
     const actualSha = await sha256Hex(rawBytes);
     if (expectedManifestSha && actualSha !== expectedManifestSha) {
       throw new IntegrityVerificationError(
         "HASH_MISMATCH",
-        `Manifest SHA-256 mismatch against channel pointer: expected ${expectedManifestSha}, got ${actualSha}.`,
+        `Manifest SHA-256 mismatch against signed channel pointer: expected ${expectedManifestSha}, got ${actualSha}.`,
       );
     }
+
+    // 5. Cryptographically authenticate detached Ed25519 signature of manifest BEFORE trusting metadata!
+    const sigVerification = await verifyDetachedSignature(rawBytes, manifestSigEnvelope, {
+      expectedTrustDomain: this.cfg.clientMode,
+      expectedArtifactType: "manifest",
+      expectedSubject: manifestRelPath,
+      trustRoots: this.cfg.trustRoots,
+      channelSequence: verifiedChannel?.channelSequence,
+      engine: this.cfg.cryptoEngine,
+    });
+
     let parsed: unknown;
     try {
       parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(rawBytes));
     } catch {
       throw new ManifestValidationError("INVALID_SCHEMA", "Release manifest is not valid UTF-8 JSON.");
     }
-    const manifest = await validateManifestForClient(parsed, { clientMode: this.cfg.clientMode });
-    return { manifest, manifestSha256: actualSha };
+    const manifest = await validateManifestForClient(parsed, {
+      clientMode: this.cfg.clientMode,
+      expectedReleaseId,
+    });
+
+    // 6. Enforce manifest-level releaseSequence anti-downgrade & authorized emergency rollback check!
+    const effectiveChName =
+      verifiedChannel?.channel ??
+      (this.cfg.channelPath ?? "channels/public.json").replace(/^channels\//, "").replace(/\.json$/, "");
+    if (!priorTrustState) {
+      priorTrustState = await getChannelTrustState(effectiveChName, this.cfg.dbName);
+    }
+
+    // Also reject substituting a different manifest under an already-installed VALID signed releaseId!
+    // (If the stored release record itself was locally tampered/corrupted, online repair is allowed to overwrite it
+    // with the freshly Ed25519-authenticated manifest from the server.)
+    const existingRel = await getRelease(manifest.releaseId, this.cfg.dbName);
+    if (existingRel && existingRel.manifestSha256 && existingRel.manifestSha256 !== actualSha) {
+      let existingWasValidlySigned = false;
+      if (existingRel.manifestSignature) {
+        try {
+          const existingBytes = new TextEncoder().encode(
+            JSON.stringify(existingRel.manifest),
+          );
+          void existingBytes;
+          const existingCheck = await verifyPersistedRelease(manifest.releaseId, {
+            dbName: this.cfg.dbName,
+            checkAssetCache: false,
+            deepVerify: false,
+            verifyQuranPacks: false,
+            clientMode: this.cfg.clientMode,
+            trustRoots: this.cfg.trustRoots,
+          });
+          existingWasValidlySigned = existingCheck.manifestSignatureValid;
+        } catch {
+          existingWasValidlySigned = false;
+        }
+      }
+      if (existingWasValidlySigned) {
+        throw new ManifestValidationError(
+          "MANIFEST_SUBSTITUTION",
+          `Refusing to substitute a different manifest under existing signed releaseId '${manifest.releaseId}'.`,
+        );
+      }
+    }
+
+    let channelTrustUpdate: ChannelTrustState | undefined = undefined;
+    if (verifiedChannel) {
+      if (priorTrustState && manifest.releaseSequence < priorTrustState.highWaterReleaseSequence) {
+        const rbAuth = verifiedChannel.rollbackAuthorization;
+        const isAuthorizedRollback =
+          verifiedChannel.channelSequence > priorTrustState.highWaterChannelSequence &&
+          rbAuth?.authorized === true &&
+          rbAuth.toReleaseId === manifest.releaseId;
+        if (!isAuthorizedRollback) {
+          throw new ManifestValidationError(
+            "UNAUTHORIZED_DOWNGRADE",
+            `Rejected unauthorized downgrade to release '${manifest.releaseId}' (releaseSequence=${manifest.releaseSequence} < high-water ${priorTrustState.highWaterReleaseSequence}) without publisher rollbackAuthorization at a strictly higher channelSequence.`,
+          );
+        }
+      }
+      const nextHighWaterChSeq = Math.max(
+        priorTrustState?.highWaterChannelSequence ?? 0,
+        verifiedChannel.channelSequence,
+      );
+      const nextHighWaterRelSeq = verifiedChannel.rollbackAuthorization?.authorized
+        ? Math.max(priorTrustState?.highWaterReleaseSequence ?? 0, manifest.releaseSequence)
+        : Math.max(priorTrustState?.highWaterReleaseSequence ?? 0, manifest.releaseSequence);
+      channelTrustUpdate = {
+        channel: verifiedChannel.channel,
+        trustDomain: this.cfg.clientMode,
+        highWaterChannelSequence: nextHighWaterChSeq,
+        highWaterReleaseSequence: nextHighWaterRelSeq,
+        highWaterReleaseId: verifiedChannel.activeReleaseId,
+        highWaterManifestSha256: actualSha,
+        lastAuthorizedRollbackIncidentId:
+          verifiedChannel.rollbackAuthorization?.incidentId ??
+          priorTrustState?.lastAuthorizedRollbackIncidentId ??
+          null,
+        updatedAt: Date.now(),
+      };
+    } else if (priorTrustState && manifest.releaseSequence < priorTrustState.highWaterReleaseSequence) {
+      // Direct manifestPath fetch (e.g. surgical repair of an explicitly active release after local rollback)
+      if (options.allowRepairActiveReleaseId !== manifest.releaseId) {
+        throw new ManifestValidationError(
+          "UNAUTHORIZED_DOWNGRADE",
+          `Rejected direct downgrade to release '${manifest.releaseId}' (releaseSequence=${manifest.releaseSequence} < high-water ${priorTrustState.highWaterReleaseSequence}).`,
+        );
+      }
+    }
+
+    return {
+      manifest,
+      manifestSha256: actualSha,
+      manifestSignature: manifestSigEnvelope,
+      verifiedKeyIds: sigVerification.verifiedKeyIds,
+      channel: verifiedChannel,
+      channelTrustUpdate,
+    };
   }
 
   async checkForUpdate(options: { manifestPath?: string; channelPath?: string } = {}): Promise<{
@@ -971,17 +1218,25 @@ export class V2OfflineInstaller {
         return;
       }
 
-      // Stage 1: Check & resolve compatible manifest
+      // Stage 1: Check & cryptographically authenticate detached Ed25519 channel & manifest signatures
       this.emit({
         state: "checking_manifest",
         lastError: null,
-        messageArabic: "جارٍ فحص بيان الإصدار والتوافق...",
+        messageArabic: "جارٍ التحقق التشفيري من توقيع بيان الإصدار والتوافق...",
       });
       const tMan0 = performance.now();
-      const { manifest, manifestSha256 } = await this.fetchAndValidateManifest(
+      const currentActiveId = await getMeta<string>("activeReleaseId", this.cfg.dbName);
+      const {
+        manifest,
+        manifestSha256,
+        manifestSignature,
+        verifiedKeyIds,
+        channelTrustUpdate,
+      } = await this.fetchAndValidateManifest(
         controller.signal,
         options.manifestPath,
         options.channelPath,
+        { allowRepairActiveReleaseId: options.deepVerify ? currentActiveId ?? null : null },
       );
       timings.manifestMs = +(performance.now() - tMan0).toFixed(2);
 
@@ -1000,7 +1255,6 @@ export class V2OfflineInstaller {
         messageArabic: `جارٍ مطابقة الحزم المتاحة للإصدار ${manifest.releaseId}...`,
       });
 
-      const currentActiveId = await getMeta<string>("activeReleaseId", this.cfg.dbName);
       const existingStaging = await getStagingInstall(this.cfg.dbName);
       // Automatically enforce cryptographic content-hash verification when resuming an interrupted install!
       const effectiveDeepVerify = Boolean(options.deepVerify || existingStaging);
@@ -1113,21 +1367,27 @@ export class V2OfflineInstaller {
         }
       }
 
-      // Fast path: already active, complete, and shell verified
+      // Fast path: already active, complete, signature-authenticated, and shell verified
       if (currentActiveId === manifest.releaseId && missingPacks.length === 0) {
         let existingCheck = await verifyPersistedRelease(manifest.releaseId, {
           dbName: this.cfg.dbName,
           assetCacheName: this.cfg.assetCacheName,
           contentBaseUrl: this.cfg.contentBaseUrl,
           deepVerify: options.deepVerify ?? false,
+          verifyQuranPacks: true,
+          clientMode: this.cfg.clientMode,
+          trustRoots: this.cfg.trustRoots,
         });
-        if (existingCheck.missingIndexes && existingCheck.missingPackIds.length === 0) {
+        if (existingCheck.manifestSignatureValid && existingCheck.missingIndexes && existingCheck.missingPackIds.length === 0) {
           await this.tryRebuildIndexesOffline(manifest.releaseId, manifest).catch(() => {});
           existingCheck = await verifyPersistedRelease(manifest.releaseId, {
             dbName: this.cfg.dbName,
             assetCacheName: this.cfg.assetCacheName,
             contentBaseUrl: this.cfg.contentBaseUrl,
             deepVerify: options.deepVerify ?? false,
+            verifyQuranPacks: true,
+            clientMode: this.cfg.clientMode,
+            trustRoots: this.cfg.trustRoots,
           });
         }
         const shellReady = await this.ensureServiceWorkerShell(controller.signal);
@@ -1175,12 +1435,32 @@ export class V2OfflineInstaller {
             releaseId: manifest.releaseId,
             manifest,
             manifestSha256,
+            manifestSignature,
+            verifiedKeyIds,
             status: "staged",
             stagedAt: stageStartedAt,
             activatedAt: null,
           },
           this.cfg.dbName,
         );
+      } else {
+        // Refresh authenticated manifest & signature record during surgical repair (keeps existing status)
+        const curRec = await getRelease(manifest.releaseId, this.cfg.dbName);
+        if (!curRec || !curRec.manifestSignature || curRec.manifestSha256 !== manifestSha256) {
+          await putRelease(
+            {
+              releaseId: manifest.releaseId,
+              manifest,
+              manifestSha256,
+              manifestSignature,
+              verifiedKeyIds,
+              status: curRec?.status ?? "verified",
+              stagedAt: curRec?.stagedAt ?? stageStartedAt,
+              activatedAt: curRec?.activatedAt ?? null,
+            },
+            this.cfg.dbName,
+          );
+        }
       }
 
       // Stage 3: Download & cryptographically verify missing packs / fonts
@@ -1365,11 +1645,14 @@ export class V2OfflineInstaller {
         contentBaseUrl: this.cfg.contentBaseUrl,
         checkAssetCache: typeof caches !== "undefined",
         deepVerify: options.deepVerify ?? false,
+        verifyQuranPacks: true,
+        clientMode: this.cfg.clientMode,
+        trustRoots: this.cfg.trustRoots,
       });
       if (!persistedCheck.isComplete) {
         throw new IntegrityVerificationError(
           "HASH_MISMATCH",
-          `Staged release '${manifest.releaseId}' failed final verification: missing packs=[${persistedCheck.missingPackIds.join(",")}] fonts=[${persistedCheck.missingFontAssetIds.join(",")}]`,
+          `Staged release '${manifest.releaseId}' failed final verification: sigValid=${persistedCheck.manifestSignatureValid} missing packs=[${persistedCheck.missingPackIds.join(",")}] fonts=[${persistedCheck.missingFontAssetIds.join(",")}]`,
         );
       }
 
@@ -1378,6 +1661,8 @@ export class V2OfflineInstaller {
           releaseId: manifest.releaseId,
           manifest,
           manifestSha256,
+          manifestSignature,
+          verifiedKeyIds,
           status: "verified",
           stagedAt: stageStartedAt,
           activatedAt: null,
@@ -1387,15 +1672,16 @@ export class V2OfflineInstaller {
 
       this.emit({
         state: "ready_to_activate",
-        messageArabic: "اكتمل التحقق · جارٍ تفعيل الإصدار الجديد ذريًا...",
+        messageArabic: "اكتمل التحقق التشفيري · جارٍ تفعيل الإصدار الجديد ذريًا...",
       });
 
-      // Stage 6: Atomic activation pointer flip (clears stagingInstall atomically & enforces fallback lock fencing)
+      // Stage 6: Atomic activation pointer flip (advances anti-replay high-water mark atomically!)
       const tAct0 = performance.now();
       const activated = await commitActiveRelease(manifest.releaseId, currentActiveId, controller.signal, {
         dbName: this.cfg.dbName,
         preservePrevious: true,
         expectedLockOwnerId: this.activeFallbackLockOwnerId,
+        channelTrustUpdate,
       });
       timings.activateMs = +(performance.now() - tAct0).toFixed(2);
 
@@ -1474,7 +1760,10 @@ export class V2OfflineInstaller {
           lastError: msg,
           messageArabic: "مساحة التخزين غير كافية · حرّر مساحة ثم أعد المحاولة",
         });
-      } else if (err instanceof ManifestValidationError && (err.code === "INCOMPATIBLE_SCHEMA" || err.code === "PRIVATE_MANIFEST_REJECTED")) {
+      } else if (
+        err instanceof ManifestValidationError &&
+        (err.code === "INCOMPATIBLE_SCHEMA" || err.code === "PRIVATE_MANIFEST_REJECTED")
+      ) {
         this.emit({
           state: "incompatible_release",
           lastError: msg,
@@ -1483,11 +1772,18 @@ export class V2OfflineInstaller {
               ? "تم رفض بيان تطويري خاص في بيئة الإنتاج"
               : "إصدار البيانات غير متوافق مع إصدار التطبيق الحالي",
         });
-      } else if (err instanceof ManifestValidationError || err instanceof IntegrityVerificationError) {
+      } else if (
+        err instanceof SignatureVerificationError ||
+        err instanceof ManifestValidationError ||
+        err instanceof IntegrityVerificationError
+      ) {
         this.emit({
           state: "verification_failed",
           lastError: msg,
-          messageArabic: "فشل التحقق من سلامة حزم المكتبة · تم الاحتفاظ بالإصدار السابق إن وُجد",
+          messageArabic:
+            err instanceof SignatureVerificationError
+              ? "فشل التحقق التشفيري من توقيع الإصدار · تم رفض التحديث والاحتفاظ بالإصدار الموثوق"
+              : "فشل التحقق من سلامة حزم المكتبة · تم الاحتفاظ بالإصدار السابق إن وُجد",
         });
       } else {
         // If a complete library is ALREADY verified & ready offline, a failed background update check
@@ -1548,11 +1844,15 @@ export class V2OfflineInstaller {
       contentBaseUrl: this.cfg.contentBaseUrl,
       checkAssetCache: typeof caches !== "undefined",
       deepVerify: true,
+      verifyQuranPacks: true,
+      clientMode: this.cfg.clientMode,
+      trustRoots: this.cfg.trustRoots,
     });
 
     // Zero-network local index rebuild if only derived indexes are missing/corrupted
     if (
       before.activeReleaseId &&
+      before.manifestSignatureValid &&
       before.manifest &&
       before.missingIndexes &&
       before.missingPackIds.length === 0 &&
@@ -1674,6 +1974,9 @@ export class V2OfflineInstaller {
         contentBaseUrl: this.cfg.contentBaseUrl,
         checkAssetCache: typeof caches !== "undefined",
         deepVerify: true,
+        verifyQuranPacks: true,
+        clientMode: this.cfg.clientMode,
+        trustRoots: this.cfg.trustRoots,
       });
       if (!check.isComplete) {
         return {
@@ -1681,10 +1984,13 @@ export class V2OfflineInstaller {
           activeReleaseId: currentActiveId,
           rolledBackFrom: null,
           durationMs: +(performance.now() - t0).toFixed(2),
-          error: `تعذر الرجوع إلى الإصدار ${prevId} لأن بعض حزمه غير مكتملة (${check.missingPackIds.join(",")} ${check.missingFontAssetIds.join(",")}).`,
+          error: !check.manifestSignatureValid
+            ? `تعذر الرجوع إلى الإصدار ${prevId} لفشل التحقق التشفيري من توقيع بيانه.`
+            : `تعذر الرجوع إلى الإصدار ${prevId} لأن بعض حزمه غير مكتملة (${check.missingPackIds.join(",")} ${check.missingFontAssetIds.join(",")}).`,
         };
       }
 
+      // Explicitly omit `channelTrustUpdate` so local rollback NEVER lowers the network high-water mark!
       await commitActiveRelease(prevId, currentActiveId ?? undefined, ac.signal, {
         dbName: this.cfg.dbName,
         preservePrevious: true,

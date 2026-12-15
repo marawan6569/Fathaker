@@ -32,6 +32,7 @@ import {
   DEFAULT_V2_ASSET_CACHE,
   DEFAULT_V2_DB_NAME,
   gcUnreferencedPacks,
+  getChannelTrustState,
   getPersonal,
   listActiveClientLeases,
   mutatePersonal,
@@ -486,6 +487,7 @@ export async function hydrateV2Provider(
       dbName: V2_DB_NAME,
       contentBaseUrl: V2_CONTENT_BASE,
       releaseId,
+      clientMode: CLIENT_MODE,
     });
     const [, nav, manifest, radio, attr] = await Promise.all([
       next.getManifest(),
@@ -647,6 +649,8 @@ export function observeV2Tabs(): () => void {
           expectedLockOwnerId,
         }),
       listClientLeases: (ttlMs?: number) => listActiveClientLeases(V2_DB_NAME, ttlMs),
+      getChannelTrustState: (channel = V2_CHANNEL_PATH.replace(/^channels\//, "").replace(/\.json$/, "")) =>
+        getChannelTrustState(channel, V2_DB_NAME),
       dbName: V2_DB_NAME,
       assetCacheName: V2_ASSET_CACHE,
       clientMode: CLIENT_MODE,

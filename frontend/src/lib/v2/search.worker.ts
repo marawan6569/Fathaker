@@ -17,8 +17,18 @@ import {
   getPack,
   getPreparedIndexes,
   getRelease,
+  inspectStoredPack,
 } from "./db.ts";
+import { sha256Hex, validateManifestForClient, type ClientMode } from "./integrity.ts";
 import { searchV2Corpus, type SearchDatasetV2, type SearchQueryV2 } from "./search.ts";
+import { canonicalJsonBytesStrict, verifyDetachedSignature } from "./signing.ts";
+import { getPinnedTrustRoots } from "./trustRoots.ts";
+
+declare const __FATHAKER_CLIENT_MODE__: string;
+const WORKER_CLIENT_MODE: ClientMode =
+  typeof __FATHAKER_CLIENT_MODE__ !== "undefined" && __FATHAKER_CLIENT_MODE__ === "private_development"
+    ? "private_development"
+    : "production";
 
 interface WorkerSearchRequest {
   kind: "search" | "reload";
@@ -39,10 +49,39 @@ async function loadDataset(dbName: string, requestedReleaseId?: string): Promise
   }
   const rel = await getRelease(releaseId, dbName);
   if (!rel) throw new Error(`Release '${releaseId}' not found in IndexedDB.`);
+  if (!rel.manifestSignature) {
+    throw new Error(`Release '${releaseId}' is missing its detached Ed25519 signature.`);
+  }
+  const canonicalManifestBytes = canonicalJsonBytesStrict(rel.manifest);
+  if ((await sha256Hex(canonicalManifestBytes)) !== rel.manifestSha256) {
+    throw new Error(`Stored manifest digest mismatch for release '${releaseId}'.`);
+  }
+  await verifyDetachedSignature(canonicalManifestBytes, rel.manifestSignature, {
+    expectedTrustDomain: WORKER_CLIENT_MODE,
+    expectedArtifactType: "manifest",
+    expectedSubject: `releases/${releaseId}/manifest.json`,
+    trustRoots: getPinnedTrustRoots(WORKER_CLIENT_MODE),
+  });
+  await validateManifestForClient(rel.manifest, {
+    clientMode: WORKER_CLIENT_MODE,
+    expectedReleaseId: releaseId,
+  });
+
   const packById = new Map(rel.manifest.packs.map((p) => [p.id, p]));
   const load = async <T>(id: string): Promise<T> => {
     const p = packById.get(id);
     if (!p) throw new Error(`Missing pack '${id}' in release '${releaseId}'.`);
+    const art = p.artifacts[0];
+    if (art) {
+      const status = await inspectStoredPack(
+        p.packSha256,
+        { packId: p.id, decodedSha256: art.decodedSha256, decodedBytes: art.decodedBytes },
+        { dbName, deepVerify: true },
+      );
+      if (status !== "ok") {
+        throw new Error(`Stored search pack '${id}' failed cryptographic integrity verification (${status}).`);
+      }
+    }
     const rec = await getPack(p.packSha256, dbName);
     if (!rec) throw new Error(`Missing pack '${id}' payload in IndexedDB.`);
     return rec.data as T;
