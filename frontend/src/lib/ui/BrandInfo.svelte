@@ -4,6 +4,24 @@
     "github.com": "github", "www.linkedin.com": "linkedin", "www.facebook.com": "facebook",
     "blog.marwanfazora.com": "blog", "marwanfazora.com": "globe"
   };
+  const safeHref = (raw: string): string => {
+    const trimmed = String(raw || "").trim();
+    if (trimmed.startsWith("/") && !trimmed.startsWith("//")) return trimmed;
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === "https:" || parsed.protocol === "http:") return parsed.href;
+    } catch {
+      /* reject malformed or non-http(s) URLs such as javascript: */
+    }
+    return "#";
+  };
+  const safeHost = (raw: string): string => {
+    try {
+      return new URL(safeHref(raw), "https://fathaker.com").hostname;
+    } catch {
+      return "";
+    }
+  };
   const socialLinks = $derived(($catalog?.navigation ?? staticNavigation).filter((link) => link.type === "2"));
   const menuLinks = $derived(($catalog?.navigation ?? staticNavigation).filter((link) => link.type === "1"));
 </script>
@@ -23,7 +41,7 @@
       <div class="footer-menu">
         <ul>
           {#each menuLinks as link}
-            <li><a href={link.href}>{link.name}</a></li>
+            <li><a href={safeHref(link.href)}>{link.name}</a></li>
           {/each}
         </ul>
       </div>
@@ -32,9 +50,9 @@
       <div class="social-icons">
         <ul>
           {#each socialLinks as link}
-            <li><a href={link.href} aria-label={link.name} title={link.name} target="_blank" rel="noopener noreferrer">
-              {#if icons[new URL(link.href, "https://fathaker.com").hostname]}
-                <span class="social-icon" style:--icon={'url(/brand/social/' + icons[new URL(link.href, "https://fathaker.com").hostname] + '.svg)'}></span>
+            <li><a href={safeHref(link.href)} aria-label={link.name} title={link.name} target="_blank" rel="noopener noreferrer">
+              {#if icons[safeHost(link.href)]}
+                <span class="social-icon" style:--icon={'url(/brand/social/' + icons[safeHost(link.href)] + '.svg)'}></span>
               {:else}{link.name}{/if}
             </a></li>
           {/each}

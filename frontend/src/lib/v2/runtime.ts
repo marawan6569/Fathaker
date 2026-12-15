@@ -248,7 +248,10 @@ export async function loadLocalMedia(): Promise<LocalMediaCatalog> {
   if (mediaLoaded) return get(v2Media);
   if (typeof fetch === "undefined") return EMPTY_MEDIA;
   try {
-    const res = await fetch("/local-media/catalog.json", { credentials: "omit" });
+    const res = await fetch("/local-media/catalog.json", {
+      credentials: "omit",
+      redirect: "error",
+    });
     if (res.ok) {
       const data = (await res.json()) as LocalMediaCatalog;
       mediaLoaded = true;

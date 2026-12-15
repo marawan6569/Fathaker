@@ -19,6 +19,22 @@ export default {
       adapter: adapter({ pages: process.env.FATHAKER_BUILD_DIR ?? "build" }),
       version: { name: process.env.FATHAKER_APP_VERSION ?? "development" },
       serviceWorker: { register: false },
+      csp: {
+        mode: "hash",
+        directives: {
+          "default-src": ["self"],
+          "script-src": ["self"],
+          "style-src": ["self", "unsafe-inline"],
+          "img-src": ["self", "data:", "https:"],
+          "font-src": ["self", "data:"],
+          "worker-src": ["self", "blob:"],
+          "connect-src": ["self"],
+          "media-src": ["self", "https:", "blob:"],
+          "object-src": ["none"],
+          "base-uri": ["self"],
+          "form-action": ["self"],
+        },
+      },
       prerender: {
         entries: [
           "/",

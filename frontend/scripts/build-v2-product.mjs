@@ -220,8 +220,13 @@ async function stageShell(verifyExisting = false) {
       const res = await fetch(
         new Request(p, { cache: "reload", credentials: "omit", redirect: "error" }),
       );
-      if (!res.ok || /(?:^|,)\\s*private\\b/i.test(res.headers.get("cache-control") || "")) {
-        throw new Error("Shell asset unavailable: " + p);
+      if (
+        !res.ok ||
+        res.status !== 200 ||
+        res.type !== "basic" ||
+        /(?:^|,)\\s*(?:private|no-store)\\b/i.test(res.headers.get("cache-control") || "")
+      ) {
+        throw new Error("Shell asset unavailable or non-cacheable: " + p);
       }
       const bytes = await res.clone().arrayBuffer();
       const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
@@ -308,20 +313,39 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== location.origin) return;
 
-  // 1. Serve immutable verified V2 font assets offline from assetCacheName
+  // Never intercept or cache admin, API, auth, channel, release manifest, or JSON pack fetches!
+  if (
+    url.pathname.startsWith("/admin/") ||
+    url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/accounts/") ||
+    url.pathname.startsWith("/content-v2/channels/") ||
+    url.pathname.startsWith("/content-v2/releases/") ||
+    url.pathname.startsWith("/content-v2/packs/")
+  ) {
+    return;
+  }
+
+  // 1. Serve immutable verified V2 font assets offline from assetCacheName (strict path allowlist; never caches unverified network fallback)
   if (url.pathname.startsWith("/content-v2/assets/")) {
+    if (
+      url.pathname.includes("QCF_SurahHeader_COLOR") ||
+      !/^\\/content-v2\\/assets\\/[a-zA-Z0-9._-]+$/.test(url.pathname)
+    ) {
+      event.respondWith(new Response("Forbidden", { status: 403 }));
+      return;
+    }
     event.respondWith(
       (async () => {
         const assetCache = await caches.open(assetCacheName);
         const cached = await assetCache.match(url.pathname);
         if (cached) return cached;
-        return fetch(req);
+        return fetch(new Request(url.pathname, { credentials: "omit", redirect: "error" }));
       })(),
     );
     return;
   }
 
-  // 2. Serve verified shell files (including trailing-slash HTML routes)
+  // 2. Serve verified shell files (exact pathname match — query strings cannot poison cached shell entries)
   let target = url.pathname;
   if (!shell.includes(target) && req.mode === "navigate" && !target.endsWith("/") && shell.includes(target + "/")) {
     target = target + "/";
@@ -333,7 +357,7 @@ self.addEventListener("fetch", (event) => {
         const cached = await cache.match(target);
         if (cached) return cached;
         try {
-          return await fetch(req);
+          return await fetch(new Request(req, { credentials: "omit", redirect: "error" }));
         } catch {
           return new Response("تعذر فتح الصفحة دون اتصال. أعد الاتصال لاستكمال التثبيت.", {
             status: 503,
