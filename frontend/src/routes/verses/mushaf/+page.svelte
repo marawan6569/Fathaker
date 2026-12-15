@@ -1,6 +1,7 @@
 <script lang="ts">
-  import { afterNavigate, goto } from "$app/navigation";
+  import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
   import { onMount } from "svelte";
+  import { get } from "svelte/store";
   import { catalog, type Verse } from "../../../lib/catalog";
   import { read, preference } from "../../../lib/db";
   import { digits, listen, segments } from "../../../lib/reader";
@@ -126,9 +127,25 @@
   }
 
   function handleV2PositionChange(pos: CanonicalReadingPosition) {
-    v2CurrentPos = pos;
-    void updateV2ReadingPosition(pos);
+    // Store continuous reading position by page & mode only (never transient selected verse)
+    // so returning from Radio / Home / Back resumes the exact page without reopening stale Ayah actions.
+    const cleanPos: CanonicalReadingPosition = {
+      page: pos.page,
+      verseKey: null,
+      mode: pos.mode,
+    };
+    v2CurrentPos = cleanPos;
+    void updateV2ReadingPosition(cleanPos);
   }
+
+  beforeNavigate((nav) => {
+    if (!IS_V2_PRODUCT) return;
+    const toPath = nav.to?.url.pathname ?? "";
+    if (!toPath.includes("/verses/mushaf/")) {
+      v2Reader?.clearTransientState();
+      v2MutModal = undefined;
+    }
+  });
 
   function handleV2RestoreBookmark(bm: { page: number; verseKey: string }) {
     const vk = bm.verseKey.includes(":") && !bm.verseKey.startsWith("page:")
@@ -145,14 +162,20 @@
     $playback.key.startsWith("verse-v2-") ? $playback.key.slice(9) : null,
   );
 
-  // Auto-follow active ayah recitation when playback advances to a verse on another page
-  let lastV2Track = "";
+  // Auto-follow active ayah recitation ONLY when an ayah track is actively playing and advances
+  // (never triggered by radio playback, paused/stale tracks on mount, or route transitions).
+  let lastV2Track = get(playback).key;
   $effect(() => {
     if (!IS_V2_PRODUCT) return;
     const key = $playback.key;
+    if (!key.startsWith("verse-v2-")) {
+      lastV2Track = key;
+      return;
+    }
+    if (!$playback.playing) return;
     if (key === lastV2Track) return;
     lastV2Track = key;
-    if (!key.startsWith("verse-v2-") || !$v2Navigation) return;
+    if (!$v2Navigation) return;
     const vk = key.slice(9);
     const targetPage = $v2Navigation.ayahToPage[vk];
     if (targetPage && v2CurrentPos && targetPage !== v2CurrentPos.page) {

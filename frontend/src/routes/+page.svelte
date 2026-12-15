@@ -34,7 +34,6 @@
     if (!pos) return "/verses/mushaf/";
     const params = new URLSearchParams();
     params.set("page", String(pos.page));
-    if (pos.verseKey) params.set("ayah", pos.verseKey);
     if (pos.mode === "flexible") params.set("mode", "flexible");
     return "/verses/mushaf/#" + params.toString();
   });

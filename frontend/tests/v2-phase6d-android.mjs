@@ -1482,7 +1482,15 @@ try {
     assert.equal(largeTextOverflow, 0, "Zero horizontal overflow at Android font_scale=1.3");
 
     // Dump Android UIAutomator hierarchy (verifies WebView native bounds & safe-area inset)
-    shell("uiautomator", "dump", "/data/local/tmp/fathaker-a11y.xml");
+    // Note: uiautomator occasionally exits 137 during teardown AFTER writing the XML file on emulator.
+    try {
+      shell("uiautomator", "dump", "/data/local/tmp/fathaker-a11y.xml");
+    } catch {
+      await delay(300);
+      try {
+        shell("uiautomator", "dump", "/data/local/tmp/fathaker-a11y.xml");
+      } catch {}
+    }
     const a11yXml = shell("cat", "/data/local/tmp/fathaker-a11y.xml");
     const webViewBoundsMatch = a11yXml.match(/class="android\.webkit\.WebView"[^>]*bounds="([^"]+)"/);
     const webViewNodePresent = Boolean(webViewBoundsMatch);
@@ -1512,21 +1520,21 @@ try {
   });
 
   // =========================================================================
-  // GATE A10: In-Place App Upgrade Over Previous Private Build (vc2 -> vc3)
+  // GATE A10: In-Place App Upgrade Over Previous Private Build (vc3 -> vc4)
   // =========================================================================
   if (fs.existsSync(PREV_APK)) {
-    await runGate("A10_upgrade_over_previous_private_apk", "In-place APK upgrade over currently installed Phase 6D build (versionCode 2 -> 3) with identical signing cert and user-data preservation", async () => {
+    await runGate("A10_upgrade_over_previous_private_apk", "In-place APK upgrade over installed Phase 6D build (versionCode 3 -> 4) with identical signing cert and user-data preservation", async () => {
       cleanupConnections();
       setAirplane(true);
       try { adb("uninstall", PKG); } catch {}
       adb("install", PREV_APK);
       const prevVer = Number(shell("dumpsys", "package", PKG).match(/versionCode=(\d+)/)?.[1] || 0);
-      assert.ok(prevVer >= 1 && prevVer < 3, `Previous private APK should be versionCode 1 or 2, got ${prevVer}`);
+      assert.ok(prevVer >= 1 && prevVer < 4, `Previous private APK should be versionCode 1..3, got ${prevVer}`);
 
       // Launch previous APK and seed real user personal data (v2 IDB + localStorage), then background so storage flushes
       conn = await attach(true);
       if (prevVer >= 2) {
-        await until(() => conn.evaluate(`window.__FATHAKER_V2_PRODUCT__?.getInstallState()?.readyOffline === true`), "prev vc2 APK readyOffline", 60000);
+        await until(() => conn.evaluate(`window.__FATHAKER_V2_PRODUCT__?.getInstallState()?.readyOffline === true`), "prev vc APK readyOffline", 60000);
         await conn.evaluate(`(async () => {
           const p = window.__FATHAKER_V2_PRODUCT__;
           if (document.documentElement.dataset.theme !== "dark") {
@@ -1537,12 +1545,12 @@ try {
           await p.setReaderPreference("fontScale", 115);
           document.querySelector('.mobile-navigation a[href="/verses/mushaf/"]')?.click();
         })()`);
-        await until(() => conn.evaluate(`!!document.querySelector('.mushaf-v2-sheet .mushaf-v2-lines')`), "prev vc2 mushaf load", 25000);
+        await until(() => conn.evaluate(`!!document.querySelector('.mushaf-v2-sheet .mushaf-v2-lines')`), "prev vc mushaf load", 25000);
         await conn.evaluate(`(() => {
           location.hash = "#page=50";
           window.dispatchEvent(new HashChangeEvent("hashchange"));
         })()`);
-        await until(() => conn.evaluate(`document.querySelector('.mushaf-v2-lines')?.dataset.page === "50"`), "prev vc2 page 50", 15000);
+        await until(() => conn.evaluate(`document.querySelector('.mushaf-v2-lines')?.dataset.page === "50"`), "prev vc page 50", 15000);
         await delay(500);
       } else {
         await until(() => conn.evaluate(`document.readyState === "complete"`), "prev APK load", 25000);
@@ -1558,11 +1566,11 @@ try {
       shell("am", "force-stop", PKG);
       await delay(400);
 
-      // Upgrade IN-PLACE (-r) with new Phase 6D bundled APK (versionCode 3) — NO uninstall, NO pm clear!
+      // Upgrade IN-PLACE (-r) with new Phase 6D bundled APK (versionCode 4) — NO uninstall, NO pm clear!
       const installOut = adb("install", "-r", BUNDLED_APK);
       assert.ok(installOut.includes("Success"), "In-place upgrade install must succeed without INSTALL_FAILED_UPDATE_INCOMPATIBLE");
       const newVer = Number(shell("dumpsys", "package", PKG).match(/versionCode=(\d+)/)?.[1] || 0);
-      assert.equal(newVer, 3, "Upgraded APK must be versionCode 3");
+      assert.equal(newVer, 4, "Upgraded APK must be versionCode 4");
 
       conn = await attach(true);
       await until(() => conn.evaluate(`window.__FATHAKER_V2_PRODUCT__?.getInstallState()?.readyOffline === true`), "v2 readyOffline after upgrade", 60000);
@@ -1582,14 +1590,200 @@ try {
       assert.equal(upgraded.theme, "dark", "Dark theme must carry over across APK upgrade");
       assert.equal(upgraded.readingPosition?.page, 50, "Reading page 50 must carry over across APK upgrade");
       if (prevVer >= 2) {
-        assert.ok(upgraded.favoriteAyahs.includes("2:255"), "Favorite ayah 2:255 must survive vc2->vc3 upgrade");
-        assert.ok(upgraded.bookmarksCount >= 1, "Bookmark must survive vc2->vc3 upgrade");
-        assert.equal(upgraded.fontScale, 115, "Font scale 115 must survive vc2->vc3 upgrade");
+        assert.ok(upgraded.favoriteAyahs.includes("2:255"), "Favorite ayah 2:255 must survive vc3->vc4 upgrade");
+        assert.ok(upgraded.bookmarksCount >= 1, "Bookmark must survive vc3->vc4 upgrade");
+        assert.equal(upgraded.fontScale, 115, "Font scale 115 must survive vc3->vc4 upgrade");
       }
 
       return { prevVersionCode: prevVer, newVersionCode: newVer, installOut, upgraded };
     });
   }
+
+  // =========================================================================
+  // GATE A11: Mushaf <-> Radio Lifecycle, Mutual Exclusion & No Stale Panels
+  // (Reproduces the S24 Ultra vc3 bug sequence in actual embedded Android WebView)
+  // =========================================================================
+  await runGate("A11_mushaf_radio_lifecycle_mutual_exclusion", "Mushaf <-> Radio navigation cycles (active, paused, background/resume), strict Surah/Ayah panel mutual exclusion & intentional Ayah auto-follow", async () => {
+    // Ensure light theme for clean screenshot & clean start on Mushaf Page 4 (Al-Baqarah 2:20)
+    await conn.evaluate(`(() => {
+      if (document.documentElement.dataset.theme === "dark") {
+        document.querySelector(".theme-toggle")?.click();
+      }
+      document.querySelector('.mobile-navigation a[href="/verses/mushaf/"]')?.click();
+    })()`);
+    await until(() => conn.evaluate(`!!document.querySelector('.mushaf-v2-sheet .mushaf-v2-lines')`), "A11 mushaf mount", 25000);
+    await conn.evaluate(`(() => {
+      location.hash = "#page=4";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    })()`);
+    await until(() => conn.evaluate(`document.querySelector('.mushaf-v2-lines')?.dataset.page === "4"`), "A11 page 4 render", 15000);
+    await delay(350);
+
+    const longPressVerse20 = async () => {
+      await conn.evaluate(`(async () => {
+        const el = document.querySelector('.mushaf-v2-word[data-verse-key="2:20"]') || document.querySelector('.mushaf-v2-word');
+        const r = el.getBoundingClientRect();
+        const x = r.left + r.width / 2, y = r.top + r.height / 2;
+        const t = new Touch({ identifier: 77, target: el, clientX: x, clientY: y });
+        el.dispatchEvent(new TouchEvent("touchstart", { touches: [t], targetTouches: [t], changedTouches: [t], bubbles: true }));
+        await new Promise((res) => setTimeout(res, 490));
+        el.dispatchEvent(new TouchEvent("touchend", { touches: [], targetTouches: [], changedTouches: [t], bubbles: true }));
+      })()`);
+      await delay(250);
+    };
+
+    const inspectPanels = () =>
+      conn.evaluate(`({
+        path: decodeURI(location.pathname),
+        page: Number(document.querySelector('.mushaf-v2-lines')?.dataset.page || 0),
+        immersive: document.documentElement.classList.contains("mushaf-immersive"),
+        chromeVisible: document.documentElement.classList.contains("mushaf-chrome-visible"),
+        hasPlayer: document.documentElement.classList.contains("has-player"),
+        ayahBarExists: Boolean(document.querySelector('[data-testid="mushaf-ayah-bar"]')),
+        surahPanelExists: Boolean(document.querySelector('[data-testid="mushaf-surah-panel"]')),
+        surahActionsExists: Boolean(document.querySelector('.mushaf-v2-actions-bar')),
+        activePanel: document.querySelector('.mushaf-v2-root')?.dataset?.activePanel || null,
+        playerKey: document.querySelector('#bottom-player')?.dataset?.key || null,
+        playerPhase: document.querySelector('#bottom-player')?.dataset?.phase || null,
+      })`);
+
+    // Step 1-2: Open Ayah actions via long-press on Page 4, assert strict mutual exclusion, then close via Back
+    await longPressVerse20();
+    const s1Open = await inspectPanels();
+    assert.equal(s1Open.page, 4);
+    assert.equal(s1Open.ayahBarExists, true, "Long-press must open Ayah Action Bar");
+    assert.equal(s1Open.surahPanelExists, false, "Surah panel MUST NOT exist in DOM while Ayah bar is open");
+    assert.equal(s1Open.surahActionsExists, false, "Surah actions MUST NOT exist in DOM while Ayah bar is open");
+    assert.equal(s1Open.chromeVisible, false, "Immersive chrome MUST be false while Ayah bar is open");
+
+    // Android Back closes Ayah bar without leaving Page 4
+    shell("input", "keyevent", "4");
+    await until(() => conn.evaluate(`!document.querySelector('[data-testid="mushaf-ayah-bar"]')`), "Back closed Ayah bar", 8000);
+    const s1Closed = await inspectPanels();
+    assert.equal(s1Closed.page, 4);
+    assert.equal(s1Closed.ayahBarExists, false);
+    assert.equal(s1Closed.surahPanelExists, false);
+
+    // Step 3-4: Re-open Ayah actions, then leave Mushaf directly to Radio WITHOUT closing Ayah bar first
+    await longPressVerse20();
+    assert.equal((await inspectPanels()).ayahBarExists, true);
+    await conn.evaluate(`document.querySelector('.mobile-navigation a[href="/radio/"]').click()`);
+    await until(() => conn.evaluate(`decodeURI(location.pathname) === "/radio/"`), "navigated to radio", 15000);
+    await delay(250);
+
+    const a11AudioCmd = (action, extra = {}) =>
+      conn.evaluate(`Capacitor.Plugins.FathakerAudio.command(${JSON.stringify({ action, ...extra })})`);
+
+    // Start controlled radio playback via Media3 (using local bundled /tone.wav fixture with allowedLocalSample mode="sample")
+    await a11AudioCmd("select", {
+      tracks: [{ key: "radio-1", mode: "sample", title: "إذاعة تجريبية محلية", url: "/tone.wav" }],
+    });
+    await until(
+      () => conn.evaluate(`document.documentElement.classList.contains("has-player") && document.querySelector('#bottom-player')?.dataset?.key === "radio-1"`),
+      "radio playback active with has-player",
+      15000,
+    );
+
+    // Step 5-8: Repeat Mushaf <-> Radio navigation cycle across (a) active radio, (b) paused radio, (c) background/resume
+    const cycles = [];
+    for (const cycleName of ["active_radio", "paused_radio", "background_resume_radio"]) {
+      if (cycleName === "paused_radio") {
+        await conn.evaluate(`document.querySelector('.mobile-navigation a[href="/radio/"]').click()`);
+        await until(() => conn.evaluate(`decodeURI(location.pathname) === "/radio/"`), "cycle2 radio", 15000);
+        await a11AudioCmd("pause");
+        await delay(350);
+      } else if (cycleName === "background_resume_radio") {
+        await a11AudioCmd("play"); // resume playing
+        await delay(350);
+        shell("input", "keyevent", "KEYCODE_HOME");
+        await delay(1000);
+        launchTimed();
+        await delay(500);
+      }
+
+      if (cycleName !== "background_resume_radio") {
+        // Test returning via Home "متابعة القراءة" on cycle 2, and via bottom nav Mushaf tab on cycle 1
+        if (cycleName === "paused_radio") {
+          await conn.evaluate(`document.querySelector('.mobile-navigation a[href="/"]').click()`);
+          await until(() => conn.evaluate(`!!document.querySelector('[data-testid="home-resume-link"]')`), "home resume link", 15000);
+          const resumeHref = await conn.evaluate(`document.querySelector('[data-testid="home-resume-link"]').getAttribute('href')`);
+          assert.equal(resumeHref.includes("ayah="), false, `Home resume link must NOT leak stale ayah param: ${resumeHref}`);
+          await conn.evaluate(`document.querySelector('[data-testid="home-resume-link"]').click()`);
+        } else {
+          await conn.evaluate(`document.querySelector('.mobile-navigation a[href="/verses/mushaf/"]').click()`);
+        }
+        await until(() => conn.evaluate(`Number(document.querySelector('.mushaf-v2-lines')?.dataset.page || 0) === 4`), `${cycleName} mushaf page 4 restored`, 20000);
+        await delay(350);
+      }
+
+      const onReturn = await inspectPanels();
+      assert.equal(onReturn.page, 4, `${cycleName}: exact reading page 4 must be preserved`);
+      assert.equal(onReturn.ayahBarExists, false, `${cycleName}: NO stale Ayah Action Bar on return`);
+      assert.equal(onReturn.surahPanelExists, false, `${cycleName}: NO stale Surah panel on return`);
+      assert.equal(onReturn.chromeVisible, false, `${cycleName}: controls start hidden in immersive mode`);
+      assert.equal(onReturn.hasPlayer, true, `${cycleName}: radio player must stay mounted (has-player)`);
+      assert.equal(onReturn.playerKey, "radio-1", `${cycleName}: radio playback must remain untouched`);
+
+      // Quick tap neutral area -> reveals chrome (Surah panel ONLY, NO Ayah bar!)
+      const sz = shell("wm", "size").match(/(\d+)x(\d+)/);
+      const W1 = Number(sz[1]), H1 = Number(sz[2]);
+      shell("input", "tap", String(Math.round(W1 * 0.5)), String(Math.round(H1 * 0.5)));
+      await delay(350);
+      const afterQuickTap = await inspectPanels();
+      assert.equal(afterQuickTap.chromeVisible, true, `${cycleName}: quick tap must reveal chrome`);
+      assert.equal(afterQuickTap.surahPanelExists, true, `${cycleName}: Surah panel mounted while chrome visible`);
+      assert.equal(afterQuickTap.ayahBarExists, false, `${cycleName}: quick tap must NOT open Ayah bar`);
+
+      // NOW (exact S24 Ultra repro: chromeVisible=true + hasPlayer=true!) long-press Ayah 2:20 ->
+      // MUST unmount Surah panel, hide chrome, and mount ONLY Ayah Action Bar!
+      await longPressVerse20();
+      const afterLongPress = await inspectPanels();
+      assert.equal(afterLongPress.page, 4);
+      assert.equal(afterLongPress.ayahBarExists, true, `${cycleName}: long-press must open Ayah bar`);
+      assert.equal(afterLongPress.surahPanelExists, false, `${cycleName}: Surah panel MUST be unmounted (strict mutual exclusion)`);
+      assert.equal(afterLongPress.surahActionsExists, false, `${cycleName}: Surah actions MUST NOT exist behind Ayah bar`);
+      assert.equal(afterLongPress.chromeVisible, false, `${cycleName}: chrome MUST close when Ayah bar opens`);
+      if (cycleName === "active_radio") {
+        results.screenshots.push(screenshot("p6d_vc4_ayah_bar_single_panel"));
+      }
+
+      // Close Ayah bar cleanly
+      await conn.evaluate(`document.querySelector('.mushaf-v2-ayah-close')?.click()`);
+      await delay(250);
+      const afterClose = await inspectPanels();
+      assert.equal(afterClose.ayahBarExists, false);
+      assert.equal(afterClose.surahPanelExists, false);
+      cycles.push({ cycleName, onReturn, afterQuickTap, afterLongPress });
+    }
+
+    // Stop radio cleanly
+    await a11AudioCmd("stop");
+    await delay(300);
+
+    // Step 10: Verify intentional Ayah playback & auto-follow still works cleanly (Page 2 -> Page 3 via controlled /tone.wav tracks)
+    await conn.evaluate(`(() => {
+      location.hash = "#page=2";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    })()`);
+    await until(() => conn.evaluate(`document.querySelector('.mushaf-v2-lines')?.dataset.page === "2"`), "A11 page 2 for ayah follow", 15000);
+    await delay(250);
+    await a11AudioCmd("select", {
+      tracks: [
+        { key: "verse-v2-2:5", mode: "sample", title: "البقرة · آية ٥", url: "/tone.wav" },
+        { key: "verse-v2-2:6", mode: "sample", title: "البقرة · آية ٦", url: "/tone.wav" },
+      ],
+    });
+    await until(() => conn.evaluate(`document.querySelector('#bottom-player')?.dataset?.phase === "playing"`), "controlled ayah playing", 15000);
+    await a11AudioCmd("next");
+    await until(() => conn.evaluate(`Number(document.querySelector('.mushaf-v2-lines')?.dataset.page || 0) === 3`), "intentional ayah auto-follow Page 2 -> Page 3", 15000);
+    const afterFollow = await inspectPanels();
+    assert.equal(afterFollow.page, 3, "Intentional ayah playback must auto-follow from Page 2 to Page 3");
+    assert.equal(afterFollow.ayahBarExists, false, "Auto-follow must NOT open stale Ayah Action Bar");
+    await a11AudioCmd("stop");
+    await delay(250);
+
+    return { s1Open, s1Closed, cyclesCount: cycles.length, afterFollow };
+  });
 
   // Final memory & battery stats snapshot
   results.performance.memIdleFinal = getMemInfoKb();

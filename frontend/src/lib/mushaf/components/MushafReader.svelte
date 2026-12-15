@@ -150,6 +150,9 @@
 
   let selectedToken = $state<ReaderToken | null>(null);
   let selectedVerseKey = $state<string | null>(syncInit.startVerse);
+  // Transient Ayah Action Bar open state (variant="product" only):
+  // NEVER auto-opens on mount, route return, or hash restore; strictly mutually exclusive with Surah actions & chrome overlays.
+  let ayahActionsOpen = $state(false);
   let activePhraseId = $state<number | null>(null);
   let activePhraseDetail = $state<MutashabihatPhraseDetail | null>(null);
 
@@ -192,6 +195,7 @@
   let touchEdgeZone = false;
   let touchStartedInControl = false;
   let touchLongPressed = false;
+  let lastTouchStartTs = 0;
   let lastTouchEndTs = 0;
   let autoHideTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -252,9 +256,12 @@
   }
 
   function emitPosition(pushHistory = false) {
+    // In product mode, persist page & reading mode only (never leak transient Ayah Action Bar selection
+    // into saved readingPosition or the URL hash, so returning from Radio/Home/Back never reopens stale panels).
+    const persistedVerseKey = variant === "harness" ? selectedVerseKey : null;
     const pos: CanonicalReadingPosition = {
       page: currentPage,
-      verseKey: selectedVerseKey,
+      verseKey: persistedVerseKey,
       tokenLocation: variant === "harness" ? (selectedToken?.loc ?? null) : null,
       globalTokenIndex: variant === "harness" ? (selectedToken?.g ?? null) : null,
       mode,
@@ -369,6 +376,7 @@
       } else {
         selectedToken = null;
         selectedVerseKey = null;
+        ayahActionsOpen = false;
         activePhraseId = null;
         activePhraseDetail = null;
       }
@@ -391,9 +399,26 @@
   export function clearSelection() {
     selectedToken = null;
     selectedVerseKey = null;
+    ayahActionsOpen = false;
     activePhraseId = null;
     activePhraseDetail = null;
     emitPosition(false);
+  }
+
+  export function clearTransientState() {
+    selectedToken = null;
+    selectedVerseKey = null;
+    ayahActionsOpen = false;
+    chromeVisible = false;
+    activePhraseId = null;
+    activePhraseDetail = null;
+    clearAutoHideTimer();
+    if (typeof document !== "undefined") {
+      document.documentElement.classList.remove("mushaf-immersive", "mushaf-chrome-visible");
+    }
+    if (isNativeApp) {
+      void android()?.Plugins?.FathakerDevice?.immersive?.({ enabled: false, dark });
+    }
   }
 
   async function selectToken(token: ReaderToken, updateHash = true, fromUserTap = true) {
@@ -402,13 +427,27 @@
     selectedVerseKey = token.vk;
     const spans = getTokenMutashabihatSpans(pageData, token);
 
-    if (variant === "product" && fromUserTap && showMutashabihat && spans.length > 0 && onOpenMutashabihat) {
-      const ayah = pageData.ayahs.find((a) => a.verseKey === token.vk);
-      if (ayah) {
-        if (updateHash) emitPosition(false);
-        onOpenMutashabihat(ayah, pageData.page, spans[0].phraseId);
-        return;
+    if (variant === "product") {
+      if (fromUserTap) {
+        // Mutual exclusion: opening Ayah actions MUST close immersive navigation/Surah controls
+        chromeVisible = false;
+        clearAutoHideTimer();
+        if (showMutashabihat && spans.length > 0 && onOpenMutashabihat) {
+          ayahActionsOpen = false;
+          const ayah = pageData.ayahs.find((a) => a.verseKey === token.vk);
+          if (ayah) {
+            if (updateHash) emitPosition(false);
+            onOpenMutashabihat(ayah, pageData.page, spans[0].phraseId);
+            return;
+          }
+        }
+        ayahActionsOpen = true;
+      } else {
+        // Programmatic/hash focus highlights the target ayah visually without opening a stale action panel
+        ayahActionsOpen = false;
       }
+      if (updateHash) emitPosition(false);
+      return;
     }
 
     if (variant === "harness") {
@@ -469,6 +508,9 @@
 
   async function changeMode(nextMode: ReadingMode) {
     if (nextMode === mode) return;
+    ayahActionsOpen = false;
+    chromeVisible = false;
+    clearAutoHideTimer();
     mode = nextMode;
     await ensureActiveFonts(currentPage);
     emitPosition(false);
@@ -543,7 +585,7 @@
   }
 
   function hasBlockingOverlayOpen(): boolean {
-    if (selectedVerseKey !== null) return true;
+    if (ayahActionsOpen) return true;
     if (typeof document === "undefined") return false;
     if (document.querySelector("dialog[open]")) return true;
     if (
@@ -566,6 +608,18 @@
     return false;
   }
 
+  function revealChrome() {
+    // Mutual exclusion: revealing navigation / Surah controls MUST close Ayah actions first
+    if (ayahActionsOpen || selectedVerseKey !== null) {
+      selectedToken = null;
+      selectedVerseKey = null;
+      ayahActionsOpen = false;
+      activePhraseId = null;
+      activePhraseDetail = null;
+    }
+    chromeVisible = true;
+  }
+
   function scheduleAutoHide() {
     clearAutoHideTimer();
     if (!immersiveActive || !chromeVisible) return;
@@ -580,6 +634,9 @@
 
   function toggleImmersiveMode() {
     if (!immersiveEligible) return;
+    selectedToken = null;
+    selectedVerseKey = null;
+    ayahActionsOpen = false;
     if (immersiveActive) {
       immersiveUserExited = true;
       chromeVisible = true;
@@ -597,6 +654,7 @@
     const total = navigation?.totalPages ?? 604;
     const target = currentPage + delta;
     if (target < 1 || target > total) return;
+    ayahActionsOpen = false;
     pageTurnDirection = delta > 0 ? "next" : "prev";
     pageTurnSeq += 1;
     void loadPage(target, { pushHistory });
@@ -605,7 +663,7 @@
   $effect(() => {
     if (typeof document === "undefined") return;
     const active = immersiveActive;
-    const showChrome = active && chromeVisible;
+    const showChrome = active && chromeVisible && !ayahActionsOpen;
     document.documentElement.classList.toggle("mushaf-immersive", active);
     document.documentElement.classList.toggle("mushaf-chrome-visible", showChrome);
     if (isNativeApp) {
@@ -616,8 +674,8 @@
   $effect(() => {
     void immersiveActive;
     void chromeVisible;
-    void selectedVerseKey;
-    if (immersiveActive && chromeVisible) {
+    void ayahActionsOpen;
+    if (immersiveActive && chromeVisible && !ayahActionsOpen) {
       scheduleAutoHide();
     } else {
       clearAutoHideTimer();
@@ -635,7 +693,7 @@
       return;
     }
     if (variant === "product" && event.key === "Escape") {
-      if (selectedAyah) {
+      if (ayahActionsOpen || selectedAyah) {
         clearSelection();
         return;
       }
@@ -655,6 +713,7 @@
   }
 
   function handleTouchStart(event: TouchEvent) {
+    lastTouchStartTs = Date.now();
     if (event.touches.length !== 1) {
       touchMulti = true;
       touchActive = false;
@@ -696,6 +755,7 @@
   }
 
   function handleTouchCancel() {
+    lastTouchEndTs = Date.now();
     touchActive = false;
     touchMoved = false;
     touchMulti = false;
@@ -735,17 +795,20 @@
       absX <= TAP_MAX_MOVE_PX &&
       absY <= TAP_MAX_MOVE_PX
     ) {
-      if (selectedVerseKey !== null) {
+      if (ayahActionsOpen) {
         clearSelection();
+      } else if (chromeVisible) {
+        chromeVisible = false;
       } else {
-        chromeVisible = !chromeVisible;
+        revealChrome();
       }
     }
   }
 
   function handleStageClick(event: MouseEvent) {
     if (!immersiveActive) return;
-    if (Date.now() - lastTouchEndTs < 650) return;
+    const now = Date.now();
+    if (now - lastTouchEndTs < 800 || now - lastTouchStartTs < 800) return;
     if (
       event.target instanceof Element &&
       event.target.closest(
@@ -754,10 +817,12 @@
     ) {
       return;
     }
-    if (selectedVerseKey !== null) {
+    if (ayahActionsOpen) {
       clearSelection();
+    } else if (chromeVisible) {
+      chromeVisible = false;
     } else {
-      chromeVisible = !chromeVisible;
+      revealChrome();
     }
   }
 
@@ -768,7 +833,9 @@
   }
 
   function shouldSuppressTouchClick(): boolean {
-    return immersiveActive && Date.now() - lastTouchEndTs < 650;
+    if (!immersiveActive) return false;
+    const now = Date.now();
+    return now - lastTouchEndTs < 800 || now - lastTouchStartTs < 800;
   }
 
   function toggleTheme() {
@@ -894,7 +961,7 @@
 
     return () => {
       clearTimeout(statusTimer);
-      clearAutoHideTimer();
+      clearTransientState();
       themeObserver?.disconnect();
       overlayObserver?.disconnect();
       if (typeof window !== "undefined") {
@@ -912,10 +979,6 @@
         document.removeEventListener("focusout", onOverlayStateChange, true);
         document.removeEventListener("toggle", onOverlayStateChange, true);
         document.removeEventListener("close", onOverlayStateChange, true);
-        document.documentElement.classList.remove("mushaf-immersive", "mushaf-chrome-visible");
-      }
-      if (isNativeApp) {
-        void android()?.Plugins?.FathakerDevice?.immersive?.({ enabled: false, dark });
       }
     };
   });
@@ -929,19 +992,18 @@
   class:is-immersive={immersiveActive}
   data-reading-mode={mode}
   data-immersive={immersiveActive ? "true" : "false"}
-  data-chrome-visible={!immersiveActive || chromeVisible ? "true" : "false"}
+  data-chrome-visible={!immersiveActive || (chromeVisible && !ayahActionsOpen) ? "true" : "false"}
+  data-active-panel={ayahActionsOpen && selectedAyah ? "ayah" : (!immersiveActive || chromeVisible ? "chrome" : "none")}
   data-theme={dark ? "dark" : "light"}
   dir="rtl"
   lang="ar"
 >
-  {#if immersiveActive && !chromeVisible}
+  {#if immersiveActive && !chromeVisible && !ayahActionsOpen}
     <button
       type="button"
       class="mushaf-v2-sr-reveal"
       data-testid="mushaf-sr-reveal"
-      onclick={() => {
-        chromeVisible = true;
-      }}
+      onclick={revealChrome}
     >
       إظهار أدوات التنقل في المصحف
     </button>
@@ -1063,7 +1125,7 @@
           {/if}
         {/if}
 
-        {#if variant === "product" && selectedAyah && pageData}
+        {#if variant === "product" && ayahActionsOpen && selectedAyah && pageData}
           <section
             class="mushaf-v2-ayah-bar"
             aria-label="خيارات الآية المحددة"
@@ -1175,35 +1237,37 @@
         <p role="status" aria-live="polite" class="ds-reading-message mushaf-v2-floating-status">{statusMessage}</p>
       {/if}
 
-      <div class="mushaf-v2-immersive-bottom">
-        {#if productActions}
-          {@render productActions({ currentPage, currentSurahNumber, mode, selectedAyah })}
-        {/if}
+      {#if !immersiveActive || (chromeVisible && !ayahActionsOpen)}
+        <div class="mushaf-v2-immersive-bottom" data-testid="mushaf-surah-panel">
+          {#if productActions && !ayahActionsOpen}
+            {@render productActions({ currentPage, currentSurahNumber, mode, selectedAyah })}
+          {/if}
 
-        <div class="ds-page-navigation mushaf-v2-product-nav" role="navigation" aria-label="التنقل بين الصفحات">
-          <button
-            type="button"
-            class="ds-button ds-secondary ds-page-nav-btn"
-            aria-label="الصفحة السابقة"
-            disabled={currentPage <= 1}
-            onclick={() => navigateStep(-1, true)}
-          >
-            <i class="fa-chevron-right" aria-hidden="true"></i>السابقة
-          </button>
-          <span class="ds-page-counter">
-            {toArabicDigits(currentPage)} / {toArabicDigits(navigation.totalPages)}
-          </span>
-          <button
-            type="button"
-            class="ds-button ds-secondary ds-page-nav-btn"
-            aria-label="الصفحة التالية"
-            disabled={currentPage >= navigation.totalPages}
-            onclick={() => navigateStep(1, true)}
-          >
-            التالية<i class="fa-chevron-left" aria-hidden="true"></i>
-          </button>
+          <div class="ds-page-navigation mushaf-v2-product-nav" role="navigation" aria-label="التنقل بين الصفحات">
+            <button
+              type="button"
+              class="ds-button ds-secondary ds-page-nav-btn"
+              aria-label="الصفحة السابقة"
+              disabled={currentPage <= 1}
+              onclick={() => navigateStep(-1, true)}
+            >
+              <i class="fa-chevron-right" aria-hidden="true"></i>السابقة
+            </button>
+            <span class="ds-page-counter">
+              {toArabicDigits(currentPage)} / {toArabicDigits(navigation.totalPages)}
+            </span>
+            <button
+              type="button"
+              class="ds-button ds-secondary ds-page-nav-btn"
+              aria-label="الصفحة التالية"
+              disabled={currentPage >= navigation.totalPages}
+              onclick={() => navigateStep(1, true)}
+            >
+              التالية<i class="fa-chevron-left" aria-hidden="true"></i>
+            </button>
+          </div>
         </div>
-      </div>
+      {/if}
     {:else}
       <div class="mushaf-v2-status-bar" role="status" aria-live="polite">
         {statusMessage}

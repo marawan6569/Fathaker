@@ -543,42 +543,51 @@ html.mushaf-immersive .site-header {
   inset-inline: 0;
   z-index: 35;
   width: 100%;
+  visibility: hidden;
   opacity: 0;
   pointer-events: none;
   transform: translateY(-100%);
-  transition: opacity 180ms ease, transform 200ms ease;
+  transition: opacity 180ms ease, transform 200ms ease, visibility 0s linear 200ms;
 }
 html.mushaf-immersive.mushaf-chrome-visible .site-header {
+  visibility: visible;
   opacity: 1;
   pointer-events: auto;
   transform: translateY(0);
+  transition: opacity 180ms ease, transform 200ms ease, visibility 0s linear 0s;
 }
 html.mushaf-immersive .mobile-navigation {
   position: fixed;
   bottom: 0;
   inset-inline: 0;
   z-index: 35;
+  visibility: hidden;
   opacity: 0;
   pointer-events: none;
   transform: translateY(100%);
-  transition: opacity 180ms ease, transform 200ms ease;
+  transition: opacity 180ms ease, transform 200ms ease, visibility 0s linear 200ms;
 }
 html.mushaf-immersive.mushaf-chrome-visible .mobile-navigation {
+  visibility: visible;
   opacity: 1;
   pointer-events: auto;
   transform: translateY(0);
+  transition: opacity 180ms ease, transform 200ms ease, visibility 0s linear 0s;
 }
 html.mushaf-immersive #bottom-player {
+  visibility: hidden;
   opacity: 0;
   pointer-events: none;
   transform: translateY(120%);
-  transition: opacity 180ms ease, transform 200ms ease;
+  transition: opacity 180ms ease, transform 200ms ease, visibility 0s linear 200ms;
 }
 html.mushaf-immersive.mushaf-chrome-visible #bottom-player {
+  visibility: visible;
   opacity: 1;
   pointer-events: auto;
   transform: translateY(0);
   z-index: 34;
+  transition: opacity 180ms ease, transform 200ms ease, visibility 0s linear 0s;
 }
 html.mushaf-immersive .library-notice {
   display: none !important;

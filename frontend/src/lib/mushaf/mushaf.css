@@ -1411,19 +1411,23 @@ html.mushaf-immersive .mushaf-v2-product-toolbar {
   border: 1px solid var(--mushaf-border);
   border-radius: 14px;
   box-shadow: 0 8px 24px rgba(15, 42, 36, 0.16);
+  visibility: hidden;
   opacity: 0;
   pointer-events: none;
   transform: translateY(-14px);
-  transition: opacity 180ms ease, transform 200ms ease;
+  transition: opacity 180ms ease, transform 200ms ease, visibility 0s linear 200ms;
 }
 
 html.mushaf-immersive.mushaf-chrome-visible .mushaf-v2-product-toolbar {
+  visibility: visible;
   opacity: 1;
   pointer-events: auto;
   transform: translateY(0);
+  transition: opacity 180ms ease, transform 200ms ease, visibility 0s linear 0s;
 }
 
-/* Zero-reflow floating bottom actions & page navigation overlay */
+/* Zero-reflow floating bottom actions & page navigation overlay
+ * Conditionally mounted ONLY when chromeVisible && !ayahActionsOpen (strict mutual exclusion). */
 html.mushaf-immersive .mushaf-v2-immersive-bottom {
   position: fixed;
   bottom: calc(66px + env(safe-area-inset-bottom));
@@ -1434,10 +1438,11 @@ html.mushaf-immersive .mushaf-v2-immersive-bottom {
   border: 1px solid var(--mushaf-border);
   border-radius: 14px;
   box-shadow: 0 -4px 20px rgba(15, 42, 36, 0.14);
+  visibility: hidden;
   opacity: 0;
   pointer-events: none;
   transform: translateY(18px);
-  transition: opacity 180ms ease, transform 200ms ease;
+  transition: opacity 180ms ease, transform 200ms ease, visibility 0s linear 200ms;
 }
 
 html.mushaf-immersive.has-player .mushaf-v2-immersive-bottom {
@@ -1445,9 +1450,11 @@ html.mushaf-immersive.has-player .mushaf-v2-immersive-bottom {
 }
 
 html.mushaf-immersive.mushaf-chrome-visible .mushaf-v2-immersive-bottom {
+  visibility: visible;
   opacity: 1;
   pointer-events: auto;
   transform: translateY(0);
+  transition: opacity 180ms ease, transform 200ms ease, visibility 0s linear 0s;
 }
 
 html.mushaf-immersive .mushaf-v2-immersive-bottom .mushaf-v2-actions-bar {

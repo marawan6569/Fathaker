@@ -221,8 +221,28 @@
   });
 
   onMount(() => {
+    const cancelOnInterrupt = () => clearWordLongPress();
+    if (typeof window !== "undefined") {
+      window.addEventListener("blur", cancelOnInterrupt);
+      window.addEventListener("scroll", cancelOnInterrupt, { passive: true });
+      window.addEventListener("pagehide", cancelOnInterrupt);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", cancelOnInterrupt);
+    }
+    const cleanupInterrupts = () => {
+      clearWordLongPress();
+      if (typeof window !== "undefined") {
+        window.removeEventListener("blur", cancelOnInterrupt);
+        window.removeEventListener("scroll", cancelOnInterrupt);
+        window.removeEventListener("pagehide", cancelOnInterrupt);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", cancelOnInterrupt);
+      }
+    };
     if (typeof ResizeObserver === "undefined" || !linesHostEl) {
-      return () => clearWordLongPress();
+      return cleanupInterrupts;
     }
     let lastWidth = linesHostEl.clientWidth;
     const ro = new ResizeObserver((entries) => {
@@ -234,7 +254,7 @@
     });
     ro.observe(linesHostEl);
     return () => {
-      clearWordLongPress();
+      cleanupInterrupts();
       ro.disconnect();
     };
   });

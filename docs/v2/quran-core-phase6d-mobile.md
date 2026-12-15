@@ -4,12 +4,12 @@
 
 - **Verified Baseline (`v2` / `origin/v2`):** `e9b86584499d9c9643244b993ec44988b39b5cdc` (Phase 6C Closed)
 - **Protected Production `main`:** `fc5c3b3aba3b5133faa396701731f66426c08c0b` (untouched)
-- **Private Debug APK (Strategy A — Bundled Signed Core, Owner Feedback Polish):** `~/fathaker-quran-core-discovery-private/phase6d_scratch/Fathaker-v2-phase6d-debug.apk`
+- **Private Debug APK (Strategy A — Bundled Signed Core, `versionCode 4` Physical-Device Bug Fix):** `~/fathaker-quran-core-discovery-private/phase6d_scratch/Fathaker-v2-phase6d-vc4-debug.apk`
   - **Application ID:** `com.fathaker.app` (provisional)
-  - **Version:** `versionCode 3`, `versionName "2.0.0-dev.2"` (in-place upgrade verified over `versionCode 2`)
-  - **Size:** `20,255,450` bytes (`19.32 MiB`)
-  - **APK SHA-256:** `7d40f4312326280b42019c056eb1eac88f351063891d60ba0880fa7ac96e2737` (bit-for-bit reproducible offline rebuild verified across two clean builds; `0` private keys / `0` excluded fonts)
-  - **APK Signing Certificate Fingerprint (`apksigner` verified — preserved from installed `versionCode 2` APK):**
+  - **Version:** `versionCode 4`, `versionName "2.0.0-dev.3"` (in-place upgrade verified over `versionCode 3`)
+  - **Size:** `20,257,522` bytes (`19.32 MiB`)
+  - **APK SHA-256:** `59a7168e7987bd0e4fa3b58b27b5eb3841cec65eb189bf36a646e246b67dc36c` (bit-for-bit reproducible offline rebuild verified across two clean builds; `0` private keys / `0` excluded fonts)
+  - **APK Signing Certificate Fingerprint (`apksigner` verified — preserved from installed `versionCode 2` / `versionCode 3` APKs):**
     - **SHA-256:** `1d8a24ea72b30faabb0da0bf750d51be52dc2b991d7f70c97740ebd40064e5ec`
     - **SHA-1:** `cd17c17603b86ad87006e332ecbb73e4c8b33192`
     - Keystore securely pinned outside Git and portable review archives (`FATHAKER_DEBUG_KEYSTORE` + fail-closed `FATHAKER_EXPECTED_SIGNING_SHA256` check in `build-debug.sh`; separate from Quran content Ed25519 keys and future store signing).
@@ -122,7 +122,22 @@ Following the owner's first physical-device test on Samsung Galaxy S24 Ultra, th
 3. **Stable Private Android APK Signing (`build-debug.sh`, `build.gradle`):**
    - Located and preserved the exact signing keystore used for the owner's currently installed `versionCode 2` APK (SHA-256 `1d8a24ea72b30faabb0da0bf750d51be52dc2b991d7f70c97740ebd40064e5ec`) in private directory `~/fathaker-quran-core-discovery-private/phase6d_keystore/fathaker-private-debug.keystore` (`0700`/`0600`, strictly outside Git and portable archives).
    - Hardened `frontend/android-toolchain/build-debug.sh` with `FATHAKER_DEBUG_KEYSTORE` and fail-closed `FATHAKER_EXPECTED_SIGNING_SHA256` verification via `apksigner`.
-   - Bumped `versionCode 2 -> 3` (`versionName "2.0.0-dev.2"`) and verified in-place `adb install -r` upgrade over the `versionCode 2` APK on `emulator-5594` (Gate A10 PASS — zero `INSTALL_FAILED_UPDATE_INCOMPATIBLE`; dark theme, page `50` reading position, favorite ayah `2:255`, bookmark on page `42`, and font scale `115%` all preserved).
+   - Bumped `versionCode 2 -> 3` (`versionName "2.0.0-dev.2"`) and verified in-place `adb install -r` upgrade over the `versionCode 2` APK on `emulator-5594`.
+
+### 4.2 Physical-Device Bug Fix (`versionCode 4`): Overlapping Surah & Ayah Action Panels After Radio Navigation
+
+During physical testing of `versionCode 3` on the Samsung Galaxy S24 Ultra, the owner reported intermittent simultaneous display and overlap of the Surah action panel (`استماع للسورة`, `حفظ الموضع`) behind the Ayah action panel (`سورة البقرة · الآية ٢٠`), particularly after playing a radio station and returning to resume reading.
+
+- **Verified Root Cause (4 Interlocking State/Lifecycle Defects):**
+  1. **Unconditional DOM coexistence + `has-player` vertical offset collision:** `MushafReader.svelte` unconditionally rendered `.mushaf-v2-immersive-bottom` (Surah actions + page nav) alongside `.mushaf-v2-ayah-bar`, and `hasBlockingOverlayOpen()` froze `chromeVisible = true` whenever `selectedVerseKey !== null`. When a radio station was active, `AudioPlayer.svelte` added `html.has-player`, pushing `.mushaf-v2-immersive-bottom` up to `bottom: 136px` (`z-index: 32`) while `.mushaf-v2-ayah-bar` sat at `bottom: 70px` (`z-index: 36`) — causing `استماع للسورة` and `حفظ الموضع` to protrude interactively behind the Ayah panel.
+  2. **Stale transient selection leaked into persisted `readingPosition` and URL hash:** `emitPosition()` persisted `selectedVerseKey` into `readingPosition` and `#page=N&ayah=...`, and Home's `resumeHref` (`routes/+page.svelte`) re-injected `&ayah=...`; returning from Radio/Home/Back caused `loadPage()` to re-select that verse and automatically open `.mushaf-v2-ayah-bar`.
+  3. **Long-press / chrome reveal did not enforce mutual exclusion:** `handleLongPressToken` / `selectToken` did not close `chromeVisible`, and leaving `/verses/mushaf/` did not clear transient selection state on `beforeNavigate`.
+  4. **Auto-follow mount/buffering edge cases:** `verses/mushaf/+page.svelte` initialized `lastV2Track = ""` and ran auto-follow without guarding `$playback.playing`, risking stale jumps on mount while needing to preserve intentional ayah transitions through transient `buffering` states.
+- **Focused Fix (`MushafReader.svelte`, `MushafPrintedPage.svelte`, `verses/mushaf/+page.svelte`, `+page.svelte`, `mushaf.css`, `shell.css`):**
+  - Separated transient `ayahActionsOpen` (explicit user interaction only; never auto-opened on mount/return/hash-focus) from visual `selectedVerseKey` highlight.
+  - Enforced **strict DOM mutual exclusion**: `.mushaf-v2-immersive-bottom` is conditionally unmounted when `immersiveActive && (!chromeVisible || ayahActionsOpen)`, and `productActions` is conditionally unmounted whenever `ayahActionsOpen` is true even in non-immersive/desktop/flexible modes. Opening Ayah actions closes `chromeVisible`; revealing chrome closes `ayahActionsOpen`.
+  - Cleared transient selection/overlay state on `beforeNavigate` and unmount (`clearTransientState()`), kept persisted `readingPosition` and Home `resumeHref` page+mode-only (preserving saved favorites and bookmarks intact), cancelled pending long-press timers on `blur`/`scroll`/`pagehide`/`visibilitychange`, added `visibility: hidden` on hidden overlays so they never intercept touches or focus, and gated auto-follow strictly on active playing `verse-v2-*` tracks without prematurely consuming buffering transitions.
+  - Verified in embedded Android WebView (**Gate A11** across 3 Mushaf ↔ Radio cycles: active radio, paused radio, background/resume + Android Back + intentional Ayah auto-follow Page `2 -> 3`) and in-place **`versionCode 3 -> 4`** upgrade (**Gate A10**).
 
 ---
 
@@ -159,7 +174,8 @@ Audited and hardened `PlaybackService.java`, `FathakerAudio.java`, `PlaybackArtw
 | **A7** | Native Media3 120-track autonomous queue, background, screen-off, recents removal | **PASS** | `120`-track native queue; seek/next/prev/volume/media keys; notification card; screen-off PLAYING; task removal autonomous advance (`queueIndex -> 11`) & restore; clean stop |
 | **A8** | Adversarial signing rejection, `r1 -> r2` update, kill & offline rollback in WebView | **PASS** | Strict CSP blocks external fetch; unsigned, tampered manifest & rogue key rejected; interrupted update preserves `r1`; `r1 -> r2` reused `8/10` packs; offline rollback restored `r1`; personal data preserved |
 | **A9** | Accessibility, Arabic labels, touch targets, `font_scale=1.3` & WebView AX tree | **PASS** | `0` unlabeled controls across 5 routes; `0` overflow at `font_scale=1.3`; WebView AX tree exposes Arabic-named nodes + `main`/`navigation` landmarks |
-| **A10** | In-place APK upgrade over installed Phase 6D `versionCode 2` build (`2 -> 3`) | **PASS** | `adb install -r` succeeded (`Success`, identical signing cert `1d8a24ea...`); dark theme, reading page `50`, favorite `2:255`, bookmark (p.42), and `fontScale=115` all preserved |
+| **A10** | In-place APK upgrade over installed Phase 6D `versionCode 3` build (`3 -> 4`) | **PASS** | `adb install -r` succeeded (`Success`, identical signing cert `1d8a24ea...`); dark theme, reading page `50`, favorite `2:255`, bookmark (p.42), and `fontScale=115` all preserved |
+| **A11** | Mushaf ↔ Radio lifecycle, strict Surah/Ayah panel mutual exclusion & intentional Ayah auto-follow | **PASS** | Reproduced S24 Ultra sequence across 3 cycles (`active_radio`, `paused_radio`, `background_resume_radio`): exact Page `4` restored, `0` stale panels on return, Surah panel unmounted from DOM (`null`) when Ayah panel open even with active radio (`has-player`), Android Back closes Ayah panel cleanly, intentional Ayah playback auto-follows Page `2 -> 3` |
 
 ### Modern Chromium & Frontend Regressions (Host Workstation)
 - `frontend/android-toolchain` `npm audit --audit-level=low`: **`0` vulnerabilities** (Capacitor 8.7.1, zero overrides)
