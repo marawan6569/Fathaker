@@ -174,6 +174,31 @@ test("v2 manifest validation enforces schema compatibility, DAG, paths, and stri
   assert.equal(validatePackObject("quran-core", { schema: 2, broken: true }), false);
   assert.equal(validatePackObject("source-attribution", { schema: 1 }), false);
 
+  // Schema-valid single-diacritic Quran text mutation passes AJV alone, so canonical SHA-256 MUST catch it!
+  const cleanScript = {
+    schema: 2,
+    packId: "quran-script-qpc-hafs",
+    corpusCode: "qul-hafs-v1",
+    scriptCode: "qpc_hafs",
+    scriptVersion: "1.0.0",
+    encodingKind: "unicode",
+    unicodePolicy: "preserve_exact_bytes",
+    tokenJoinSeparator: " ",
+    isCanonicalCopyText: true,
+    isSearchableText: true,
+    tokenCount: 1,
+    contentSha256: "a".repeat(64),
+    tokens: ["بِسۡمِ"],
+  };
+  const tamperedScript = { ...cleanScript, tokens: ["بَسۡمِ"] }; // schema-valid & identical byte length!
+  assert.equal(validatePackObject("quran-script-qpc-hafs", cleanScript), true);
+  assert.equal(validatePackObject("quran-script-qpc-hafs", tamperedScript), true);
+  const { canonicalJsonString, sha256Hex } = await import("../src/lib/v2/integrity.ts");
+  const cleanBytes = new TextEncoder().encode(canonicalJsonString(cleanScript));
+  const tamperedBytes = new TextEncoder().encode(canonicalJsonString(tamperedScript));
+  assert.equal(cleanBytes.byteLength, tamperedBytes.byteLength);
+  assert.notEqual(await sha256Hex(cleanBytes), await sha256Hex(tamperedBytes));
+
   // Cyclic dependency rejected
   const cyclic = await buildSyntheticValidManifest();
   cyclic.packs.find((p) => p.id === "quran-core").dependsOn = ["quran-script-qpc-hafs"];

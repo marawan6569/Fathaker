@@ -1235,8 +1235,383 @@ try {
     }
   }
 
+  // =========================================================================
+  // GATE 11: Stored Quran Content Integrity (Schema-Valid Single-Diacritic Mutation)
+  // =========================================================================
+  console.log("[11/14] Stored Quran content integrity (schema-valid single-diacritic mutation detection & surgical repair)...");
+  {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, locale: "ar-EG" });
+    const page = await context.newPage();
+    await page.goto(BASE_URL + encodeURI("/المكتبة/"), { waitUntil: "domcontentloaded" });
+    await waitForReadyOffline(page);
+
+    const g11 = await page.evaluate(async () => {
+      const api = window.__FATHAKER_V2_PRODUCT__;
+      const manifest = await api.getProvider().getRawManifestV2();
+      const hafsMeta = manifest.packs.find((p) => p.id === "quran-script-qpc-hafs");
+      const db = await new Promise((resolve, reject) => {
+        const r = indexedDB.open(api.dbName, 1);
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+      const rec = await new Promise((resolve) => {
+        const req = db.transaction("packs", "readonly").objectStore("packs").get(hafsMeta.packSha256);
+        req.onsuccess = () => resolve(req.result);
+      });
+      const originalToken0 = rec.data.tokens[0]; // بِسۡمِ
+      // Mutate a SINGLE Arabic diacritic (kasra -> fatha): 100% AJV schema-valid & IDENTICAL byte length!
+      const mutatedToken0 = originalToken0.replace("\u0650", "\u064E");
+      const mutatedRec = {
+        ...rec,
+        data: { ...rec.data, tokens: [mutatedToken0, ...rec.data.tokens.slice(1)] },
+      };
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("packs", "readwrite", { durability: "strict" });
+        tx.objectStore("packs").put(mutatedRec);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+
+      // Deep verification MUST detect the schema-valid Quran text tampering via canonical JSON SHA-256!
+      const detected = await api.installer.reconcile({ deepVerify: true });
+      const repaired = await api.verifyAndRepair();
+
+      // Verify exact canonical token 0 is restored after surgical repair!
+      const p1 = await api.getProvider().getPage(1);
+      const firstLine = p1.lines.find((l) => l.t === "ayah");
+      const restoredToken0 = firstLine.tokens[0].h;
+
+      return {
+        originalToken0,
+        mutatedToken0,
+        detectedState: detected.state,
+        detectedReadyOffline: detected.readyOffline,
+        repairedOk: repaired.ok,
+        repairedPacks: repaired.summary.repairedPacks,
+        packsReused: repaired.snapshot.packsReused,
+        restoredToken0,
+      };
+    });
+
+    assert.notEqual(g11.mutatedToken0, g11.originalToken0);
+    assert.equal(g11.detectedState, "verification_failed");
+    assert.equal(g11.detectedReadyOffline, false);
+    assert.equal(g11.repairedOk, true);
+    assert.ok(g11.repairedPacks.includes("quran-script-qpc-hafs"), `Expected quran-script-qpc-hafs repaired, got ${g11.repairedPacks}`);
+    assert.equal(g11.packsReused, 9, `Expected 9 intact packs reused, got ${g11.packsReused}`);
+    assert.equal(g11.restoredToken0, g11.originalToken0, "Canonical Bismillah token must be byte-identically restored");
+
+    results.gates.gate11StoredQuranContentIntegrity = { status: "PASS", ...g11 };
+    await context.close();
+  }
+
+  // =========================================================================
+  // GATE 12: Concurrent Multi-Tab Personal Data Writes & Zero LocalStorage Resurrection
+  // =========================================================================
+  console.log("[12/14] Concurrent multi-tab personal writes & zero production localStorage resurrection...");
+  {
+    const r1Man = JSON.parse(fs.readFileSync(path.join(tmpRepo, "releases/2026-12-10-p5-r1/manifest.json"), "utf8"));
+    const radioPackPath = r1Man.packs.find((p) => p.id === "radio-catalog").artifacts[0].path;
+    const radioPack = JSON.parse(fs.readFileSync(path.join(tmpRepo, radioPackPath), "utf8"));
+    const st0 = radioPack.stations[0];
+    const st1 = radioPack.stations[1];
+    const st2 = radioPack.stations[2];
+
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, locale: "ar-EG" });
+    await context.addInitScript(
+      ({ slug }) => {
+        if (!localStorage.getItem("__p6b_g12_seeded")) {
+          localStorage.setItem("fathaker-theme", "dark");
+          localStorage.setItem("fathaker-reading-page", "42");
+          localStorage.setItem("fathaker_liked_radios", JSON.stringify([slug]));
+          localStorage.setItem("__p6b_g12_seeded", "1");
+        }
+      },
+      { slug: st0.slug },
+    );
+
+    const tabA = await context.newPage();
+    const tabB = await context.newPage();
+    await Promise.all([
+      tabA.goto(BASE_URL + encodeURI("/المكتبة/"), { waitUntil: "domcontentloaded" }),
+      tabB.goto(BASE_URL + "/radio/", { waitUntil: "domcontentloaded" }),
+    ]);
+    await Promise.all([waitForReadyOffline(tabA), waitForReadyOffline(tabB)]);
+    await tabB.waitForTimeout(250);
+
+    // Fire simultaneous independent mutations from Tab A and Tab B concurrently!
+    await Promise.all([
+      tabA.evaluate(async (id1) => {
+        const api = window.__FATHAKER_V2_PRODUCT__;
+        await api.toggleFavoriteAyah("1:1");
+        await api.saveBookmark({ page: 42, verseKey: "2:255", mode: "printed" }, "البقرة");
+        await api.setReaderPreference("fontScale", 130);
+        await api.toggleFavoriteStation(id1);
+      }, st1.id),
+      tabB.evaluate(async (id2) => {
+        const api = window.__FATHAKER_V2_PRODUCT__;
+        await api.toggleFavoriteAyah("112:1");
+        await api.saveBookmark({ page: 293, verseKey: "18:1", mode: "printed" }, "الكهف");
+        await api.setReaderPreference("showMutashabihat", true);
+        await api.toggleFavoriteStation(id2);
+      }, st2.id),
+    ]);
+
+    const afterConcurrent = await tabA.evaluate(async () => {
+      return window.__FATHAKER_V2_PRODUCT__.loadPersonalData();
+    });
+    assert.ok(afterConcurrent.favoriteAyahs.includes("1:1"), "Tab A favorite 1:1 must survive concurrent Tab B write");
+    assert.ok(afterConcurrent.favoriteAyahs.includes("112:1"), "Tab B favorite 112:1 must survive concurrent Tab A write");
+    assert.ok(afterConcurrent.bookmarks.some((b) => b.verseKey === "2:255"), "Tab A bookmark 2:255 must survive");
+    assert.ok(afterConcurrent.bookmarks.some((b) => b.verseKey === "18:1"), "Tab B bookmark 18:1 must survive");
+    assert.equal(afterConcurrent.fontScale, 130);
+    assert.equal(afterConcurrent.showMutashabihat, true);
+    assert.ok(afterConcurrent.favoriteStations.includes(st0.id), "Initial production liked radio must be present");
+    assert.ok(afterConcurrent.favoriteStations.includes(st1.id), "Tab A liked radio must survive");
+    assert.ok(afterConcurrent.favoriteStations.includes(st2.id), "Tab B liked radio must survive");
+
+    // Delete imported liked station, delete a favorite ayah, delete a bookmark, and clear readingPosition
+    // WHILE production localStorage keys (`fathaker_liked_radios`, `fathaker-reading-page`) STILL remain!
+    await tabA.evaluate(async (origStationId) => {
+      const api = window.__FATHAKER_V2_PRODUCT__;
+      await api.toggleFavoriteStation(origStationId); // remove st0 imported from localStorage
+      await api.toggleFavoriteAyah("1:1");
+      await api.removeBookmark("2:255");
+      await api.clearReadingPosition();
+    }, st0.id);
+
+    // Reload BOTH routes and verify ZERO deleted items are resurrected by production localStorage!
+    await tabA.reload({ waitUntil: "domcontentloaded" });
+    await waitForReadyOffline(tabA);
+    await tabB.reload({ waitUntil: "domcontentloaded" });
+    await waitForReadyOffline(tabB);
+    await tabB.waitForTimeout(250);
+
+    const afterReload = await tabA.evaluate(async () => {
+      const api = window.__FATHAKER_V2_PRODUCT__;
+      const p = await api.loadPersonalData();
+      return {
+        personal: p,
+        lsLikedStillPresent: Boolean(localStorage.getItem("fathaker_liked_radios")),
+        lsPageStillPresent: Boolean(localStorage.getItem("fathaker-reading-page")),
+      };
+    });
+
+    assert.equal(afterReload.lsLikedStillPresent, true);
+    assert.equal(afterReload.lsPageStillPresent, true);
+    assert.ok(!afterReload.personal.favoriteStations.includes(st0.id), "Deleted liked station MUST NOT be resurrected by fathaker_liked_radios");
+    assert.ok(!afterReload.personal.favoriteAyahs.includes("1:1"), "Deleted favorite ayah MUST NOT be resurrected");
+    assert.ok(!afterReload.personal.bookmarks.some((b) => b.verseKey === "2:255"), "Deleted bookmark MUST NOT be resurrected");
+    assert.equal(afterReload.personal.readingPosition, null, "Cleared readingPosition MUST NOT be resurrected by fathaker-reading-page");
+    assert.ok(afterReload.personal.favoriteAyahs.includes("112:1"), "Remaining favorite 112:1 must persist");
+    assert.ok(afterReload.personal.bookmarks.some((b) => b.verseKey === "18:1"), "Remaining bookmark 18:1 must persist");
+
+    results.gates.gate12ConcurrentPersonalAndNoResurrection = {
+      status: "PASS",
+      concurrentWritesMerged: {
+        favoriteAyahs: afterConcurrent.favoriteAyahs,
+        bookmarkKeys: afterConcurrent.bookmarks.map((b) => b.verseKey),
+        favoriteStationsCount: afterConcurrent.favoriteStations.length,
+        fontScale: afterConcurrent.fontScale,
+        showMutashabihat: afterConcurrent.showMutashabihat,
+      },
+      postDeleteReloadNoResurrection: {
+        favoriteStations: afterReload.personal.favoriteStations,
+        favoriteAyahs: afterReload.personal.favoriteAyahs,
+        bookmarkKeys: afterReload.personal.bookmarks.map((b) => b.verseKey),
+        readingPosition: afterReload.personal.readingPosition,
+      },
+    };
+    await context.close();
+  }
+
+  // =========================================================================
+  // GATE 13: Cache Storage Asset Lifecycle GC (`deletedAssets >= 1` + Active/Rollback/Leased Preservation)
+  // =========================================================================
+  console.log("[13/14] Cache Storage asset lifecycle GC (reclaiming unreferenced OTF font while preserving active/rollback/leased WOFF2)...");
+  {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, locale: "ar-EG" });
+
+    // Start channel pointing at R1-otf (distinct DigitalKhattV2.otf in Cache Storage!)
+    let channelTarget13 = "channels/private-dev-otf.json";
+    await context.route("**/content-v2/channels/private-dev.json", async (route) => {
+      const body = fs.readFileSync(path.join(tmpRepo, channelTarget13), "utf8");
+      return route.fulfill({ status: 200, contentType: "application/json; charset=utf-8", body });
+    });
+
+    // Tab A installs & pins R1-otf (holding a live lease on DigitalKhattV2.otf!)
+    const tabA = await context.newPage();
+    await tabA.goto(BASE_URL + "/verses/mushaf/", { waitUntil: "domcontentloaded" });
+    await waitForReadyOffline(tabA);
+    assert.equal(
+      await tabA.evaluate(() => window.__FATHAKER_V2_PRODUCT__.getPinnedReleaseId()),
+      "2026-12-10-p5-r1-otf",
+    );
+
+    // Tab B upgrades R1-otf -> R1 (WOFF2) -> R2 (WOFF2), adopting R2 so ONLY Tab A leases R1-otf!
+    const tabB = await context.newPage();
+    await tabB.goto(BASE_URL + encodeURI("/المكتبة/"), { waitUntil: "domcontentloaded" });
+    await waitForReadyOffline(tabB);
+
+    channelTarget13 = "channels/private-dev.json";
+    await tabB.evaluate(() =>
+      window.__FATHAKER_V2_PRODUCT__.installer.installOrUpdate({
+        manifestPath: "releases/2026-12-10-p5-r1/manifest.json",
+        bypassSaveDataCheck: true,
+      }),
+    );
+    channelTarget13 = "channels/private-dev-r2.json";
+    await tabB.evaluate(async () => {
+      await window.__FATHAKER_V2_PRODUCT__.installer.installOrUpdate({
+        channelPath: "channels/private-dev-r2.json",
+        bypassSaveDataCheck: true,
+      });
+      await window.__FATHAKER_V2_PRODUCT__.adoptActiveRelease();
+    });
+
+    // While Tab A is open & leases R1-otf: Cache Storage MUST preserve BOTH OTF (leased) AND WOFF2 (active/rollback)!
+    const whileLeased = await tabB.evaluate(async () => {
+      const api = window.__FATHAKER_V2_PRODUCT__;
+      const gc = await api.runGc();
+      const cache = await caches.open(api.assetCacheName);
+      const urls = (await cache.keys()).map((r) => new URL(r.url).pathname).sort();
+      return { gc, urls };
+    });
+    assert.ok(whileLeased.urls.some((u) => u.endsWith(".otf")), `Leased OTF font must remain in Cache Storage: ${whileLeased.urls}`);
+    assert.ok(whileLeased.urls.some((u) => u.includes("DigitalKhattV2") && u.endsWith(".woff2")), "Active WOFF2 font must remain in Cache Storage");
+
+    // Close Tab A -> run GC -> unreferenced DigitalKhattV2.otf MUST be deleted from Cache Storage (`deletedAssets >= 1`)!
+    await tabA.close();
+    await tabB.waitForTimeout(200);
+    const afterClose = await tabB.evaluate(async () => {
+      const api = window.__FATHAKER_V2_PRODUCT__;
+      const gc = await api.runGc();
+      const cache = await caches.open(api.assetCacheName);
+      const urls = (await cache.keys()).map((r) => new URL(r.url).pathname).sort();
+      return { gc, urls };
+    });
+
+    assert.ok(afterClose.gc.deletedAssets >= 1, `Expected >= 1 unreferenced Cache Storage asset deleted, got ${afterClose.gc.deletedAssets}`);
+    assert.ok(!afterClose.urls.some((u) => u.endsWith(".otf")), `Unreferenced OTF font must be reclaimed from Cache Storage: ${afterClose.urls}`);
+    assert.equal(afterClose.urls.length, 4, `All 4 active/rollback WOFF2 fonts must remain intact, got ${afterClose.urls.length}`);
+
+    results.gates.gate13CacheStorageLifecycleGC = {
+      status: "PASS",
+      assetsWhileOtfLeasedCount: whileLeased.urls.length,
+      deletedAssetsAfterLeaseRelease: afterClose.gc.deletedAssets,
+      remainingProtectedAssetsCount: afterClose.urls.length,
+    };
+    await context.close();
+  }
+
+  // =========================================================================
+  // GATE 14: Fallback IndexedDB Lock Fencing (Expired Owner Blocked From Activation & GC)
+  // =========================================================================
+  console.log("[14/14] Fallback IndexedDB lock fencing (expired lock holder blocked from commit activation & GC)...");
+  {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, locale: "ar-EG" });
+    const page = await context.newPage();
+    await page.goto(BASE_URL + encodeURI("/المكتبة/"), { waitUntil: "domcontentloaded" });
+    await waitForReadyOffline(page);
+
+    // Stage R2 packs cleanly first so R2 exists as "verified" while R1 is active (ready to test fenced activation!)
+    await page.evaluate(async () => {
+      const api = window.__FATHAKER_V2_PRODUCT__;
+      await api.installer.installOrUpdate({
+        channelPath: "channels/private-dev-r2.json",
+        bypassSaveDataCheck: true,
+      });
+      await api.rollback(); // active = R1, previous = R2 (status="previous", verified!)
+    });
+
+    const g14 = await page.evaluate(async () => {
+      const api = window.__FATHAKER_V2_PRODUCT__;
+      // Plant an orphan pack + orphan cache entry to verify expired holder's GC does NOT touch either!
+      const orphanSha = "e".repeat(64);
+      const orphanAssetUrl = "/content-v2/assets/orphan-fencing-test.woff2";
+      const db = await new Promise((resolve, reject) => {
+        const r = indexedDB.open(api.dbName, 1);
+        r.onsuccess = () => resolve(r.result);
+        r.onerror = () => reject(r.error);
+      });
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction("packs", "readwrite", { durability: "strict" });
+        tx.objectStore("packs").put({
+          packSha256: orphanSha,
+          packId: "orphan-fence",
+          decodedSha256: orphanSha,
+          decodedBytes: 128,
+          data: { schema: 2 },
+          storedAt: Date.now(),
+        });
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      db.close();
+      const cache = await caches.open(api.assetCacheName);
+      await cache.put(orphanAssetUrl, new Response(new Uint8Array([1, 2, 3, 4]), { status: 200 }));
+
+      // 1. Stale owner A acquires fallback IDB lock with short 120ms TTL, then expires
+      const acquiredA = await api.acquireFallbackLock("stale-owner-A", 120);
+      await new Promise((r) => setTimeout(r, 220));
+
+      // 2. Active owner B legitimately takes over expired lock
+      const acquiredB = await api.acquireFallbackLock("active-owner-B", 10_000);
+
+      // 3. Stale owner A attempts fenced activation R1 -> R2 -> MUST throw InstallerLockLostError!
+      let activationErrorName = null;
+      try {
+        await api.commitActiveReleaseFenced("2026-12-10-p5-r2", "2026-12-10-p5-r1", "stale-owner-A");
+      } catch (err) {
+        activationErrorName = err?.name || String(err);
+      }
+
+      // 4. Stale owner A attempts fenced GC -> MUST throw InstallerLockLostError AND leave orphan untouched!
+      let gcErrorName = null;
+      try {
+        await api.runGc({ expectedLockOwnerId: "stale-owner-A" });
+      } catch (err) {
+        gcErrorName = err?.name || String(err);
+      }
+
+      const activeAfterStale = (await api.installer.reconcile()).activeReleaseId;
+      const orphanAssetStillThere = Boolean(await cache.match(orphanAssetUrl));
+
+      // 5. Legitimate owner B runs fenced GC -> MUST succeed and clean up orphan!
+      const ownerBGc = await api.runGc({ expectedLockOwnerId: "active-owner-B" });
+      const orphanAssetAfterOwnerB = Boolean(await cache.match(orphanAssetUrl));
+      await api.releaseFallbackLock("active-owner-B");
+
+      return {
+        acquiredA,
+        acquiredB,
+        activationErrorName,
+        gcErrorName,
+        activeAfterStale,
+        orphanAssetStillThere,
+        ownerBGcDeletedPacks: ownerBGc.deletedPacks,
+        ownerBGcDeletedAssets: ownerBGc.deletedAssets,
+        orphanAssetAfterOwnerB,
+      };
+    });
+
+    assert.equal(g14.acquiredA, true);
+    assert.equal(g14.acquiredB, true);
+    assert.equal(g14.activationErrorName, "InstallerLockLostError");
+    assert.equal(g14.gcErrorName, "InstallerLockLostError");
+    assert.equal(g14.activeAfterStale, "2026-12-10-p5-r1", "Expired lock holder MUST NOT flip activeReleaseId");
+    assert.equal(g14.orphanAssetStillThere, true, "Expired lock holder MUST NOT delete Cache Storage assets");
+    assert.ok(g14.ownerBGcDeletedPacks >= 1);
+    assert.ok(g14.ownerBGcDeletedAssets >= 1);
+    assert.equal(g14.orphanAssetAfterOwnerB, false);
+
+    results.gates.gate14FallbackLockFencing = { status: "PASS", ...g14 };
+    await context.close();
+  }
+
   fs.writeFileSync(OUT_JSON, JSON.stringify(results, null, 2), "utf8");
-  console.log("\nALL 10 PHASE 6B RELIABILITY GATES PASSED!");
+  console.log("\nALL 14 PHASE 6B RELIABILITY & PRE-CLOSURE GATES PASSED!");
   console.log(JSON.stringify({ gates: Object.fromEntries(Object.entries(results.gates).map(([k, v]) => [k, v.status])), outJson: OUT_JSON }, null, 2));
 } finally {
   await browser.close();
