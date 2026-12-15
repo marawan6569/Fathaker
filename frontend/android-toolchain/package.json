@@ -3,15 +3,10 @@
   "version": "0.0.1",
   "private": true,
   "dependencies": {
-    "@capacitor/core": "7.6.11",
-    "@capacitor/android": "7.6.11"
+    "@capacitor/core": "8.7.1",
+    "@capacitor/android": "8.7.1"
   },
   "devDependencies": {
-    "@capacitor/cli": "7.6.11"
-  },
-  "overrides": {
-    "@capacitor/cli": {
-      "tar": "8.1.8"
-    }
+    "@capacitor/cli": "8.7.1"
   }
 }
