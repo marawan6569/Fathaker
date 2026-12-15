@@ -1,0 +1,198 @@
+# Fathaker V2 — Phase 6D: Mobile & Platform Qualification
+
+**Status:** **OWNER REVIEW READY — LOCAL CHECKPOINT ON `v2`** (NOT pushed, NOT merged into `main`, NOT publicly deployed; Physical Android Samsung Galaxy S24 Ultra & iOS tests remain explicitly **UNRUN** pending owner physical testing / macOS+Xcode availability).
+
+- **Verified Baseline (`v2` / `origin/v2`):** `e9b86584499d9c9643244b993ec44988b39b5cdc` (Phase 6C Closed)
+- **Protected Production `main`:** `fc5c3b3aba3b5133faa396701731f66426c08c0b` (untouched)
+- **Private Debug APK (Strategy A — Bundled Signed Core):** `~/fathaker-quran-core-discovery-private/phase6d_scratch/Fathaker-v2-phase6d-debug.apk`
+  - **Application ID:** `com.fathaker.app` (provisional)
+  - **Version:** `versionCode 2`, `versionName "2.0.0-dev"`
+  - **Size:** `20,251,626` bytes (`19.31 MiB`)
+  - **SHA-256:** `4e62bb34f91525643e05cb1953d1849d788f5575b86fdbd66f425d0ea67089bc` (bit-for-bit reproducible offline rebuild verified; APK Signature Scheme v2 verified; `0` private keys / `0` excluded fonts)
+- **Live Previews:**
+  - Integrated Schema-V2 Product Web Preview: `http://127.0.0.1:4200/`
+  - Interactive Architecture & Qualification Report: `http://127.0.0.1:4195/#p6d`
+
+---
+
+## 1. Android Toolchain Qualification (Capacitor 8 / SDK 36)
+
+Phase 6D upgraded the Android builder and native shell cleanly from Capacitor `7.6.11` / AGP `8.7.2` / Gradle `8.11.1` / SDK `35` (which required a temporary scoped `tar@8.1.8` npm override) to **Capacitor 8.7.1 / AGP 8.13.0 / Gradle 8.14.3 / SDK 36** with **zero overrides** and **zero npm vulnerabilities**.
+
+| Component | Phase 6C Baseline | Phase 6D Verified Toolchain | Notes |
+|---|---|---|---|
+| `@capacitor/core`, `@capacitor/android`, `@capacitor/cli` | `7.6.11` (scoped `tar@8.1.8` override) | **`8.7.1`** (**override removed**) | Resolves `tar@8.1.9` natively; `npm audit --audit-level=low` = **`0` vulnerabilities** |
+| Android Gradle Plugin (AGP) | `8.7.2` | **`8.13.0`** | Official Capacitor 8.7.1 template version |
+| Gradle | `8.11.1` | **`8.14.3`** | Checksum-pinned (`bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531`) |
+| JDK | `21.0.13.1` | **`21.0.13.1`** | Self-contained OpenJDK 21 |
+| `compileSdk` / `targetSdk` | `35` / `35` | **`36` / `36`** (Android 16) | Official `platform-36_r02.zip` + `build-tools` `35.0.0` & `36.0.0` (SHA-1 verified) |
+| `minSdk` | `23` | **`24`** (Android 7.0 Nougat) | Matches Capacitor 8.7.1 minimum supported Android version |
+| AndroidX | Core `1.15.0`, Activity `1.9.2`, SplashScreen `1.0.1`, WebKit `1.12.1` | Core `1.17.0`, Activity `1.11.0`, AppCompat `1.7.1`, SplashScreen `1.2.0`, WebKit `1.14.0` | Official Capacitor 8.7.1 template alignment |
+| Media3 (`media3-exoplayer`, `media3-session`) | `1.5.1` | **`1.5.1`** (preserved) | Verified compatible with AGP 8.13.0, SDK 36, minSdk 24, and existing `PlaybackService` |
+| Isolated Docker Builder | `--cap-drop ALL --security-opt=no-new-privileges --network none` | **Preserved** (`build-debug.sh`) | Offline `:app:assembleDebug` = `BUILD SUCCESSFUL in 15s`; two clean builds matched byte-for-byte (`4e62bb34...`) |
+| Release Build Variant | Disabled (`variant.enable = false`) | **Disabled** (preserved) | Blocked pending production signing keys, rights clearance, and owner release approval |
+
+**Supported Android Versions:** Android 7.0 (`API 24`) through Android 16 (`API 36`), including Samsung Galaxy S24 Ultra (Android 14/15/16). Automated emulator qualification ran on Android 12 (`API 31`, x86_64, Android System WebView `91.0.4472.114`). No newer local emulator system image is installed on the host (`~/Android/Sdk/emulator` v31.2.8.0); Android 14/15/16 edge-to-edge behavior requires physical device verification on the owner's Galaxy S24 Ultra.
+
+---
+
+## 2. Integrated Schema-V2 Android Application
+
+The Android APK packages the actual owner-approved schema-v2 SvelteKit product (`frontend/scripts/build-v2-product.mjs` in explicit `private_development` mode with compile-time pinned dev trust roots `fathaker-dev-2026-k1`, `fathaker-dev-2026-k2`) — NOT the legacy schema-v1 frontend or isolated preview harness.
+
+Preserved end-to-end inside Capacitor WebView:
+- Approved Fathaker Arabic RTL branding, adaptive vector launcher & AndroidX SplashScreen (`launch_mark.xml`), native 5-tab bottom navigation (`الرئيسية`, `الإذاعات`, `البحث`, `المصحف`, `المزيد`), no web footer or PWA install prompt.
+- 1421H Printed Mushaf (all **604 pages**, **9,046 lines**, **83,668 tokens**, **6,236 ayahs**, **114 surahs**), **Digital Khatt V2** (`DigitalKhattV2.woff2`), **UthmanicHafs_V22** (`UthmanicHafs_V22.woff2`), Surah/Juz header ligatures, and Flexible Reading Mode.
+- Unified Uthmani + Imla'i default search (`norm-v1`), partial-diacritic matching, shaping-safe highlighting (`CSS.highlights` on modern engines; verified `<mark data-match=...>` fallback on WebView 91).
+- Mutashabihat modal & explorer with canonical word ranges (`كلمات X–Y`).
+- Favorites (ayahs + stations), bookmarks, reading position, font scale, and light/dark/system theme consolidated in `fathaker-product-v2`'s `personal` IndexedDB store.
+- Radio directory (163 stations with packaged WebP thumbnails/artwork) & persistent Media3 player.
+- Full detached Ed25519 signature verification (`fathaker-sig-v1`), canonical SHA-256 verification, AJV schema validation, anti-replay `ChannelTrustState`, atomic activation, repair, and rollback.
+- Production fail-closed build (`FATHAKER_CLIENT_MODE=production`) verified separately: `33` JS bundles audited with `0` dev hooks, `0` dev keys, `0` private keys.
+
+---
+
+## 3. Native Offline Bootstrap: Strategy A vs. Strategy B Evaluation
+
+Two native initial-content delivery strategies were built, installed, and measured on `emulator-5594` (API 31, WebView 91.0.4472.114):
+
+| Metric | Strategy A — Bundled Signed Core Release (Recommended) | Strategy B — Remote Download on First Launch |
+|---|---|---|
+| **Debug APK Size** | **`20,251,626` B (`19.31 MiB`)** (+`3.01 MiB` delta) | `17,096,653` B (`16.30 MiB`) |
+| **Installed Footprint (APK + App Data)** | **`29.15 MiB`** (`19.31 MiB` APK + `9.84 MiB` IDB/Cache) | `17.08 MiB` before content (~`26.1 MiB` after download) |
+| **Bundled Signed Files** | `17` exact signed files (`9.09 MiB` raw -> `3.01 MiB` ZIP-compressed in APK) | `0` |
+| **Cold Launch (`am start -W`)** | `967 ms` (first launch); `626–706 ms` (steady state) | `922 ms` |
+| **First Launch Completely Offline (Airplane Mode)** | **PASS (`readyOffline: true`)** — full Ed25519 + SHA-256 + schema + atomic activation in `1,566.6 ms` installer time (`6,801 ms` total wall from cold `pm clear`) | **FAIL (`interrupted`, `readyOffline: false`)** — unusable without network |
+| **Origin / Security Model** | Strictly same-origin (`https://localhost/content-v2/...`), strict `connect-src 'self'`, `allowMixedContent: false`, zero CORS required | Crosses origin boundary (`https://localhost` -> remote host); rejected by `resolveSafeContentUrl` unless an explicit HTTPS + CORS origin allowlist is added |
+| **Verification Pipeline** | 100% identical `V2OfflineInstaller` Ed25519 + SHA-256 + schema + compatibility + atomic-activation pipeline | Same pipeline over HTTPS |
+| **Offline Font Loading Without SW** | `MushafFontManager` reads verified `ArrayBuffer` directly from Cache Storage (`V2_ASSET_CACHE`), supporting both bundled and future OTA-updated font hashes | Same Cache Storage loader after download |
+
+**Recommendation:** **Strategy A (Bundled Signed Core Library)** is technically superior, compact (`+3.01 MiB` APK delta, `19.31 MiB` total APK), strictly same-origin, and guarantees immediate 100% offline first-launch readiness while preserving the exact cryptographic verification and content-addressed update architecture. For any future public store build, only a `public_eligible` signed release cleared through the independent rights/licensing and scholarly approval gates may be bundled (`build-v2-product.mjs` enforces this fail-closed check for `clientMode === "production"`).
+
+**Embedded Capacitor WebView Capabilities Verified (API 31, WebView 91.0.4472.114):**
+- `location.origin === "https://localhost"`, `window.isSecureContext === true`
+- `indexedDB`: PASS (`fathaker-product-v2`, single-read verified pack consumption)
+- `caches` (Cache Storage): PASS (all 4 WOFF2 fonts verified and loaded as `ArrayBuffer` via `FontFace`)
+- `navigator.serviceWorker.controller`: `false` (intentionally disabled in Capacitor native shell; offline routing served by Capacitor local asset server + Cache Storage)
+- `crypto.subtle` (SHA-256 / SHA-512): PASS; native Web Crypto Ed25519 unavailable (`NotSupportedError`) -> **strict RFC 8032 `@noble/ed25519@3.3.0` (`zip215: false`) fallback verified PASS**!
+- `CSS.highlights`: `false` on WebView 91 -> **shaping-safe `<mark data-match=...>` fallback verified PASS** (while modern Chromium verified `CSS.highlights` PASS in Phase 6A regression).
+
+---
+
+## 4. Mobile UI/UX & Visual Verification
+
+Hardened for Android 7–16 (`API 24–36`) and WebView 91–145+:
+- **Edge-to-Edge & Safe Areas (`MainActivity.java`, `capacitor.config.json`):** Configured `SystemBars.insetsHandling = "disable"` to avoid listener collisions with Capacitor 8's built-in `SystemBars`, and implemented unified `WindowCompat.setDecorFitsSystemWindows(window, false)` + theme-matched decor background (`#ffffff` / `#16322d`) + transparent system bars + `WindowInsetsControllerCompat` light/dark bar icons + single `OnApplyWindowInsetsListener` applying `systemBars() | displayCutout() | ime()` padding cleanly on `android.R.id.content` (verified native WebView bounds `[0,48][720,1280]` on API 31).
+- **WebView 91 CSS Fixes Caught by Visual Review:**
+  1. `mushaf.css`: `.mushaf-v2-madani-cartouche` replaced `auto minmax(0, 1fr) auto` + `aspect-ratio` on `<svg>` with explicit `--cap-h` / `--cap-w: calc(var(--cap-h) * 64 / 46)` so Chrome 91's 300px intrinsic SVG grid bug cannot distort the Madani Surah header cartouche (verified pixel-symmetric on both Printed 1421H and Flexible modes).
+  2. `shell.css` & `AudioPlayer.svelte`: added `html.has-player` class alongside `:has(#bottom-player)` and `100vh` fallback before `100dvh` for WebView 91 compatibility; added explicit `margin: auto` to `dialog.similar-sheet`; ensured `min-height: 44px` on mobile search/page inputs.
+- **Navigation, Gestures, Rotation & IME:** Verified Android Back closes `dialog[open]` -> `details[open]` -> Mushaf selection bar before `web.canGoBack()` / `moveTaskToBack(true)`; Mushaf left/right touch swipe navigates pages (`1 -> 2 -> 1`); IME keyboard visibility sets `html.ime-open` to hide bottom nav & compact player; landscape rotation preserves theme with `0` horizontal overflow; OS `font_scale=1.3` survives Activity recreation with `0` horizontal overflow.
+
+---
+
+## 5. Native Media3 Playback Qualification
+
+Audited and hardened `PlaybackService.java`, `FathakerAudio.java`, `PlaybackArtwork.java`, `nativeAudio.ts`, and `playback.ts`:
+- **Autonomous Native Queue Independence (Resolved 32-Track Limitation):** Increased `NATIVE_QUEUE_WINDOW` to `512` (covering every individual surah in the Quran — Al-Baqarah is 286 ayahs — in a single `select` call) and added immediate background chunk handoff (`drainQueueToNative`) so Media3 owns the entire finite queue natively inside `PlaybackService` (unit-tested with all `6,236` verses; emulator-verified with a `120`-track controlled fixture queue).
+- **Playback Controls & Metadata:** Added native `seek`, `next`, `previous` actions, enriched `MediaMetadata` (`displayTitle`, `artist`, `albumTitle`, `isPlayable`, branded artwork), exposed `queueIndex`, `queueLength`, `hasNext`, `hasPrevious` in snapshots.
+- **Lifecycle & Power:** Added `player.setWakeMode(C.WAKE_MODE_NETWORK)` (`WAKE_LOCK`), `sessionActivity` `PendingIntent` on `MediaSession.Builder`, explicit `onTaskRemoved` (stops service only when idle/paused; preserves active playback across recents removal), and `POST_NOTIFICATIONS` permission request on Android 13+ (`API 33+`) for lock-screen/shade notification visibility.
+- **Emulator Verification (Controlled `/tone.wav` 120-Track Fixture — Gate A7):**
+  - Background playback (`KEYCODE_HOME`): **PASS** (`MediaSession` state `3` PLAYING)
+  - Screen-off playback (`KEYCODE_SLEEP`, 2.5s): **PASS** (`MediaSession` state `3` PLAYING)
+  - Notification shade & media controls (`Previous`, `Pause`, `Next` + branded Fathaker artwork + Arabic metadata): **PASS** (`p6d_10_player_notification.png`)
+  - OS media key dispatch (`KEYCODE_MEDIA_PAUSE`, `KEYCODE_MEDIA_PLAY`, `KEYCODE_MEDIA_NEXT`): **PASS**
+  - Activity removal from recent tasks (`am stack remove`): **PASS** — `PlaybackService` kept playing and autonomously advanced from queue index `2 -> 11` across the `120`-track native queue while Activity/WebView was destroyed; reopening `MainActivity` restored exact `phase`, `queueIndex`, and `queueLength`!
+  - Clean `stop`: **PASS** — foreground service stopped and MediaSession cleared.
+  - **Force-Stop Boundary:** Explicit Android `am force-stop` (Settings -> Force Stop) terminates the app process and `PlaybackService` by OS design; playback is intentionally NOT promised after force-stop.
+- **Scope Boundary:** Real external Quran ayah audio remains **DEFERRED BY OWNER** until the Dedicated Fathaker Recitation System. No external ayah audio URLs were audited, repaired, or replaced.
+
+---
+
+## 6. Offline Lifecycle, Security & Regressions
+
+### Android Embedded WebView Qualification (`frontend/tests/v2-phase6d-android.mjs` — `emulator-5594`)
+
+| Gate | Scope | Status | Key Measured Evidence |
+|---|---|---|---|
+| **A1** | Strategy B remote bootstrap & cross-origin security audit | **PASS** | APK `16.30 MiB`; fails offline (`interrupted`); `resolveSafeContentUrl` rejects cross-origin `127.0.0.1:4200 !== https://localhost` |
+| **A2** | Strategy A bundled cold first launch completely offline | **PASS** | APK `19.31 MiB`; airplane mode `readyOffline: true`; `@noble/ed25519` fallback verified; `4/4` fonts in Cache Storage; `0` overflow |
+| **A3** | Cold offline restarts (3x), warm resume & 7 unvisited routes offline | **PASS** | Cold `626–706 ms` (`am start -W`), `3.83–3.88 s` to `readyOffline`; warm `68 ms`; `0` overflow across all 7 routes |
+| **A4** | All 604 Mushaf pages, Digital Khatt V2 offline fonts, swipe & P50/P95 | **PASS** | `604` pages / `9,046` lines / `83,668` tokens / `6,236` ayahs / `114` surahs (`183.4 ms` sweep); live nav P50 `85.3 ms`, P95 `106.5 ms`; swipe `1 -> 2 -> 1` |
+| **A5** | Unified Uthmani/Imla'i search, WebView 91 `<mark>` fallback, IME & Mutashabihat | **PASS** | `CSS.highlights === false` -> `inline-mark` fallback verified on 5 queries (`48.4–66.0 ms` warm); `ime-open` true; 71-occ Mutashabihat dialog + Back closes dialog first |
+| **A6** | Dark theme, radio favorite, landscape rotation & persistence across force-stop | **PASS** | `0` overflow in landscape; dark theme, ayah favorite, bookmark, reading position, font scale (`115`), radio favorite all persisted |
+| **A7** | Native Media3 120-track autonomous queue, background, screen-off, recents removal | **PASS** | `120`-track native queue; seek/next/prev/volume/media keys; notification card; screen-off PLAYING; task removal autonomous advance (`queueIndex -> 11`) & restore; clean stop |
+| **A8** | Adversarial signing rejection, `r1 -> r2` update, kill & offline rollback in WebView | **PASS** | Strict CSP blocks external fetch; unsigned, tampered manifest & rogue key rejected; interrupted update preserves `r1`; `r1 -> r2` reused `8/10` packs; offline rollback restored `r1`; personal data preserved |
+| **A9** | Accessibility, Arabic labels, touch targets, `font_scale=1.3` & WebView AX tree | **PASS** | `0` unlabeled controls across 5 routes; `0` overflow at `font_scale=1.3`; WebView AX tree exposes `68` nodes (`54` Arabic-named) + `main`/`navigation` landmarks |
+| **A10** | In-place APK upgrade over previous private build (`versionCode 1 -> 2`) | **PASS** | `adb install -r` succeeded without signature mismatch; dark theme & reading page `50` carried over seamlessly |
+
+### Modern Chromium & Frontend Regressions (Host Workstation)
+- `frontend/android-toolchain` `npm audit --audit-level=low`: **`0` vulnerabilities** (Capacitor 8.7.1, zero overrides)
+- `frontend/` `npm audit --audit-level=low`: **`0` vulnerabilities**
+- `npm run check`: **`0` errors, `0` warnings**
+- `npm test` (with `P5_PUBLISHED_REPO`): **`24 / 24` PASS** (including eager `6,236`-track Media3 queue handoff + `seek`/`next`/`previous`, full-corpus oracles, RFC 8032 dual-engine, TOCTOU single-read)
+- `npm run build` + `npm run test:pwa` + `WEB_LOCKS=1 npm run test:pwa`: **ALL PASS**
+- Phase 6A (`v2-product-integration.mjs`, modern Chromium with `CSS.highlights`): **`7 / 7` PASS** (Mushaf P50 `23.2 ms`, offline reload `75.4 ms`, `0` overflows)
+- Phase 6B (`v2-phase6b-reliability.mjs`, incl. POSIX `SIGKILL`): **`14 / 14` PASS**
+- Phase 6C (`v2-phase6c-security.mjs`, incl. 33 production JS bundle audit): **`13 / 13` PASS**
+- Backend Django files: **unchanged in Phase 6D** (Phase 6C verified `145/145` PASS on PG17 & SQLite).
+
+---
+
+## 7. Performance & Accessibility Summary (Emulator vs. Physical Distinction)
+
+> **Important Distinction:** All metrics below were measured on the headless x86_64 Android API 31 emulator (`emulator-5594`, SwiftShader software GPU, WebView 91). Physical Samsung Galaxy S24 Ultra (Snapdragon 8 Gen 3, hardware GPU, modern WebView 130+) performance, battery drain, and live TalkBack speech output remain **UNRUN** until owner physical testing.
+
+| Metric | Emulator Measured Value (`emulator-5594`, API 31) | Physical Device (S24 Ultra) |
+|---|---|---|
+| Debug APK Size (Strategy A) | `20,251,626` B (`19.31 MiB`) | Same APK |
+| Installed Storage (APK + IDB + Cache) | `29.15 MiB` (`19.31 MiB` + `9.84 MiB`) | UNRUN |
+| Cold Launch (`am start -W`, steady state) | `626–706 ms` (first launch `967 ms`) | UNRUN |
+| Warm Launch (`am start -W`) | `68 ms` | UNRUN |
+| First-Launch Offline Bootstrap (Ed25519 + SHA-256 + Index + Activate) | `1,566.6 ms` installer (`6,801 ms` cold wall) | UNRUN |
+| Mushaf Page Navigation (Live UI) | P50 **`85.3 ms`**, P95 **`106.5 ms`** (604-page provider sweep `183.4 ms`) | UNRUN |
+| Offline Quran Search Latency | Cold worker `486.8 ms` (`الرحمن`); warm `48.4–66.0 ms` (`بسم الله الرحمن الرحيم`, `الْحَمْدُ`, `الم`, `الله`) | UNRUN |
+| Memory (PSS) | Mushaf `106.46 MiB` · Background Media3 `116.42 MiB` · Idle `104.97 MiB` | UNRUN |
+| Battery / WiFi Stats | `0` network bytes during offline reading & local playback (`dumpsys batterystats`) | UNRUN (requires real battery drain run) |
+| Accessibility (AX Tree / Labels / Scaling) | `0` unlabeled controls (5 routes); `54` Arabic AX nodes; `0` overflow at `font_scale=1.3`; `1` compact `34x32` page-number input on Mushaf + radio title links inside full-card clickable wrappers noted | Live TalkBack speech & gesture audit **UNRUN** |
+
+---
+
+## 8. Physical Owner Testing (Samsung Galaxy S24 Ultra)
+
+See **[docs/v2/android-acceptance.md](android-acceptance.md)** for the complete step-by-step installation commands, `adb` log collection, troubleshooting guide, and owner acceptance checklist.
+
+- **Local APK Path:** `/home/marwanmohamed/fathaker-quran-core-discovery-private/phase6d_scratch/Fathaker-v2-phase6d-debug.apk`
+- **SHA-256:** `4e62bb34f91525643e05cb1953d1849d788f5575b86fdbd66f425d0ea67089bc`
+- **Size:** `20,251,626` bytes (`19.31 MiB`)
+- **Application ID & Version:** `com.fathaker.app` · `versionCode 2` · `versionName "2.0.0-dev"`
+- **Local Server / `adb reverse` Requirement:** **NONE required** for Strategy A (the signed core Quran library and 163 radio station assets are bundled inside the APK and verified locally at `https://localhost/content-v2/`). Optional `adb reverse tcp:4200 tcp:4200` is needed only if inspecting the web preview in mobile Chrome.
+- **Physical Acceptance Status:** **PENDING OWNER TESTING** (not declared passed prior to owner test on S24 Ultra).
+
+---
+
+## 9. iOS Readiness Audit (Capacitor 8 / WKWebView)
+
+Inspected on Linux workstation (`Linux 6.8.0`, `xcodebuild`/`xcrun` **UNAVAILABLE**). All macOS/Xcode/iOS simulator and physical iPhone execution items are explicitly reported as **UNRUN**.
+
+| Area | Current Repository State | Missing Requirements / Risks | Verification Status |
+|---|---|---|---|
+| **Capacitor iOS Project (`frontend/ios/`)** | Not yet scaffolded (`@capacitor/ios` not installed; shared `capacitor.config.json` ready) | Add `@capacitor/ios@8.7.1` and run `npx cap add ios` on macOS with Xcode 16+ / iOS 18+ SDK (SPM default) | **UNRUN** (no macOS/Xcode) |
+| **Platform Detection (`platform.ts`)** | `android()` checks `cap.getPlatform() === "android"` only | Generalize to `nativePlatform()` (`"android" | "ios"`) when iOS native plugins are added so `runtime.ts`, `playback.ts`, `+layout.svelte`, and `stations.ts` recognize iOS | Code audited (**READY TO EXTEND**) |
+| **Offline Storage & Service Workers (`WKWebView`)** | `V2OfflineInstaller` supports `requireServiceWorkerShell: false` + `bundledLocalContent: true`; `MushafFontManager` loads verified fonts from Cache Storage `ArrayBuffer` without a Service Worker | Native `capacitor://localhost` is exempt from Safari's 7-day ITP eviction; Strategy A bundled signed core protects against OS low-disk cache eviction | Architecture compatible; live WKWebView **UNRUN** |
+| **Web Crypto Ed25519 & `CSS.highlights`** | Dual-engine Ed25519 (native + `@noble/ed25519@3.3.0` RFC 8032 fallback) and dual highlight engine (`CSS.highlights` + `<mark>` fallback) | iOS 17+ supports native Ed25519 & iOS 17.2+ supports `CSS.highlights`; older iOS 15–16 falls back cleanly | Unit/Chromium/WV91 verified; live WebKit **UNRUN** |
+| **Audio Session & Background Modes** | Android Media3 (`PlaybackService.java`, `FathakerAudio.java`) only | Implement `FathakerAudio.swift` (`AVQueuePlayer`, `AVAudioSession` `.playback`, `MPRemoteCommandCenter`, `MPNowPlayingInfoCenter`, interruption & route-change observers) + `Info.plist` `UIBackgroundModes: ["audio"]` | **UNRUN** (native Swift plugin not yet built) |
+| **Native Share & Safe Areas** | `app.html` already includes `viewport-fit=cover`; `shell.css` uses `env(safe-area-inset-top/bottom)` | Implement `FathakerDevice.swift` (`UIActivityViewController` share sheet + bundled channel check); test Dynamic Island / notch / home indicator in portrait & landscape | CSS audited; live iOS **UNRUN** |
+| **Quranic Font Shaping (CoreText)** | `DigitalKhattV2.woff2`, `UthmanicHafs_V22.woff2`, header ligatures | Verify OpenType `jalt`/kashida and Arabic diacritic positioning under Apple CoreText / WebKit | **UNRUN** (requires macOS/iOS) |
+| **Signing & App Store Distribution** | Not provisioned (per policy) | Apple Developer account, distribution cert, provisioning profiles, privacy manifest (`PrivacyInfo.xcprivacy`) | **UNRUN / NOT AUTHORIZED** |
+
+---
+
+## 10. Open Independent Public-Release Gates (Unchanged)
+
+Phase 6D does **NOT** waive any independent public-release gate:
+1. **Live Neon PostgreSQL 18.7 (`fathaker_db`)** role provisioning, secret rotation, migration, and `check_pg_runtime_security` preflight — **PENDING**.
+2. **Production Ed25519 signing key ceremony** (`PRODUCTION_TRUST_ROOTS = []`, fail-closed) — **PENDING**.
+3. **Content rights & licensing clearance** (11 QUL `licence: null` datasets, Digital Khatt `OFL.txt`, Uthmanic Hafs KFGQPC terms) — **PENDING**.
+4. **Mutashabihat scholarly approval** (`0 / 814` phrases approved) — **PENDING**.
+5. **Physical Android (Galaxy S24 Ultra) & iOS (macOS/Xcode + physical iPhone) qualification**, live TalkBack/VoiceOver audits, and store signing — **PENDING**.
+6. **Real external Quran audio** — **DEFERRED BY OWNER** until the Dedicated Fathaker Recitation System.
