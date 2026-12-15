@@ -6,7 +6,7 @@
 |---|---|---|
 | **6A — Product Integration, Feature Parity & Unified Search** | Integrate Quran Core, MushafReader, Search Worker, Mutashabihat, Radio, Audio, Favorites/Bookmarks, Offline Installer, Sources & Credits into actual SvelteKit product (`:4200`); resolve all 24-surface UI/UX regressions; implement partial-diacritic exact highlighting and unified Uthmani + Imla'i default search | **OWNER ACCEPTED — CLOSED** (checkpointed on `origin/v2` @ `925a94e`; `main` unchanged; public deployment NOT authorized) |
 | **6B — Offline Reliability & Content Lifecycle (Revised Scope)** | Production `main` local-storage audit; zero stray v1 DB; atomic install/activation; resumable pack+font recovery; safe updates & offline rollback; cross-tab pinning, Web-Lock-backed live leases & atomic GC; storage quota management; missing/corrupted asset self-healing (incl. canonical pack SHA-256); atomic multi-tab personal writes; fenced fallback locks across IDB & async Cache Storage GC; app-shell/release compatibility; real POSIX `SIGKILL` mid-install & mid-update recovery *(schema-v1 migration removed per owner)* | **OWNER ACCEPTED — CLOSED** (checkpointed on `origin/v2`; `main` unchanged; public deployment NOT authorized) |
-| **6C — Security & Publishing** | Ed25519 manifest/channel signing, pinned public keys, replay/rollback policy, PG DB-level immutability, Capacitor `tar` remediation | **READY — NOT STARTED** (awaiting separate authorization) |
+| **6C — Security, Content Authenticity & Publishing** | Detached Ed25519 signing (`fathaker-sig-v1`), pinned trust roots + `@noble/ed25519` WebView 91 fallback, monotonic anti-replay & authorized rollback, PostgreSQL DB-level immutability triggers (`0007`), Capacitor CLI `tar` remediation, CSP/SW hardening, fail-closed rights audit, 12-gate Chromium + PG17 + API 31 emulator qualification | **READY FOR OWNER REVIEW** (local `v2` checkpoint — NOT pushed; `main` unchanged; public deployment NOT authorized) |
 | **6D — Mobile & Platform Qualification** | Capacitor Android APK, embedded WebView, native Media3 background audio, physical Android/iOS, live screen-reader audit | **NOT STARTED (Deferred)** |
 | **6E — Release Candidate** | Final SEO/sitemap qualification, release cohesion, deployment & rollback runbooks | **NOT STARTED (Deferred)** |
 
@@ -272,3 +272,24 @@ Phase 6B is **OWNER ACCEPTED — CLOSED** and checkpointed on `origin/v2`. A new
 3. Capacitor CLI `tar` build-dependency security audit and remediation.
 
 Do NOT start Phase 6C, merge into `main`, or deploy publicly until separately authorized by the owner.
+
+---
+
+## Phase 6C — Security, Content Authenticity & Publishing (READY FOR OWNER REVIEW)
+
+Full architecture, threat model, signing-byte contract (`fathaker-sig-v1`), key-management & recovery runbook, anti-replay/rollback policy, PostgreSQL DB-level immutability coverage matrix, dependency remediation report, publication eligibility matrix, and adversarial qualification evidence are documented in **[`docs/v2/quran-core-phase6c-security.md`](quran-core-phase6c-security.md)**.
+
+### Key Phase 6C Highlights
+
+1. **Detached Ed25519 Signatures (`fathaker-sig-v1`) & Cross-Language Parity:** Implemented across `shared/contracts/v2/{signature,channel,manifest}.schema.json`, `backend/quran_core/services/{signing,publisher}.py` (`cryptography==51.0.1`), and `frontend/src/lib/v2/{signing,trustRoots,db,integrity,installer,mushafProvider,search.worker,runtime}.ts` (native Web Crypto Ed25519 with transparent strict RFC 8032 `@noble/ed25519@3.3.0` fallback). Fail-closed with zero unsigned fallback and zero query/runtime bypass.
+2. **Trust Domain Isolation & Production Bundle Hygiene:** `PRODUCTION_TRUST_ROOTS = []` (no real production keys generated); dev public keys (`fathaker-dev-2026-k1`, `fathaker-dev-2026-k2`) and `__FATHAKER_V2_PRODUCT__` are stripped at compile time from `production` builds (`0` hits across 33 audited JS bundles; `0` private keys in Git or bundles).
+3. **Anti-Replay & Authorized Rollback:** Persisted monotonic `ChannelTrustState` (`highWaterChannelSequence`, `highWaterReleaseSequence`, `highWaterManifestSha256`) atomically in IndexedDB; distinguishes network downgrade (blocked), Phase 6B local offline rollback (allowed without lowering network high-water mark), and publisher-authorized emergency rollback (`publish_authorized_channel_rollback` at strictly higher `channelSequence`).
+4. **PostgreSQL DB-Level Immutability (`0007_phase6c_pg_immutability_triggers`):** 24 reversible PL/pgSQL triggers + `FOR UPDATE`/`FOR SHARE` publication concurrency locks verified against **real PostgreSQL 17** (`141/141` tests, 0 skipped, `0007 → 0006 → 0007` reversibility, real 2-thread race test, real ordinary least-privilege DB role `fathaker_app_roletest`).
+5. **Application Security & Capacitor CLI `tar` Remediation:** Scoped `"overrides": { "@capacitor/cli": { "tar": "8.1.8" } }` on `@capacitor/{core,android,cli}@7.6.11` (`npm audit`: `0 vulnerabilities`; isolated offline Docker APK `build-debug.sh`: `BUILD SUCCESSFUL in 14s`, `65 actionable tasks`). Added hash-based CSP (`0` `'unsafe-inline'` scripts), HTTP security headers (`X-Frame-Options: DENY`, `CSP frame-ancestors 'none'`, `Referrer-Policy: no-referrer`, `Permissions-Policy`), SW same-origin/path-allowlist hardening, `redirect: "error"`, and `safeHref` URL guard.
+6. **Qualification & Regressions:**
+   - Phase 6C real-Chromium adversarial suite (`frontend/tests/v2-phase6c-security.mjs`): **12 / 12 PASS** (`S1..S12`, 0 console errors, 0 CSP violations).
+   - Real **Android API 31 Emulator (`Fathaker` AVD, WebView 91.0.4472.114 / Chrome 91.0.4472.114)**: confirmed `NotSupportedError` on native Ed25519 and live verification of Python-signed `2026-12-10-p5-r1` via strict RFC 8032 `@noble/ed25519` fallback (`reconcile=406.3 ms`, canonical `بِسۡمِ`, adversarial unsigned channel rejected).
+   - Regressions: Phase 6A (`:4200`) **7/7 PASS**, Phase 6B **14/14 PASS**, production fail-closed **PASS**, `npm run check` (`0` errors/`0` warnings), `npm test` (with full-corpus oracles + Python↔TS parity) **PASS**, `npm run build` + `npm run test:pwa` + `WEB_LOCKS=1 npm run test:pwa` **PASS**, Django backend **141/141 PASS** on PG17 & SQLite.
+7. **Live Surfaces & Portable Review Archive:** Updated live product preview at `http://127.0.0.1:4200/` (signed Phase 6C release + HTTP security headers) and interactive report at `http://127.0.0.1:4195/#p6c`. Portable Phase 6C review archive (strictly excluding private keys, secrets, restricted assets, private packs, DBs, and media) recorded in gitignored `HANDOFF.local.md`.
+
+Do NOT push, merge into `main`, deploy publicly, generate real production keys, or start Phase 6D until separately authorized by the owner.
