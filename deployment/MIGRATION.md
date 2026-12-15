@@ -23,7 +23,7 @@ Set these on Cloud Run (values below are placeholders, not credentials):
 | `DEBLOYED` | `1` (legacy spelling retained) |
 | `DEBUG` | `0` |
 | `SECRETKEY` | Secret Manager reference to a strong Django secret |
-| `DATABASE_URL` | Secret Manager reference to the Neon **pooled** PostgreSQL connection URL, including `sslmode=require` and Neon-provided TLS options |
+| `DATABASE_URL` | Secret Manager reference to the Neon **pooled** PostgreSQL connection URL for the **least-privilege, non-owner runtime role**, including `sslmode=require` and Neon-provided TLS options (never use the Neon DB/table owner or `neon_superuser` role for runtime) |
 | `GS_BUCKET_NAME` | The public media bucket name, without `gs://` |
 | `ALLOWEDHOSTS` | `fathaker.com;www.fathaker.com;ACTUAL_SERVICE_HOST.run.app;PROJECT.web.app;PROJECT.firebaseapp.com` |
 | `TRUSTEDORIGINS` | The same selected hosts as full `https://` origins, separated by `;` |
@@ -276,3 +276,132 @@ selective anonymous JSON caching and private HTML/session/auth behavior. See
 [FIREBASE.md](FIREBASE.md) for the actual URLs, audited cache inventory, TTL/rollback,
 CDN evidence and pending manual authenticated checks. Custom-domain attachment,
 final content/media reconciliation and DNS cutover remain separately approved tasks.
+
+## PostgreSQL Role Separation & Phase 6C Immutability Runbook
+
+Starting with Fathaker V2 Phase 6C (`quran_core` migrations `0007` and `0008`),
+published Quran content and release pin tables are protected at the PostgreSQL layer by
+**32 immutability triggers** invoking **21 trigger functions** and **9 helper functions**
+(**30 functions** total) isolated in schema `quran_core_guard` (`SECURITY DEFINER SET
+search_path = pg_catalog, pg_temp`, explicit schema-qualified table/function references).
+
+Because PostgreSQL superusers and table/database owners can execute
+`ALTER TABLE ... DISABLE TRIGGER` or modify `quran_core_guard`, database-level
+immutability is **only enforceable when the runtime Django connection uses a separate
+non-owner, non-superuser role**.
+
+### 1. Role Separation & Credential / Secret-Management Model
+
+| Role | Intended Use | Required Privileges | Connection Endpoint & Secret Storage |
+| --- | --- | --- | --- |
+| **Migration / Owner Role** (e.g., Neon DB owner `fathaker_owner` / `neondb_owner`) | Operator-run Django migrations (`manage.py migrate`), schema DDL, and initial privilege provisioning only | Owns `fathaker_db`, schema `public`, schema `quran_core_guard`, all application tables/sequences, and guard functions | **Direct** Neon TLS URL held strictly in operator-controlled offline/CLI secret storage (or a dedicated operator-only secret with **no** `roles/secretmanager.secretAccessor` binding for the Cloud Run runtime service account). Never mounted on Cloud Run web containers. |
+| **Runtime Application Role** (e.g., `fathaker_app_runtime`) | Cloud Run Django / Gunicorn web service and routine editorial/admin requests | `LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT`; `CONNECT` on DB; `USAGE` on `public`; `SELECT, INSERT, UPDATE, DELETE` on application tables; `USAGE, SELECT` on sequences. **No** ownership, **no** `CREATE`/`TEMP` on DB, **no** `CREATE` on `public`, **no** `TRUNCATE`/`TRIGGER`/`REFERENCES`, **no** access to `quran_core_guard`. | **Pooled** Neon TLS URL stored as a dedicated Secret Manager version of `fathaker-database-url` (read by `fathaker-runtime@fathaker-quran.iam.gserviceaccount.com` only). Rotate/revoke the previous owner-credential secret version after verified cutover. |
+| **Maintenance / Reporting Roles** *(if any)* | Out-of-band backups, `pg_dump`, analytics, or DBA jobs sharing `fathaker_db` | Explicit least-privilege grants per workload; if a maintenance/reporting role legitimately needs temporary tables, grant `TEMP` to that specific role only | Operator-managed; never shared with the Cloud Run runtime service account. |
+
+### 2. Provisioning Database & Schema Privileges (Separate from Application Migrations)
+
+Application migration `0008_phase6c_pg_immutability_hardening` intentionally limits itself
+to `quran_core_guard` and `quran_core_*` triggers; it does **not** mutate database-wide
+`TEMP` or shared `public` schema `CREATE` ACLs so that application migrations never fail
+silently under non-owner roles, never disrupt sibling workloads, and never broaden
+pre-existing privileges on reversal.
+
+Before cutover to Phase 6C in PostgreSQL, run the following DBA provisioning SQL once as
+the **database/schema owner** over the **direct** connection (substituting real role and
+database names and a strong generated password outside Git/shell history):
+
+```sql
+-- 1. Create the dedicated non-owner runtime role (if not yet provisioned)
+CREATE ROLE fathaker_app_runtime
+    LOGIN
+    PASSWORD '<strong-generated-password>'
+    NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;
+
+-- 2. Enforce database & shared-schema least privilege
+REVOKE CREATE ON DATABASE fathaker_db FROM PUBLIC, fathaker_app_runtime;
+REVOKE TEMP ON DATABASE fathaker_db FROM PUBLIC, fathaker_app_runtime;
+REVOKE CREATE ON SCHEMA public FROM PUBLIC, fathaker_app_runtime;
+
+-- If any separate maintenance/reporting role legitimately requires temp tables,
+-- grant TEMP explicitly to that role only (never to PUBLIC or fathaker_app_runtime):
+-- GRANT TEMP ON DATABASE fathaker_db TO <maintenance_role>;
+
+-- 3. Grant minimal runtime DML privileges on the application schema
+GRANT CONNECT ON DATABASE fathaker_db TO fathaker_app_runtime;
+GRANT USAGE ON SCHEMA public TO fathaker_app_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO fathaker_app_runtime;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO fathaker_app_runtime;
+REVOKE TRUNCATE, TRIGGER, REFERENCES ON ALL TABLES IN SCHEMA public FROM PUBLIC, fathaker_app_runtime;
+
+-- 4. Ensure future tables/sequences created by the migration owner inherit the same DML grants
+ALTER DEFAULT PRIVILEGES FOR ROLE <migration_owner_role> IN SCHEMA public
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO fathaker_app_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE <migration_owner_role> IN SCHEMA public
+    GRANT USAGE, SELECT ON SEQUENCES TO fathaker_app_runtime;
+ALTER DEFAULT PRIVILEGES FOR ROLE <migration_owner_role> IN SCHEMA public
+    REVOKE TRUNCATE, TRIGGER, REFERENCES ON TABLES FROM PUBLIC, fathaker_app_runtime;
+
+-- 5. Keep the isolated immutability guard schema completely inaccessible to runtime & PUBLIC
+REVOKE ALL ON SCHEMA quran_core_guard FROM PUBLIC, fathaker_app_runtime;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA quran_core_guard FROM PUBLIC, fathaker_app_runtime;
+```
+
+### 3. Neon Deployment & Existing Workload Considerations
+
+- **Neon default roles:** Neon provisions a database owner role (typically a member of
+  `neon_superuser` with `CREATEDB`, `CREATEROLE`, `BYPASSRLS`, and DB/table ownership).
+  Use that role **only** via the direct endpoint for migrations and privilege provisioning.
+  Create `fathaker_app_runtime` as a standard non-owner SQL role (not a member of
+  `neon_superuser` or `pg_database_owner`), and point the Cloud Run pooled secret at
+  `fathaker_app_runtime`.
+- **Connection pooling (`PgBouncer`):** Keep `CONN_MAX_AGE=0` and
+  `DISABLE_SERVER_SIDE_CURSORS=True` on the pooled runtime URL. Run migrations and DBA
+  `REVOKE`/`GRANT` statements over the **direct** (non-pooled) endpoint.
+- **Existing database workloads & `fathaker_legacy`:** Standard Django ORM queries,
+  Django Admin, `verses`, `radio`, `core`, and `quran_core` editorial workflows do not
+  require `TEMP` tables, `CREATE` on `public`, `TRUNCATE`, `TRIGGER`, or `REFERENCES`.
+  The archived `fathaker_legacy` schema (3 obsolete unmodeled radio tables) requires no
+  grants for `fathaker_app_runtime`. Any separate DBA/analytics role that creates temp
+  tables on `fathaker_db` must receive an explicit `GRANT TEMP ON DATABASE fathaker_db TO
+  <role>` rather than relying on `PUBLIC`.
+- **Neon verification status:** All migration, role-separation, least-privilege, and
+  preflight checks have been verified on **disposable local PostgreSQL 17** containers.
+  Live execution on production Neon PostgreSQL 18.7 (`fathaker_db`) remains **unverified**
+  pending explicit owner approval and maintenance-window execution.
+
+### 4. Pre-Deployment Verification (Fail-Closed Preflight)
+
+Run the built-in deployment preflight command **before** promoting any Cloud Run revision
+or production cutover:
+
+```sh
+# A. From the migration/owner connection, inspect the provisioned runtime role and catalog:
+DEBLOYED=0 DEBUG=0 DATABASE_URL="<direct-migration-owner-url>" \
+  python manage.py check_pg_runtime_security --role fathaker_app_runtime
+
+# B. From the pooled runtime connection itself (verifies actual runtime identity & DML):
+DEBLOYED=0 DEBUG=0 DATABASE_URL="<pooled-runtime-role-url>" \
+  python manage.py check_pg_runtime_security --json
+```
+
+`check_pg_runtime_security` exits non-zero and prints explicit error codes + remediation
+steps if the runtime role has `SUPERUSER`/`BYPASSRLS`/`CREATEROLE`/`CREATEDB`, inherits
+ownership of the database/schemas/`quran_core_*` tables/`quran_core_guard` functions,
+retains `TEMP` or `CREATE` (directly or via `PUBLIC`), holds `TRUNCATE`/`TRIGGER`/
+`REFERENCES` or `quran_core_guard` access, lacks required DML/sequence grants, or if the
+`quran_core_guard` catalog deviates from **32 enabled triggers**, **21 trigger functions**,
+**9 helper functions** (**30 total**, all `SECURITY DEFINER SET search_path = pg_catalog,
+pg_temp`, `0` legacy `public.quran_core_*` functions).
+
+### 5. Safe Rollback Procedures
+
+- **Application / Cloud Run rollback:** Roll back traffic to the previous immutable Cloud
+  Run revision without altering database roles or Secret Manager role separation.
+- **Schema migration rollback (`0008 → 0007` or `0007 → 0006`):** Always take a Neon
+  branch/snapshot first and run migration reversal over the **direct** migration-owner
+  connection. Reversing `0008` drops `quran_core_guard` and restores `0007` triggers
+  **without** executing `GRANT TEMP ON DATABASE ... TO PUBLIC` or modifying `public`
+  schema ACLs, preserving any pre-existing privilege restrictions.
+- **Privilege rollback caution:** Never execute `GRANT TEMP ON DATABASE ... TO PUBLIC` or
+  `GRANT CREATE ON SCHEMA public TO PUBLIC` during an incident rollback, and never revert
+  Cloud Run's `DATABASE_URL` back to the Neon owner role once Phase 6C is live.

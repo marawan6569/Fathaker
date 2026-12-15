@@ -13,7 +13,7 @@ Do not create a second project, service-account keys, or Cloud SQL.
 | Runtime identity | `fathaker-runtime@fathaker-quran.iam.gserviceaccount.com` |
 | Docker registry | `us-east1-docker.pkg.dev/fathaker-quran/fathaker` (one application image; scanning disabled) |
 | Django secret | `fathaker-django-secret-key`, version `1`, generated securely without logging its value |
-| Database secret | `fathaker-database-url`, version `1`, verified Neon pooled URL with original TLS parameters |
+| Database secret | `fathaker-database-url`, version `1`, verified Neon pooled URL with original TLS parameters *(pre-Phase 6C; requires owner-approved rotation to a dedicated non-owner runtime role before Phase 6C cutover — see below)* |
 | Secret replication | One user-managed replica in `us-east1`, Google-managed encryption |
 | Budget | Project-only USD 5/month, 50%/90%/100% actual and 100% forecast alerts; excludes credits |
 
@@ -473,3 +473,49 @@ Previous `fathaker-cdn-restored-10b7b0b` revision/image remain Ready for rollbac
 See [CUSTOM_DOMAINS.md](CUSTOM_DOMAINS.md) for exact verification and limits.
 No DNS, Hostinger, Firebase resources, old hosting, production content/media/audio,
 final data reconciliation or PR merge changes occurred in this task.
+
+## Pending Phase 6C PostgreSQL Least-Privilege Provisioning (Owner Approval Required — NOT YET APPLIED TO NEON)
+
+The November 2026 Neon import (`dry-cell-15480638` / `fathaker_db`, PostgreSQL 18.7) was
+completed before Phase 6C introduced PostgreSQL database-level immutability triggers
+(`quran_core` migrations `0007` and `0008`, **32 triggers**, **21 trigger functions**,
+**9 helper functions** in isolated schema `quran_core_guard`). **No changes have been
+made to production Neon, Secret Manager, or Cloud Run during Phase 6C.**
+
+Before deploying Phase 6C to production Neon + Cloud Run, the owner must authorize and
+execute the following provisioning upgrades (full SQL and commands in
+[MIGRATION.md](MIGRATION.md#postgresql-role-separation--phase-6c-immutability-runbook)):
+
+1. **Create a separate non-owner runtime role on Neon (`fathaker_db`):**
+   - Retain the existing Neon DB/table-owner role strictly for operator-run migrations and
+     DBA provisioning over the **direct** Neon endpoint (`ep-calm-lake-bcapcq2z`).
+   - Provision a dedicated runtime login role (e.g., `fathaker_app_runtime` with
+     `NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT`, not a member of
+     `neon_superuser` or `pg_database_owner`).
+2. **Apply database/schema privilege hardening outside Django migrations:**
+   - Revoke `CREATE` and `TEMP` on database `fathaker_db` and `CREATE` on schema `public`
+     from `PUBLIC` and `fathaker_app_runtime`.
+   - Grant `fathaker_app_runtime` only `CONNECT` on `fathaker_db`, `USAGE` on `public`,
+     `SELECT, INSERT, UPDATE, DELETE` on application tables, and `USAGE, SELECT` on
+     sequences (with matching `ALTER DEFAULT PRIVILEGES FOR ROLE <migration_owner_role>`),
+     explicitly revoking `TRUNCATE`, `TRIGGER`, and `REFERENCES`, and keeping
+     `quran_core_guard` completely inaccessible (`REVOKE ALL`).
+   - Leave archived `fathaker_legacy` tables ungranted to `fathaker_app_runtime`. If any
+     separate DBA/reporting role on `fathaker_db` needs temporary tables, grant `TEMP`
+     explicitly to that role only.
+3. **Separate credentials & rotate Secret Manager:**
+   - Add the new **pooled** `fathaker_app_runtime` TLS URL as a new version of
+     `fathaker-database-url` (accessed by `fathaker-runtime@fathaker-quran.iam.gserviceaccount.com`).
+   - Keep the **direct** migration/owner URL strictly in operator-only credential storage
+     (never mounted on Cloud Run and never granted to the runtime service account).
+   - After verified cutover, disable or destroy the superseded owner-role secret version.
+4. **Run fail-closed deployment preflight before cutover:**
+   - Run `python manage.py check_pg_runtime_security --role fathaker_app_runtime` via the
+     direct migration URL and `python manage.py check_pg_runtime_security --json` via the
+     pooled runtime URL. Both must exit `0` (`PASS`) before routing production traffic.
+5. **Safe rollback discipline:**
+   - Create a Neon branch/snapshot before applying `0007`/`0008`.
+   - Reversing `0008 → 0007` preserves all database/schema privilege restrictions (never
+     re-grants `TEMP` to `PUBLIC`). Do not revert Cloud Run to the owner-role DB secret.
+   - **Status on live Neon PostgreSQL 18.7:** **UNVERIFIED** (verified locally on
+     disposable PostgreSQL 17 containers only; production Neon untouched).
