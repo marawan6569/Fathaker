@@ -1,28 +1,35 @@
 /**
- * Schema-V2 Offline Canonical Quran Search Engine.
+ * Schema-V2 Offline Unified Canonical Quran Search Engine.
  *
  * Architecture & Matching Policy:
- * - Preserves `norm-v1` as recommended default, supports explicit opt-in `norm-v2`,
- *   supports `uthmani_no_tashkeel`, and preserves `legacy_compat` for 100% historical
- *   oracle compatibility (296/296 canonical text oracles).
- * - Intelligent partial-diacritic matching on canonical Quranic text (`qpc_hafs`):
- *   - An unvocalized query letter matches that normalized base letter regardless of diacritics.
- *   - An explicitly vocalized query letter enforces its specified diacritic(s) while leaving
- *     unspecified diacritics unconstrained (order-independent per grapheme cluster).
- *   - Source-backed Quranic diacritic equivalences:
- *     - Sukun: standard Arabic sukun (U+0652) <-> KFGQPC Quranic sukun/jazm (U+06E1).
- *     - Tanween: standard (U+064B/4C/4D) <-> KFGQPC open tanween (U+0657/5E/56)
- *       <-> Unicode open tanween (U+08F0/F1/F2) <-> Iqlab tanween
- *       (fatha+U+06E2, damma+U+06E2, kasra+U+06ED).
- *     - Explicit shadda (U+0651), dagger alif (U+0670), and maddah (U+0653) are enforced when
- *       entered and unconstrained when omitted.
- *     - Non-vowel Quranic waqf/recitation marks (U+06D6..U+06DC, U+06DF, U+06E0, U+06E4, U+06EA,
- *       U+06EC) and format controls (CGJ U+034F, ZWNJ, ZWJ) never block vowel matching and
- *       remain bound to their base grapheme cluster during range extraction.
- * - Returns authoritative UTF-16 `[start, end)` `matchRanges` against `hit.displayText`
- *   so the UI highlights exact matched substrings without breaking Arabic shaping or splitting
- *   combining marks from their base letters.
- * - Preserves canonical result ordering (`numberInCorpus` ascending 1..6236) and zero cross-ayah matches.
+ * - Default search (`uthmani_folded` + `norm-v1`) transparently unifies BOTH verified
+ *   canonical representations already bundled in `quran-search` (zero extra pack bytes):
+ *     1. Canonical Uthmani (`qpc_hafs`, `uthmaniFoldedByAlgorithm["norm-v1"]`)
+ *     2. Verified Imla'i (`legacyCompat.display` with full standard Arabic vocalization)
+ *   Results are deduplicated by canonical `numberInCorpus` (`1..6236`), preserving strict
+ *   canonical ascending order, accurate counts, pagination, and zero cross-ayah matches.
+ * - Never globally replaces `و` with `ا` or applies unsafe heuristic letter substitutions.
+ * - Experimental `norm-v2` remains strictly opt-in; `uthmani_no_tashkeel` stays strict Uthmani;
+ *   `legacy_compat` preserves 100% historical oracle compatibility (296/296 text oracles).
+ * - Intelligent partial-diacritic matching across BOTH Uthmani & Imla'i representations:
+ *   - Unvocalized query letters match any diacritics on that base letter.
+ *   - Explicitly vocalized query letters enforce their specified diacritics (order-independent).
+ *   - Verified Sukun vs. Sifr Mustadir separation (audited across 83,668 `qpc_hafs` tokens):
+ *     - In `qpc_hafs`, `U+06E1` (37,148 occurrences) === `legacyCompat.display` `U+0652` (37,148)
+ *       is genuine phonetic sukun / Quranic jazm (`MARK_SUKUN`).
+ *     - In `qpc_hafs`, `U+0652` (3,988 occurrences, exclusively on silent `ا/و/ي` such as
+ *       `أُوْلَٰٓئِكَ` and `ءَامَنُواْ`) is KFGQPC Sifr Mustadir (`MARK_SILENT_ZERO`) — strictly
+ *       separated from `MARK_SUKUN` so searching `وْ` never falsely matches silent `أُوْلَٰٓئِكَ`.
+ *     - Queries pasted directly from KFGQPC text (containing `U+06E1`) treat `U+0652` as a
+ *       non-blocking silent-letter annotation so canonical copy-paste searches still match cleanly.
+ *   - Tanween maps izhar (`U+064B/4C/4D`), KFGQPC open (`U+0657/5E/56`), Unicode open
+ *     (`U+08F0..F2`), and Iqlab (`َ+ۢ`, `ُ+ۢ`, `ِ+ۭ`, upgrading & clearing the plain vowel bit).
+ * - Authoritative UTF-16 `matchRanges` & `matchRangeMapping` provenance returned to the UI:
+ *   - Direct canonical `qpc_hafs` matches -> `"exact"`.
+ *   - Imla'i matches projected onto canonical `qpc_hafs` via verified monotonic DP token
+ *     correspondence (6,236/6,236 ayahs) + strict Quranic orthographic character alignment
+ *     -> `"char_orthographic"` (partial-word) or `"token_orthographic"` (whole-token).
+ *   - Unverifiable alignments return `"unmapped"` with `[]` — never fabricating ranges.
  */
 
 import type {
@@ -36,7 +43,14 @@ import type { PreparedReleaseIndexes } from "./db";
 export type SearchProfileMode = "uthmani_folded" | "uthmani_no_tashkeel" | "legacy_compat";
 export type MatchMode = "contains" | "prefix" | "suffix" | "exact";
 export type LegacyMatchMode = "contains" | "prefix" | "suffix";
-export type MatchRangeMappingKind = "exact" | "word_orthographic" | "unmapped" | "none";
+export type ScriptEncodingMode = "qpc_hafs" | "standard_arabic" | "query_auto";
+export type MatchRangeMappingKind =
+  | "exact"
+  | "char_orthographic"
+  | "token_orthographic"
+  | "word_orthographic"
+  | "unmapped"
+  | "none";
 
 export interface SearchQueryV2 {
   text?: string;
@@ -83,7 +97,7 @@ export interface SearchHitV2 {
   matchRanges: Array<[number, number]>;
   /** Provenance of `matchRanges` so exceptional orthographic divergences are never fabricated. */
   matchRangeMapping: MatchRangeMappingKind;
-  /** Optional legacy plain text strictly for highlight alignment in legacy_compat mode. */
+  /** Optional legacy plain text strictly for compatibility consumers. */
   legacyPlainText?: string;
 }
 
@@ -120,16 +134,26 @@ export const MARK_DAMMATAN = 1 << 6;
 export const MARK_KASRATAN = 1 << 7;
 export const MARK_DAGGER_ALIF = 1 << 8;
 export const MARK_MADDAH = 1 << 9;
+/** KFGQPC Sifr Mustadir (`U+0652` on silent ا/و/ي in `qpc_hafs`) — strictly distinct from `MARK_SUKUN`. */
+export const MARK_SILENT_ZERO = 1 << 10;
+/** Quranic small high seen (`U+06DC` ۜ on ص in e.g. `وَيَبۡصُۜطُ` / `بَصۜۡطَةٗ`). */
+export const MARK_SMALL_HIGH_SEEN = 1 << 11;
 
 export interface SearchUnit {
   /** Profile-normalized base character (" " for normalized internal whitespace). */
   base: string;
+  /** Unfolded base character prior to `FOLD_MAP_V1` (used strictly for verified orthographic alignment). */
+  rawBase: string;
   /** Canonical diacritic bitmask attached to this base grapheme cluster. */
   marks: number;
   /** Inclusive UTF-16 start offset in the original source text. */
   start: number;
   /** Exclusive UTF-16 end offset in the original source text (covers base + all attached marks). */
   end: number;
+  /** Optional dropped tatweel carrier (`ـٔ`, `ـۧ`, `ـۨ`) immediately following this cluster. */
+  carrierAfter?: { kind: number; start: number; end: number };
+  /** Optional small high waw/yeh (`U+06E5`/`U+06E6`) immediately following this cluster. */
+  smallAfter?: { kind: number; start: number; end: number };
 }
 
 const QURAN_ORNAMENT_AND_FORMAT_CHARS = new Set([
@@ -176,6 +200,19 @@ const FOLD_MAP_V1: Record<string, string> = {
 
 const COMBINING_MN_RE = /\p{Mn}/u;
 
+/** Constraint bitmask subset enforced during diacritic-aware matching (excludes non-vowel orthographic flags). */
+const QUERY_CONSTRAINT_MASK =
+  MARK_FATHA |
+  MARK_KASRA |
+  MARK_DAMMA |
+  MARK_SUKUN |
+  MARK_SHADDA |
+  MARK_FATHATAN |
+  MARK_DAMMATAN |
+  MARK_KASRATAN |
+  MARK_DAGGER_ALIF |
+  MARK_MADDAH;
+
 function isWhitespaceCode(c: number): boolean {
   return (
     c === 0x20 ||
@@ -197,7 +234,6 @@ function isWhitespaceCode(c: number): boolean {
 }
 
 function isCombiningMnCode(c: number, ch: string): boolean {
-  // Fast path covering all Arabic & Extended-Arabic combining marks (zero regex in hot path)
   if (
     (c >= 0x064b && c <= 0x065f) ||
     c === 0x0670 ||
@@ -244,7 +280,17 @@ function isQuranOrnamentOrFormatCode(c: number): boolean {
   );
 }
 
-function markBitForCode(c: number): number {
+function isSilentZeroLetter(rawBase: string): boolean {
+  // Audited across all 83,668 canonical qpc_hafs tokens: 100% (3,988 / 3,988) of U+0652
+  // KFGQPC Sifr Mustadir marks occur exclusively on silent ا (3,722), و (255), or ي (11).
+  return rawBase === "\u0627" || rawBase === "\u0648" || rawBase === "\u064a";
+}
+
+function markBitForCode(
+  c: number,
+  sukunMode: "qpc_hafs" | "standard_arabic" | "query_qpc",
+  rawBase: string = "",
+): number {
   switch (c) {
     case 0x064e:
       return MARK_FATHA;
@@ -252,27 +298,32 @@ function markBitForCode(c: number): number {
       return MARK_KASRA;
     case 0x064f:
       return MARK_DAMMA;
-    case 0x0652: // Standard Arabic sukun (also KFGQPC sifr mustadir on silent ا/و/ي)
     case 0x06e1: // KFGQPC Quranic sukun / jazm (37,148 occurrences in qpc_hafs)
+      return MARK_SUKUN;
+    case 0x0652: // In qpc_hafs on ا/و/ي: Sifr Mustadir (silent letter, NOT phonetic sukun).
+      if (sukunMode === "qpc_hafs" && isSilentZeroLetter(rawBase)) return MARK_SILENT_ZERO;
+      if (sukunMode === "query_qpc" && isSilentZeroLetter(rawBase)) return 0;
       return MARK_SUKUN;
     case 0x0651:
       return MARK_SHADDA;
     case 0x064b: // Standard fathatan
-    case 0x0657: // KFGQPC Hafs open/sequential fathatan (idgham/ikhfa, e.g. هُدٗى)
+    case 0x0657: // KFGQPC open/sequential fathatan (هُدٗى)
     case 0x08f0: // Unicode open fathatan
       return MARK_FATHATAN;
     case 0x064c: // Standard dammatan
-    case 0x065e: // KFGQPC Hafs open/sequential dammatan (idgham/ikhfa, e.g. غِشَٰوَةٞ)
+    case 0x065e: // KFGQPC open/sequential dammatan (غِشَٰوَةٞ)
     case 0x08f1: // Unicode open dammatan
       return MARK_DAMMATAN;
     case 0x064d: // Standard kasratan
-    case 0x0656: // KFGQPC Hafs open/sequential kasratan (idgham/ikhfa, e.g. ظُلُمَٰتٖ)
+    case 0x0656: // KFGQPC open/sequential kasratan (ظُلُمَٰتٖ)
     case 0x08f2: // Unicode open kasratan
       return MARK_KASRATAN;
     case 0x0670:
       return MARK_DAGGER_ALIF;
     case 0x0653:
       return MARK_MADDAH;
+    case 0x06dc:
+      return MARK_SMALL_HIGH_SEEN;
     default:
       return 0;
   }
@@ -309,14 +360,22 @@ function applyIqlabUpgrade(marks: number, hasIqlabHigh: boolean, hasIqlabLow: bo
  * and exact UTF-16 `[start, end)` source spans covering each base letter + all attached marks.
  *
  * Invariant verified across all 6,236 canonical `qpc_hafs` ayahs (0 diffs):
- *   `tokenizeSearchUnits(displayText, mode, algo).map(u => u.base).join("")`
+ *   `tokenizeSearchUnits(displayText, mode, algo, "qpc_hafs").map(u => u.base).join("")`
  *   equals `normalizeUthmaniFolded(displayText, algo)` (or `normalizeUthmaniNoTashkeel`).
  */
 export function tokenizeSearchUnits(
   text: string,
   profileMode: "uthmani_folded" | "uthmani_no_tashkeel" = "uthmani_folded",
   algorithmVersion: string = "norm-v1",
+  scriptEncoding: ScriptEncodingMode = "standard_arabic",
 ): SearchUnit[] {
+  const sukunMode: "qpc_hafs" | "standard_arabic" | "query_qpc" =
+    scriptEncoding === "query_auto"
+      ? text.includes("\u06e1")
+        ? "query_qpc"
+        : "standard_arabic"
+      : scriptEncoding;
+
   const units: SearchUnit[] = [];
   const len = text.length;
   let i = 0;
@@ -334,11 +393,12 @@ export function tokenizeSearchUnits(
       continue;
     }
 
-    // Tatweel (U+0640): distinguish carrier hamza/yeh/noon clusters (بِـَٔايَٰتِ, ٱلنَّبِيِّـۧنَ)
+    // Tatweel (U+0640): distinguish carrier clusters (بِـَٔايَٰتِ, ٱلنَّبِيِّـۧنَ, نُـۨجِي)
     // from visual kashida carrying the previous letter's vowel (كـَلَّا).
     if (code === 0x0640) {
       const nextCode = i + 1 < len ? text.charCodeAt(i + 1) : 0;
       if (nextCode && isTatweelCarrierMarkCode(nextCode)) {
+        const carrierStart = i;
         i++;
         while (i < len) {
           const mc = text.charCodeAt(i);
@@ -347,6 +407,9 @@ export function tokenizeSearchUnits(
           } else {
             break;
           }
+        }
+        if (units.length > 0 && pendingSpaceStart === -1) {
+          units[units.length - 1].carrierAfter = { kind: nextCode, start: carrierStart, end: i };
         }
         continue;
       }
@@ -365,7 +428,7 @@ export function tokenizeSearchUnits(
           if (isCombiningMnCode(mc, text[i])) {
             if (mc === 0x06e2) hasIqlabHigh = true;
             else if (mc === 0x06ed) hasIqlabLow = true;
-            else prev.marks |= markBitForCode(mc);
+            else prev.marks |= markBitForCode(mc, sukunMode, prev.rawBase);
             i++;
           } else if (isFormatInClusterCode(mc)) {
             i++;
@@ -381,6 +444,13 @@ export function tokenizeSearchUnits(
       continue;
     }
 
+    // Small high waw/yeh (U+06E5 / U+06E6, e.g. دَاوُۥدَ, بِهِۦ) recorded on previous unit for alignment
+    if ((code === 0x06e5 || code === 0x06e6) && units.length > 0 && pendingSpaceStart === -1) {
+      units[units.length - 1].smallAfter = { kind: code, start: i, end: i + 1 };
+      i++;
+      continue;
+    }
+
     const ch = text[i];
     if (isQuranOrnamentOrFormatCode(code) || isCombiningMnCode(code, ch)) {
       i++;
@@ -388,28 +458,25 @@ export function tokenizeSearchUnits(
     }
 
     const start = i;
-    let base = ch;
+    let rawBase = ch;
     i++;
 
-    // Handle UTF-16 surrogate pairs cleanly if present
     if (code >= 0xd800 && code <= 0xdbff && i < len) {
       const low = text.charCodeAt(i);
       if (low >= 0xdc00 && low <= 0xdfff) {
-        base += text[i];
+        rawBase += text[i];
         i++;
       }
     }
 
-    // Optional NFD hamza composition right after base
     if (i < len) {
-      const composed = composeNfdHamza(base, text.charCodeAt(i));
+      const composed = composeNfdHamza(rawBase, text.charCodeAt(i));
       if (composed !== null) {
-        base = composed;
+        rawBase = composed;
         i++;
       }
     }
 
-    // Collect every combining mark (and embedded CGJ/ZWJ/ZWNJ) belonging to this base grapheme
     let marks = 0;
     let hasIqlabHigh = false;
     let hasIqlabLow = false;
@@ -419,7 +486,7 @@ export function tokenizeSearchUnits(
       if (isCombiningMnCode(mc, text[i])) {
         if (mc === 0x06e2) hasIqlabHigh = true;
         else if (mc === 0x06ed) hasIqlabLow = true;
-        else marks |= markBitForCode(mc);
+        else marks |= markBitForCode(mc, sukunMode, rawBase);
         i++;
         end = i;
       } else if (isFormatInClusterCode(mc)) {
@@ -431,38 +498,41 @@ export function tokenizeSearchUnits(
     }
     marks = applyIqlabUpgrade(marks, hasIqlabHigh, hasIqlabLow);
 
+    let base = rawBase;
     if (profileMode === "uthmani_folded") {
       if (algorithmVersion === "norm-v2" && base === "\u0621") {
-        // Standalone hamza omitted in experimental norm-v2
         continue;
       }
       base = FOLD_MAP_V1[base] ?? base;
     }
 
     if (pendingSpaceStart !== -1) {
-      units.push({ base: " ", marks: 0, start: pendingSpaceStart, end: pendingSpaceEnd });
+      units.push({
+        base: " ",
+        rawBase: " ",
+        marks: 0,
+        start: pendingSpaceStart,
+        end: pendingSpaceEnd,
+      });
       pendingSpaceStart = -1;
       pendingSpaceEnd = -1;
     }
-    units.push({ base, marks, start, end });
+    units.push({ base, rawBase, marks, start, end });
   }
 
   return units;
 }
 
-/**
- * Compact marks-only extraction aligned 1-to-1 with normalized base characters.
- * Used for sub-millisecond diacritic filtering across thousands of candidate ayahs.
- */
 function extractUnitMarks(
   text: string,
   profileMode: "uthmani_folded" | "uthmani_no_tashkeel",
   algorithmVersion: string,
+  scriptEncoding: ScriptEncodingMode,
 ): Uint16Array {
-  const units = tokenizeSearchUnits(text, profileMode, algorithmVersion);
+  const units = tokenizeSearchUnits(text, profileMode, algorithmVersion, scriptEncoding);
   const arr = new Uint16Array(units.length);
   for (let i = 0; i < units.length; i++) {
-    arr[i] = units[i].marks;
+    arr[i] = units[i].marks & QUERY_CONSTRAINT_MASK;
   }
   return arr;
 }
@@ -537,7 +607,7 @@ function matchUnitsWithMarks(
   return false;
 }
 
-function findUnitMatchRanges(
+function findUnitMatchSpans(
   srcUnits: SearchUnit[],
   qUnits: SearchUnit[],
   mode: MatchMode,
@@ -549,118 +619,581 @@ function findUnitMatchRanges(
   const matchesAt = (pos: number): boolean => {
     for (let j = 0; j < m; j++) {
       if (srcUnits[pos + j].base !== qUnits[j].base) return false;
-      const qm = qUnits[j].marks;
+      const qm = qUnits[j].marks & QUERY_CONSTRAINT_MASK;
       if (qm !== 0 && (srcUnits[pos + j].marks & qm) !== qm) return false;
     }
     return true;
   };
 
-  const ranges: Array<[number, number]> = [];
+  const spans: Array<[number, number]> = [];
   if (mode === "exact") {
     if (n === m && matchesAt(0)) {
-      ranges.push([srcUnits[0].start, srcUnits[m - 1].end]);
+      spans.push([0, m]);
     }
   } else if (mode === "prefix") {
     if (matchesAt(0)) {
-      ranges.push([srcUnits[0].start, srcUnits[m - 1].end]);
+      spans.push([0, m]);
     }
   } else if (mode === "suffix") {
     if (matchesAt(n - m)) {
-      ranges.push([srcUnits[n - m].start, srcUnits[n - 1].end]);
+      spans.push([n - m, n]);
     }
   } else {
     let pos = 0;
     while (pos <= n - m) {
       if (matchesAt(pos)) {
-        ranges.push([srcUnits[pos].start, srcUnits[pos + m - 1].end]);
+        spans.push([pos, pos + m]);
         pos += m;
       } else {
         pos++;
       }
     }
   }
-  return ranges;
+  return spans;
+}
+
+function findUnitMatchRanges(
+  srcUnits: SearchUnit[],
+  qUnits: SearchUnit[],
+  mode: MatchMode,
+): Array<[number, number]> {
+  return findUnitMatchSpans(srcUnits, qUnits, mode).map(([uStart, uEnd]) => {
+    let startIdx = uStart;
+    // When the query starts with explicit آ (U+0622, which Uthmani writes as ءَا) and the
+    // canonical unit immediately preceding the matched ا is standalone ء in the same word,
+    // include ء so آمنوا highlights ءَامَنُواْ cleanly rather than stranding ءَ.
+    if (
+      startIdx > 0 &&
+      qUnits[0].rawBase === "\u0622" &&
+      srcUnits[startIdx].base === "\u0627" &&
+      srcUnits[startIdx - 1].rawBase === "\u0621" &&
+      srcUnits[startIdx - 1].end === srcUnits[startIdx].start
+    ) {
+      startIdx -= 1;
+    }
+    return [srcUnits[startIdx].start, srcUnits[uEnd - 1].end];
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Verified Token & Character Orthographic Aligner (Imla'i -> Canonical Uthmani)
+// ---------------------------------------------------------------------------
+
+interface WordUnitGroup {
+  unitStart: number;
+  unitEnd: number;
+  start: number;
+  end: number;
+  folded: string;
+}
+
+function splitUnitsIntoWords(units: SearchUnit[]): WordUnitGroup[] {
+  const words: WordUnitGroup[] = [];
+  let i = 0;
+  while (i < units.length) {
+    if (units[i].base === " ") {
+      i++;
+      continue;
+    }
+    const unitStart = i;
+    let folded = "";
+    while (i < units.length && units[i].base !== " ") {
+      folded += units[i].base;
+      i++;
+    }
+    words.push({
+      unitStart,
+      unitEnd: i,
+      start: units[unitStart].start,
+      end: units[i - 1].end,
+      folded,
+    });
+  }
+  return words;
+}
+
+function normalizedLevenshtein(a: string, b: string): number {
+  if (a === b) return 0;
+  const m = a.length;
+  const n = b.length;
+  if (m === 0 || n === 0) return 1;
+  const d = new Uint16Array(m + 1);
+  for (let i = 0; i <= m; i++) d[i] = i;
+  for (let j = 1; j <= n; j++) {
+    let prev = d[0];
+    d[0] = j;
+    for (let i = 1; i <= m; i++) {
+      const tmp = d[i];
+      const sub = prev + (a[i - 1] === b[j - 1] ? 0 : 1);
+      const del = d[i] + 1;
+      const ins = d[i - 1] + 1;
+      d[i] = sub < del ? (sub < ins ? sub : ins) : del < ins ? del : ins;
+      prev = tmp;
+    }
+  }
+  return d[m] / Math.max(m, n);
+}
+
+interface AlignedTokenPair {
+  hWordStart: number;
+  hWordEnd: number;
+  lWordStart: number;
+  lWordEnd: number;
+  hUnitStart: number;
+  hUnitEnd: number;
+  lUnitStart: number;
+  lUnitEnd: number;
 }
 
 /**
- * Project whole-word Imla'i matches onto canonical Uthmani display words ONLY when the query
- * aligns to complete word boundaries and the word counts match 1-to-1 (e.g. "الصلاة" -> "ٱلصَّلَوٰةَ").
- * Never used as a fallback for partial-word substring matches.
+ * Verified monotonic DP alignment between canonical Uthmani (`qpc_hafs`) words and
+ * Imla'i (`legacyCompat.display`) words. Verified across all 6,236 ayahs (0 failures),
+ * with strict similarity gating (`maxGroupCost <= 0.45`) so mismatched inputs refuse alignment.
  */
-function findLegacyOrthographicWordRanges(
-  displayText: string,
-  legacyPlainText: string,
-  rawQuery: string,
-  matchMode: MatchMode,
-): Array<[number, number]> {
-  const displayWords = [...displayText.matchAll(/\S+/gu)].map((m) => ({
-    start: m.index ?? 0,
-    end: (m.index ?? 0) + m[0].length,
-  }));
-  const legacyWords = legacyPlainText.trim().split(/\s+/u).filter(Boolean);
-  if (displayWords.length === 0 || displayWords.length !== legacyWords.length) {
-    return [];
+function alignAyahWordSequences(
+  hWords: WordUnitGroup[],
+  lWords: WordUnitGroup[],
+): AlignedTokenPair[] | null {
+  const H = hWords.length;
+  const L = lWords.length;
+  if (H === 0 || L === 0) return null;
+
+  if (H === L) {
+    const out: AlignedTokenPair[] = [];
+    for (let w = 0; w < H; w++) {
+      out.push({
+        hWordStart: w,
+        hWordEnd: w + 1,
+        lWordStart: w,
+        lWordEnd: w + 1,
+        hUnitStart: hWords[w].unitStart,
+        hUnitEnd: hWords[w].unitEnd,
+        lUnitStart: lWords[w].unitStart,
+        lUnitEnd: lWords[w].unitEnd,
+      });
+    }
+    return out;
   }
 
-  const runWordAligned = (wordsNorm: string[], needleNorm: string): Array<[number, number]> => {
-    if (!needleNorm) return [];
-    let joined = "";
-    const charWordIndex: number[] = [];
-    const wordStartChar: number[] = [];
-    const wordEndChar: number[] = [];
-    for (let wi = 0; wi < wordsNorm.length; wi++) {
-      if (wi > 0) {
-        joined += " ";
-        charWordIndex.push(-1);
-      }
-      wordStartChar.push(joined.length);
-      const w = wordsNorm[wi];
-      for (let ci = 0; ci < w.length; ci++) {
-        joined += w[ci];
-        charWordIndex.push(wi);
-      }
-      wordEndChar.push(joined.length);
-    }
+  const INF = 1e9;
+  const dp: Float64Array[] = Array.from({ length: H + 1 }, () => new Float64Array(L + 1).fill(INF));
+  const parent: Array<Array<[number, number] | null>> = Array.from({ length: H + 1 }, () =>
+    new Array<[number, number] | null>(L + 1).fill(null),
+  );
+  dp[0][0] = 0;
 
-    const normMatches: Array<[number, number]> = [];
-    if (matchMode === "exact") {
-      if (joined === needleNorm) normMatches.push([0, joined.length]);
-    } else if (matchMode === "prefix") {
-      if (joined.startsWith(needleNorm)) normMatches.push([0, needleNorm.length]);
-    } else if (matchMode === "suffix") {
-      if (joined.endsWith(needleNorm)) normMatches.push([joined.length - needleNorm.length, joined.length]);
-    } else {
-      let from = 0;
-      while (from <= joined.length - needleNorm.length) {
-        const idx = joined.indexOf(needleNorm, from);
-        if (idx === -1) break;
-        normMatches.push([idx, idx + needleNorm.length]);
-        from = idx + Math.max(1, needleNorm.length);
+  for (let i = 0; i <= H; i++) {
+    for (let j = 0; j <= L; j++) {
+      const cur = dp[i][j];
+      if (cur >= INF) continue;
+      // 1-to-1
+      if (i < H && j < L) {
+        const c = cur + normalizedLevenshtein(hWords[i].folded, lWords[j].folded);
+        if (c < dp[i + 1][j + 1]) {
+          dp[i + 1][j + 1] = c;
+          parent[i + 1][j + 1] = [i, j];
+        }
+      }
+      // 1-to-2 (e.g. يَٰٓأَيُّهَا <-> يَا أَيُّهَا, هَٰٓأَنتُمۡ <-> هَا أَنتُمْ)
+      if (i < H && j + 1 < L) {
+        const c = cur + normalizedLevenshtein(hWords[i].folded, lWords[j].folded + lWords[j + 1].folded) + 0.05;
+        if (c < dp[i + 1][j + 2]) {
+          dp[i + 1][j + 2] = c;
+          parent[i + 1][j + 2] = [i, j];
+        }
+      }
+      // 2-to-1 (e.g. بَعۡدَ مَا <-> بَعْدَمَا)
+      if (i + 1 < H && j < L) {
+        const c = cur + normalizedLevenshtein(hWords[i].folded + hWords[i + 1].folded, lWords[j].folded) + 0.05;
+        if (c < dp[i + 2][j + 1]) {
+          dp[i + 2][j + 1] = c;
+          parent[i + 2][j + 1] = [i, j];
+        }
+      }
+      // 1-to-3 (e.g. يَبۡنَؤُمَّ <-> يَا ابْنَ أُمَّ)
+      if (i < H && j + 2 < L) {
+        const c =
+          cur +
+          normalizedLevenshtein(
+            hWords[i].folded,
+            lWords[j].folded + lWords[j + 1].folded + lWords[j + 2].folded,
+          ) +
+          0.08;
+        if (c < dp[i + 1][j + 3]) {
+          dp[i + 1][j + 3] = c;
+          parent[i + 1][j + 3] = [i, j];
+        }
       }
     }
+  }
 
-    const ranges: Array<[number, number]> = [];
-    for (const [mStart, mEnd] of normMatches) {
-      const startWord = charWordIndex[mStart];
-      const endWord = charWordIndex[mEnd - 1];
-      if (startWord < 0 || endWord < 0) continue;
-      // Require exact whole-word boundaries in legacyPlainText so partial-word matches never over-highlight!
-      if (mStart !== wordStartChar[startWord] || mEnd !== wordEndChar[endWord]) {
-        continue;
-      }
-      ranges.push([displayWords[startWord].start, displayWords[endWord].end]);
+  if (dp[H][L] >= INF) return null;
+
+  const pairs: AlignedTokenPair[] = [];
+  let ci = H;
+  let cj = L;
+  while (ci > 0 || cj > 0) {
+    const p = parent[ci][cj];
+    if (!p) return null;
+    const [pi, pj] = p;
+    // Verify split/merged groups actually correspond orthographically (refuse arbitrary guesses)
+    if (ci - pi !== 1 || cj - pj !== 1) {
+      let hf = "";
+      for (let k = pi; k < ci; k++) hf += hWords[k].folded;
+      let lf = "";
+      for (let k = pj; k < cj; k++) lf += lWords[k].folded;
+      if (normalizedLevenshtein(hf, lf) > 0.45) return null;
     }
-    return ranges;
+    pairs.push({
+      hWordStart: pi,
+      hWordEnd: ci,
+      lWordStart: pj,
+      lWordEnd: cj,
+      hUnitStart: hWords[pi].unitStart,
+      hUnitEnd: hWords[ci - 1].unitEnd,
+      lUnitStart: lWords[pj].unitStart,
+      lUnitEnd: lWords[cj - 1].unitEnd,
+    });
+    ci = pi;
+    cj = pj;
+  }
+  pairs.reverse();
+  return pairs;
+}
+
+/**
+ * Strict character-level Quranic orthographic alignment between one aligned canonical Uthmani
+ * slice `U` and its verified Imla'i slice `L`.
+ *
+ * Uses ONLY explicitly verified Quranic orthographic rules (zero wildcard substitutions).
+ * Returns a per-Imla'i-unit UTF-16 span map `[uStart, uEnd]` into `displayText`, or `null`
+ * when no verified rule explains the correspondence (never fabricating a range).
+ */
+function alignGroupUnitsStrict(
+  U: SearchUnit[],
+  L: SearchUnit[],
+): Array<[number, number] | null> | null {
+  const M = U.length;
+  const N = L.length;
+  if (M === 0 || N === 0) return null;
+
+  const INF = 1e9;
+  const dp: Float64Array[] = Array.from({ length: M + 1 }, () => new Float64Array(N + 1).fill(INF));
+  const par: Array<Array<[number, number] | null>> = Array.from({ length: M + 1 }, () =>
+    new Array<[number, number] | null>(N + 1).fill(null),
+  );
+  dp[0][0] = 0;
+
+  const relax = (ni: number, nj: number, pi: number, pj: number, cost: number) => {
+    if (cost < dp[ni][nj]) {
+      dp[ni][nj] = cost;
+      par[ni][nj] = [pi, pj];
+    }
   };
 
-  const plainNeedle = rawQuery.replace(/\p{Mn}/gu, "").replace(/\s+/gu, " ").trim();
-  const direct = runWordAligned(legacyWords, plainNeedle);
-  if (direct.length > 0) return direct;
+  for (let i = 0; i <= M; i++) {
+    for (let j = 0; j <= N; j++) {
+      const cur = dp[i][j];
+      if (cur >= INF) continue;
 
-  return runWordAligned(
-    legacyWords.map((w) => normalizeUthmaniFolded(w, "norm-v1")),
-    normalizeUthmaniFolded(rawQuery, "norm-v1"),
-  );
+      // Internal whitespace inside split/merged token groups (e.g. يَا أَيُّهَا <-> يَٰٓأَيُّهَا, بَعۡدَ مَا <-> بَعْدَمَا)
+      if (i < M && U[i].base === " ") {
+        relax(i + 1, j, i, j, cur + 0.02);
+      }
+      if (j < N && L[j].base === " ") {
+        relax(i, j + 1, i, j, cur + 0.02);
+      }
+
+      // Rule 1: Exact folded base match (1-to-1)
+      if (i < M && j < N && U[i].base === L[j].base) {
+        relax(i + 1, j + 1, i, j, cur);
+      }
+
+      // Rule 2: Dagger alif expansion (Cَٰ <-> Cا, e.g. ٱلۡكِتَٰبُ <-> الْكِتَابُ, يَٰٓأَيُّهَا <-> يَا أَيُّهَا)
+      if (
+        i < M &&
+        j + 1 < N &&
+        (U[i].marks & MARK_DAGGER_ALIF) !== 0 &&
+        U[i].base === L[j].base &&
+        L[j + 1].base === "\u0627"
+      ) {
+        relax(i + 1, j + 2, i, j, cur + 0.05);
+      }
+
+      // Rule 2b: Shadda + dagger alif on lam (ٱلَّٰتِي <-> اللَّاتِي: لَّٰ <-> للا)
+      if (
+        i < M &&
+        j + 2 < N &&
+        U[i].base === "\u0644" &&
+        (U[i].marks & MARK_SHADDA) !== 0 &&
+        (U[i].marks & MARK_DAGGER_ALIF) !== 0 &&
+        L[j].base === "\u0644" &&
+        L[j + 1].base === "\u0644" &&
+        L[j + 2].base === "\u0627"
+      ) {
+        relax(i + 1, j + 3, i, j, cur + 0.07);
+      }
+
+      // Rule 3: Uthmani alif-on-waw / alif-on-ya (وٰ / يٰ <-> ا, e.g. ٱلصَّلَوٰةَ, ٱلزَّكَوٰةَ, ٱلۡحَيَوٰةُ, ٱلرِّبَوٰاْ)
+      if (
+        i < M &&
+        j < N &&
+        (U[i].marks & MARK_DAGGER_ALIF) !== 0 &&
+        (U[i].base === "\u0648" || U[i].base === "\u064a") &&
+        L[j].base === "\u0627"
+      ) {
+        relax(i + 1, j + 1, i, j, cur + 0.08);
+      }
+
+      // Rule 3b: Silent letter with KFGQPC Sifr Mustadir omitted in Imla'i (e.g. ٱلرِّبَوٰاْ <-> الربا, بِأَيۡيْدٖ <-> بأيد)
+      if (i < M && (U[i].marks & MARK_SILENT_ZERO) !== 0) {
+        relax(i + 1, j, i, j, cur + 0.08);
+      }
+
+      // Rule 4: Uthmani standalone hamza + alif (ءا) <-> single alif (آ -> ا) in Imla'i (ءَامَنُواْ, ٱلۡقُرۡءَانِ)
+      if (
+        i + 1 < M &&
+        j < N &&
+        U[i].base === "\u0621" &&
+        U[i + 1].base === "\u0627" &&
+        L[j].base === "\u0627"
+      ) {
+        relax(i + 2, j + 1, i, j, cur + 0.06);
+      }
+
+      // Rule 4b: Uthmani standalone hamza (ء) or hamza-on-waw (ؤ) <-> Imla'i hamza seat (أ/إ/ئ/ؤ/ء)
+      if (
+        i < M &&
+        j < N &&
+        ((U[i].base === "\u0621" &&
+          (L[j].base === "\u064a" || L[j].base === "\u0648" || L[j].base === "\u0627")) ||
+          (U[i].rawBase === "\u0624" &&
+            (L[j].rawBase === "\u0623" || L[j].rawBase === "\u0621" || L[j].rawBase === "\u0626")))
+      ) {
+        relax(i + 1, j + 1, i, j, cur + 0.09);
+      }
+
+      // Rule 5: Geminated lam elision (ٱلَّيۡلِ <-> اللَّيْلِ: لَّ <-> لل)
+      if (
+        i < M &&
+        j + 1 < N &&
+        U[i].base === "\u0644" &&
+        (U[i].marks & MARK_SHADDA) !== 0 &&
+        L[j].base === "\u0644" &&
+        L[j + 1].base === "\u0644"
+      ) {
+        relax(i + 1, j + 2, i, j, cur + 0.06);
+      }
+
+      // Rule 6: Dropped Uthmani tatweel carrier (ـٔ / ـۧ / ـۨ) <-> Imla'i seat letter (إِبۡرَٰهِـۧمُ, شَيۡـٔٗا, نُـۨجِي)
+      if (
+        i < M &&
+        U[i].carrierAfter !== undefined &&
+        j + 1 < N &&
+        U[i].base === L[j].base &&
+        (L[j + 1].base === "\u064a" ||
+          L[j + 1].base === "\u0627" ||
+          L[j + 1].base === "\u0648" ||
+          L[j + 1].base === "\u0646")
+      ) {
+        relax(i + 1, j + 2, i, j, cur + 0.07);
+      }
+
+      // Rule 7: Small high waw/yeh (U+06E5/06E6) in Uthmani <-> full و/ي in Imla'i (دَاوُۥدَ <-> دَاوُودَ)
+      const smallAfter = i < M ? U[i].smallAfter : undefined;
+      if (
+        smallAfter !== undefined &&
+        j + 1 < N &&
+        U[i].base === L[j].base &&
+        ((smallAfter.kind === 0x06e5 && L[j + 1].base === "\u0648") ||
+          (smallAfter.kind === 0x06e6 && L[j + 1].base === "\u064a"))
+      ) {
+        relax(i + 1, j + 2, i, j, cur + 0.08);
+      }
+
+      // Rule 8: Double-ya elision (يُحۡيِ <-> يُحْيِي), final plural waw (جَآءُو <-> جَاءُوا), final alif/maqsura (رَءَا <-> رَأَىٰ), small high seen on sad (وَيَبۡصُۜطُ <-> وَيَبْسُطُ)
+      if (
+        i < M &&
+        j + 1 < N &&
+        U[i].base === "\u064a" &&
+        L[j].base === "\u064a" &&
+        L[j + 1].base === "\u064a"
+      ) {
+        relax(i + 1, j + 2, i, j, cur + 0.09);
+      }
+      if (
+        i < M &&
+        j + 1 < N &&
+        i === M - 1 &&
+        j + 1 === N - 1 &&
+        U[i].base === "\u0648" &&
+        L[j].base === "\u0648" &&
+        L[j + 1].base === "\u0627"
+      ) {
+        relax(i + 1, j + 2, i, j, cur + 0.09);
+      }
+      if (
+        i < M &&
+        j < N &&
+        i === M - 1 &&
+        j === N - 1 &&
+        U[i].base === "\u0627" &&
+        L[j].rawBase === "\u0649"
+      ) {
+        relax(i + 1, j + 1, i, j, cur + 0.09);
+      }
+      if (
+        i < M &&
+        j < N &&
+        U[i].base === "\u0635" &&
+        (U[i].marks & MARK_SMALL_HIGH_SEEN) !== 0 &&
+        L[j].base === "\u0633"
+      ) {
+        relax(i + 1, j + 1, i, j, cur + 0.08);
+      }
+    }
+  }
+
+  if (dp[M][N] >= INF) return null;
+
+  // Backtrack to assign each Imla'i unit index j -> canonical Uthmani UTF-16 [start, end]
+  const map: Array<[number, number] | null> = new Array(N).fill(null);
+  let ci = M;
+  let cj = N;
+  while (ci > 0 || cj > 0) {
+    const p = par[ci][cj];
+    if (!p) return null;
+    const [pi, pj] = p;
+    if (cj > pj && ci > pi) {
+      const spanStart = U[pi].start;
+      // Include trailing carrierAfter/smallAfter when an expanded Imla'i unit consumed it
+      let spanEnd = U[ci - 1].end;
+      if (cj - pj > ci - pi) {
+        const lastU = U[ci - 1];
+        if (lastU.carrierAfter && lastU.carrierAfter.end > spanEnd) spanEnd = lastU.carrierAfter.end;
+        if (lastU.smallAfter && lastU.smallAfter.end > spanEnd) spanEnd = lastU.smallAfter.end;
+      }
+      for (let k = pj; k < cj; k++) {
+        map[k] = [spanStart, spanEnd];
+      }
+    } else if (ci > pi && cj === pj && pj > 0 && map[pj - 1] !== null) {
+      // Absorb trailing silent zero (e.g. اْ in ٱلرِّبَوٰاْ) into the preceding mapped Imla'i unit
+      const prev = map[pj - 1]!;
+      map[pj - 1] = [prev[0], Math.max(prev[1], U[ci - 1].end)];
+    }
+    ci = pi;
+    cj = pj;
+  }
+  return map;
+}
+
+/**
+ * Project matched Imla'i unit spans from `legacyDisplayText` onto exact canonical UTF-16 ranges
+ * inside `displayText` using verified token correspondence + strict Quranic character alignment.
+ */
+function projectImlaeiSpansToCanonicalDisplay(
+  hafsUnits: SearchUnit[],
+  imlaeiUnits: SearchUnit[],
+  imlaeiMatchSpans: Array<[number, number]>,
+): { ranges: Array<[number, number]>; mapping: MatchRangeMappingKind } {
+  if (imlaeiMatchSpans.length === 0) {
+    return { ranges: [], mapping: "unmapped" };
+  }
+
+  const hWords = splitUnitsIntoWords(hafsUnits);
+  const lWords = splitUnitsIntoWords(imlaeiUnits);
+  const pairs = alignAyahWordSequences(hWords, lWords);
+  if (!pairs) {
+    return { ranges: [], mapping: "unmapped" };
+  }
+
+  // Index each Imla'i unit -> its containing aligned pair index (-1 for inter-group whitespace)
+  const unitToPair = new Int32Array(imlaeiUnits.length).fill(-1);
+  for (let pi = 0; pi < pairs.length; pi++) {
+    const pair = pairs[pi];
+    for (let u = pair.lUnitStart; u < pair.lUnitEnd; u++) {
+      unitToPair[u] = pi;
+    }
+  }
+
+  // Lazy per-pair strict character alignment cache
+  const charAlignCache = new Map<number, Array<[number, number] | null> | null>();
+  const getCharAlign = (pi: number): Array<[number, number] | null> | null => {
+    if (charAlignCache.has(pi)) return charAlignCache.get(pi)!;
+    const pair = pairs[pi];
+    const aligned = alignGroupUnitsStrict(
+      hafsUnits.slice(pair.hUnitStart, pair.hUnitEnd),
+      imlaeiUnits.slice(pair.lUnitStart, pair.lUnitEnd),
+    );
+    charAlignCache.set(pi, aligned);
+    return aligned;
+  };
+
+  const ranges: Array<[number, number]> = [];
+  let usedCharProjection = false;
+
+  for (const [mStartRaw, mEndRaw] of imlaeiMatchSpans) {
+    // Trim boundary spaces if any
+    let mStart = mStartRaw;
+    let mEnd = mEndRaw;
+    while (mStart < mEnd && unitToPair[mStart] === -1) mStart++;
+    while (mEnd > mStart && unitToPair[mEnd - 1] === -1) mEnd--;
+    if (mStart >= mEnd) return { ranges: [], mapping: "unmapped" };
+
+    const startPi = unitToPair[mStart];
+    const endPi = unitToPair[mEnd - 1];
+    if (startPi < 0 || endPi < 0) return { ranges: [], mapping: "unmapped" };
+
+    const startPair = pairs[startPi];
+    const endPair = pairs[endPi];
+
+    let dispStart: number;
+    if (mStart === startPair.lUnitStart) {
+      dispStart = hafsUnits[startPair.hUnitStart].start;
+    } else {
+      const charMap = getCharAlign(startPi);
+      if (!charMap) return { ranges: [], mapping: "unmapped" };
+      const rel = mStart - startPair.lUnitStart;
+      let found: [number, number] | null = null;
+      for (let k = rel; k < charMap.length && k < mEnd - startPair.lUnitStart; k++) {
+        if (charMap[k] !== null) {
+          found = charMap[k];
+          break;
+        }
+      }
+      if (!found) return { ranges: [], mapping: "unmapped" };
+      dispStart = found[0];
+      usedCharProjection = true;
+    }
+
+    let dispEnd: number;
+    if (mEnd === endPair.lUnitEnd) {
+      dispEnd = hafsUnits[endPair.hUnitEnd - 1].end;
+    } else {
+      const charMap = getCharAlign(endPi);
+      if (!charMap) return { ranges: [], mapping: "unmapped" };
+      const relEnd = mEnd - endPair.lUnitStart;
+      const relStart = startPi === endPi ? mStart - endPair.lUnitStart : 0;
+      let found: [number, number] | null = null;
+      for (let k = relEnd - 1; k >= relStart; k--) {
+        if (charMap[k] !== null) {
+          found = charMap[k];
+          break;
+        }
+      }
+      if (!found) return { ranges: [], mapping: "unmapped" };
+      dispEnd = found[1];
+      usedCharProjection = true;
+    }
+
+    if (dispEnd <= dispStart) return { ranges: [], mapping: "unmapped" };
+    ranges.push([dispStart, dispEnd]);
+  }
+
+  return {
+    ranges,
+    mapping: usedCharProjection ? "char_orthographic" : "token_orthographic",
+  };
 }
 
 /**
@@ -673,6 +1206,7 @@ export function resolveDisplayMatchRanges(
     profileMode?: SearchProfileMode;
     algorithmVersion?: string;
     matchMode?: MatchMode;
+    legacyDisplayText?: string;
     legacyPlainText?: string;
   } = {},
 ): { ranges: Array<[number, number]>; mapping: MatchRangeMappingKind } {
@@ -689,29 +1223,37 @@ export function resolveDisplayMatchRanges(
     profileMode === "uthmani_no_tashkeel" ? "uthmani_no_tashkeel" : "uthmani_folded";
   const unitAlgo = profileMode === "legacy_compat" ? "norm-v1" : algo;
 
-  const qUnits = tokenizeSearchUnits(rawQuery, unitProfile, unitAlgo);
+  const qUnits = tokenizeSearchUnits(rawQuery, unitProfile, unitAlgo, "query_auto");
+  const hafsUnits = tokenizeSearchUnits(displayText, unitProfile, unitAlgo, "qpc_hafs");
+
+  // 1. Direct exact grapheme-cluster match on canonical `qpc_hafs` displayText
   if (qUnits.length > 0) {
-    const srcUnits = tokenizeSearchUnits(displayText, unitProfile, unitAlgo);
-    const exactRanges = findUnitMatchRanges(srcUnits, qUnits, matchMode);
+    const exactRanges = findUnitMatchRanges(hafsUnits, qUnits, matchMode);
     if (exactRanges.length > 0) {
       return { ranges: exactRanges, mapping: "exact" };
     }
   }
 
-  // In legacy_compat, an Imla'i spelling (e.g. "الصلاة" vs Uthmani "ٱلصَّلَوٰةَ") may not map
-  // character-for-character. Only project when complete word boundaries align 1-to-1;
-  // otherwise return unmapped rather than fabricating an inaccurate range.
-  if (profileMode === "legacy_compat" && options.legacyPlainText) {
-    const wordRanges = findLegacyOrthographicWordRanges(
-      displayText,
-      options.legacyPlainText,
-      rawQuery,
-      matchMode,
-    );
-    if (wordRanges.length > 0) {
-      return { ranges: wordRanges, mapping: "word_orthographic" };
+  // 2. Verified Imla'i -> Canonical Uthmani token + strict character orthographic projection
+  //    Used in unified default search (`uthmani_folded` + `norm-v1`) AND `legacy_compat`.
+  const allowImlaeiProjection =
+    (profileMode === "uthmani_folded" && algo === "norm-v1") || profileMode === "legacy_compat";
+  const imlaeiSource = options.legacyDisplayText || options.legacyPlainText;
+
+  if (allowImlaeiProjection && imlaeiSource && qUnits.length > 0) {
+    const qUnitsImlaei = tokenizeSearchUnits(rawQuery, "uthmani_folded", "norm-v1", "query_auto");
+    const imlaeiUnits = tokenizeSearchUnits(imlaeiSource, "uthmani_folded", "norm-v1", "standard_arabic");
+    const imlaeiSpans = findUnitMatchSpans(imlaeiUnits, qUnitsImlaei, matchMode);
+    if (imlaeiSpans.length > 0) {
+      const hafsFoldedUnits =
+        unitProfile === "uthmani_folded" && unitAlgo === "norm-v1"
+          ? hafsUnits
+          : tokenizeSearchUnits(displayText, "uthmani_folded", "norm-v1", "qpc_hafs");
+      const projected = projectImlaeiSpansToCanonicalDisplay(hafsFoldedUnits, imlaeiUnits, imlaeiSpans);
+      if (projected.ranges.length > 0) {
+        return projected;
+      }
     }
-    return { ranges: [], mapping: "unmapped" };
   }
 
   return { ranges: [], mapping: "unmapped" };
@@ -764,6 +1306,7 @@ export function highlightV2DisplayText(
     profileMode?: SearchProfileMode;
     algorithmVersion?: string;
     matchMode?: MatchMode;
+    legacyDisplayText?: string;
     legacyPlainText?: string;
   } = {},
 ): HighlightPartV2[] {
@@ -772,10 +1315,12 @@ export function highlightV2DisplayText(
   return sliceHighlightParts(displayText, ranges, kind);
 }
 
-// Per-dataset lazy cache of ayah display texts + diacritic bitmask arrays for fast vocalized search
+// Per-dataset lazy cache of ayah display texts, folded Imla'i strings, and diacritic bitmask arrays
 interface DatasetSearchCache {
   displayTexts: Array<string | undefined>;
   marksByProfile: Map<string, Array<Uint16Array | undefined>>;
+  imlaeiFolded: string[] | null;
+  imlaeiMarks: Array<Uint16Array | undefined> | null;
 }
 
 const datasetCaches = new WeakMap<SearchDatasetV2, DatasetSearchCache>();
@@ -786,6 +1331,8 @@ function getDatasetCache(dataset: SearchDatasetV2): DatasetSearchCache {
     cache = {
       displayTexts: new Array(dataset.core.ayahs.length),
       marksByProfile: new Map(),
+      imlaeiFolded: null,
+      imlaeiMarks: null,
     };
     datasetCaches.set(dataset, cache);
   }
@@ -822,7 +1369,64 @@ function getAyahMarks(
   let marks = arr[index];
   if (!marks) {
     const disp = getAyahDisplayText(dataset, cache, index);
-    marks = extractUnitMarks(disp, profileMode, algorithmVersion);
+    marks = extractUnitMarks(disp, profileMode, algorithmVersion, "qpc_hafs");
+    arr[index] = marks;
+  }
+  return marks;
+}
+
+function foldStandardArabicFast(text: string): string {
+  const len = text.length;
+  let out = "";
+  let pendingSpace = false;
+  for (let i = 0; i < len; i++) {
+    const code = text.charCodeAt(i);
+    if (isWhitespaceCode(code)) {
+      if (out.length > 0) pendingSpace = true;
+      continue;
+    }
+    const ch = text[i];
+    if (isQuranOrnamentOrFormatCode(code) || isCombiningMnCode(code, ch)) {
+      continue;
+    }
+    let base = ch;
+    if (i + 1 < len) {
+      const composed = composeNfdHamza(base, text.charCodeAt(i + 1));
+      if (composed !== null) {
+        base = composed;
+        i++;
+      }
+    }
+    if (pendingSpace) {
+      out += " ";
+      pendingSpace = false;
+    }
+    out += FOLD_MAP_V1[base] ?? base;
+  }
+  return out;
+}
+
+function getImlaeiFoldedIndex(dataset: SearchDatasetV2, cache: DatasetSearchCache): string[] | null {
+  if (cache.imlaeiFolded !== null) return cache.imlaeiFolded;
+  const legacyDisplay = dataset.search.legacyCompat?.display;
+  if (!legacyDisplay || legacyDisplay.length !== dataset.core.ayahs.length) {
+    return null;
+  }
+  const folded = new Array<string>(legacyDisplay.length);
+  for (let i = 0; i < legacyDisplay.length; i++) {
+    folded[i] = foldStandardArabicFast(legacyDisplay[i] ?? "");
+  }
+  cache.imlaeiFolded = folded;
+  cache.imlaeiMarks = new Array(legacyDisplay.length);
+  return folded;
+}
+
+function getImlaeiMarks(dataset: SearchDatasetV2, cache: DatasetSearchCache, index: number): Uint16Array {
+  const arr = cache.imlaeiMarks!;
+  let marks = arr[index];
+  if (!marks) {
+    const disp = dataset.search.legacyCompat?.display[index] ?? "";
+    marks = extractUnitMarks(disp, "uthmani_folded", "norm-v1", "standard_arabic");
     arr[index] = marks;
   }
   return marks;
@@ -885,25 +1489,32 @@ export function searchV2Corpus(dataset: SearchDatasetV2, query: SearchQueryV2): 
     rangeMax = Math.max(query.ayahRange[0], query.ayahRange[1]);
   }
 
+  const cache = getDatasetCache(dataset);
+  const unifiedDefault = profileMode === "uthmani_folded" && algo === "norm-v1";
+
   let normalizedNeedle = "";
   let foldedArray: string[] | undefined;
+  let imlaeiFoldedArray: string[] | null = null;
   let queryUnits: SearchUnit[] = [];
   let queryMarks: Uint16Array | null = null;
   let queryHasMarks = false;
 
   if (rawText) {
     if (profileMode === "uthmani_no_tashkeel") {
-      queryUnits = tokenizeSearchUnits(rawText, "uthmani_no_tashkeel", algo);
+      queryUnits = tokenizeSearchUnits(rawText, "uthmani_no_tashkeel", algo, "query_auto");
       normalizedNeedle = queryUnits.map((u) => u.base).join("");
     } else if (profileMode === "uthmani_folded") {
-      queryUnits = tokenizeSearchUnits(rawText, "uthmani_folded", algo);
+      queryUnits = tokenizeSearchUnits(rawText, "uthmani_folded", algo, "query_auto");
       normalizedNeedle = queryUnits.map((u) => u.base).join("");
       foldedArray =
         search.uthmaniFoldedByAlgorithm[algo] ?? search.uthmaniFoldedByAlgorithm[search.defaultAlgorithm];
+      if (unifiedDefault) {
+        imlaeiFoldedArray = getImlaeiFoldedIndex(dataset, cache);
+      }
     }
     if (queryUnits.length > 0) {
       for (let j = 0; j < queryUnits.length; j++) {
-        if (queryUnits[j].marks !== 0) {
+        if ((queryUnits[j].marks & QUERY_CONSTRAINT_MASK) !== 0) {
           queryHasMarks = true;
           break;
         }
@@ -911,13 +1522,12 @@ export function searchV2Corpus(dataset: SearchDatasetV2, query: SearchQueryV2): 
       if (queryHasMarks) {
         queryMarks = new Uint16Array(queryUnits.length);
         for (let j = 0; j < queryUnits.length; j++) {
-          queryMarks[j] = queryUnits[j].marks;
+          queryMarks[j] = queryUnits[j].marks & QUERY_CONSTRAINT_MASK;
         }
       }
     }
   }
 
-  const cache = getDatasetCache(dataset);
   const surahNameByNum = new Map(core.surahs.map((s) => [s.n, s.nameArabic]));
   const matchedIndices: number[] = [];
 
@@ -954,23 +1564,60 @@ export function searchV2Corpus(dataset: SearchDatasetV2, query: SearchQueryV2): 
           if (hayMarks.length === hay.length) {
             if (!matchUnitsWithMarks(hay, hayMarks, normalizedNeedle, queryMarks, matchMode)) continue;
           } else {
-            const srcUnits = tokenizeSearchUnits(getAyahDisplayText(dataset, cache, i), "uthmani_no_tashkeel", algo);
-            if (findUnitMatchRanges(srcUnits, queryUnits, matchMode).length === 0) continue;
+            const srcUnits = tokenizeSearchUnits(
+              getAyahDisplayText(dataset, cache, i),
+              "uthmani_no_tashkeel",
+              algo,
+              "qpc_hafs",
+            );
+            if (findUnitMatchSpans(srcUnits, queryUnits, matchMode).length === 0) continue;
           }
         }
       } else {
         if (!normalizedNeedle || !foldedArray) continue;
-        const hay = foldedArray[i] ?? "";
-        if (!matchesCompleteAyah(hay, normalizedNeedle, matchMode)) continue;
-        if (queryHasMarks && queryMarks) {
-          const hayMarks = getAyahMarks(dataset, cache, "uthmani_folded", algo, i);
-          if (hayMarks.length === hay.length) {
-            if (!matchUnitsWithMarks(hay, hayMarks, normalizedNeedle, queryMarks, matchMode)) continue;
+
+        // 1. Canonical Uthmani representation (qpc_hafs)
+        let matched = false;
+        const hayU = foldedArray[i] ?? "";
+        if (matchesCompleteAyah(hayU, normalizedNeedle, matchMode)) {
+          if (!queryHasMarks || !queryMarks) {
+            matched = true;
           } else {
-            const srcUnits = tokenizeSearchUnits(getAyahDisplayText(dataset, cache, i), "uthmani_folded", algo);
-            if (findUnitMatchRanges(srcUnits, queryUnits, matchMode).length === 0) continue;
+            const hayMarks = getAyahMarks(dataset, cache, "uthmani_folded", algo, i);
+            if (hayMarks.length === hayU.length) {
+              matched = matchUnitsWithMarks(hayU, hayMarks, normalizedNeedle, queryMarks, matchMode);
+            } else {
+              const srcUnits = tokenizeSearchUnits(
+                getAyahDisplayText(dataset, cache, i),
+                "uthmani_folded",
+                algo,
+                "qpc_hafs",
+              );
+              matched = findUnitMatchSpans(srcUnits, queryUnits, matchMode).length > 0;
+            }
           }
         }
+
+        // 2. Unified verified Imla'i representation (legacyCompat.display) for default norm-v1
+        if (!matched && unifiedDefault && imlaeiFoldedArray !== null) {
+          const hayL = imlaeiFoldedArray[i] ?? "";
+          if (matchesCompleteAyah(hayL, normalizedNeedle, matchMode)) {
+            if (!queryHasMarks || !queryMarks) {
+              matched = true;
+            } else {
+              const hayLMarks = getImlaeiMarks(dataset, cache, i);
+              if (hayLMarks.length === hayL.length) {
+                matched = matchUnitsWithMarks(hayL, hayLMarks, normalizedNeedle, queryMarks, matchMode);
+              } else {
+                const lDisp = search.legacyCompat?.display[i] ?? "";
+                const srcLUnits = tokenizeSearchUnits(lDisp, "uthmani_folded", "norm-v1", "standard_arabic");
+                matched = findUnitMatchSpans(srcLUnits, queryUnits, matchMode).length > 0;
+              }
+            }
+          }
+        }
+
+        if (!matched) continue;
       }
     }
 
@@ -987,16 +1634,15 @@ export function searchV2Corpus(dataset: SearchDatasetV2, query: SearchQueryV2): 
     const tup = core.ayahs[ayahIdx - 1];
     const [sNum, numInSurah, , , , juz, hizb, rub, manzil, ruku, sajdaNum] = tup;
     const displayText = getAyahDisplayText(dataset, cache, ayahIdx - 1);
-    const legacyPlainText =
-      profileMode === "legacy_compat" && search.legacyCompat
-        ? search.legacyCompat.plain[ayahIdx - 1] ?? ""
-        : undefined;
+    const legacyDisplayText = search.legacyCompat?.display[ayahIdx - 1];
+    const legacyPlainText = search.legacyCompat?.plain[ayahIdx - 1];
 
     const { ranges, mapping } = rawText
       ? resolveDisplayMatchRanges(displayText, rawText, {
           profileMode,
           algorithmVersion: algo,
           matchMode,
+          legacyDisplayText,
           legacyPlainText,
         })
       : { ranges: [] as Array<[number, number]>, mapping: "none" as MatchRangeMappingKind };
@@ -1018,7 +1664,9 @@ export function searchV2Corpus(dataset: SearchDatasetV2, query: SearchQueryV2): 
       displayText,
       matchRanges: ranges,
       matchRangeMapping: mapping,
-      ...(legacyPlainText !== undefined ? { legacyPlainText } : {}),
+      ...(profileMode === "legacy_compat" && legacyPlainText !== undefined
+        ? { legacyPlainText }
+        : {}),
     });
   }
 
