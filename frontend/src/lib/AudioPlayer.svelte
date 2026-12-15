@@ -44,9 +44,19 @@
     isRadio ? "بث مباشر" : isVerse ? "تلاوة مسجلة" : "",
   );
   let testing = $state(false);
+  const hasVisiblePlayer = $derived(Boolean($playback.key && $playback.key !== "tone"));
+  $effect(() => {
+    if (typeof document !== "undefined") {
+      document.documentElement.classList.toggle("has-player", hasVisiblePlayer);
+    }
+  });
   onMount(() => {
     testing = sessionStorage.getItem("fathaker-audio-test") === "1";
-    return attach(element);
+    const detach = attach(element);
+    return () => {
+      document.documentElement.classList.remove("has-player");
+      detach();
+    };
   });
 </script>
 

@@ -183,8 +183,8 @@ function setupNative(t, { windowSize = NATIVE_QUEUE_WINDOW, refillThreshold = 10
   };
 }
 
-test("native controller windows full-Quran verse queues and refills as playback advances", async (t) => {
-  const { controller, calls, state, emit } = setupNative(t, { windowSize: 32, refillThreshold: 10 });
+test("native controller eagerly hands off full-Quran verse queues in bounded chunks for autonomous Media3 playback", async (t) => {
+  const { controller, calls, state } = setupNative(t, { windowSize: 512, refillThreshold: 64 });
   await Promise.resolve();
   const fullQuran = Array.from({ length: 6236 }, (_, i) => ({
     key: "verse-" + (i + 1),
@@ -193,28 +193,30 @@ test("native controller windows full-Quran verse queues and refills as playback 
     url: "https://cdn.alquran.cloud/media/audio/ayah/ar.alafasy/" + (i + 1),
   }));
   controller.select(fullQuran);
-  await Promise.resolve();
+  // Drain microtask chain as bounded chunks are eagerly handed off to native Media3.
+  for (let i = 0; i < 30; i++) await Promise.resolve();
   const selectCall = calls.find((c) => c.action === "select");
   assert.ok(selectCall);
-  assert.equal(selectCall.tracks.length, 32);
+  assert.equal(selectCall.tracks.length, 512);
   assert.equal(selectCall.tracks[0].key, "verse-1");
-  assert.equal(selectCall.tracks[31].key, "verse-32");
+  assert.equal(selectCall.tracks[511].key, "verse-512");
   assert.equal(state().key, "verse-1");
   assert.equal(state().phase, "playing");
 
-  // Advancing before refill threshold does not append yet.
-  emit({ key: "verse-10", title: "آية 10", mode: "recording", phase: "playing" });
-  await Promise.resolve();
-  assert.equal(calls.filter((c) => c.action === "append").length, 0);
-
-  // Advancing into the refill window appends the next 32 verses seamlessly.
-  emit({ key: "verse-23", title: "آية 23", mode: "recording", phase: "playing" });
-  await Promise.resolve();
   const appends = calls.filter((c) => c.action === "append");
-  assert.equal(appends.length, 1);
-  assert.equal(appends[0].tracks.length, 32);
-  assert.equal(appends[0].tracks[0].key, "verse-33");
-  assert.equal(appends[0].tracks[31].key, "verse-64");
+  const totalHandedOff =
+    selectCall.tracks.length + appends.reduce((acc, c) => acc + c.tracks.length, 0);
+  assert.equal(totalHandedOff, 6236);
+  assert.equal(appends[appends.length - 1].tracks.at(-1).key, "verse-6236");
+
+  // Verify seek, next, and previous native commands forward cleanly.
+  controller.seek(12.5);
+  controller.next();
+  controller.previous();
+  await Promise.resolve();
+  assert.ok(calls.some((c) => c.action === "seek" && c.value === 12.5));
+  assert.ok(calls.some((c) => c.action === "next"));
+  assert.ok(calls.some((c) => c.action === "previous"));
 });
 
 test("native controller ignores superseded rapid ayah selections", async (t) => {

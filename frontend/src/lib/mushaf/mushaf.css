@@ -292,23 +292,26 @@
 
 /* 1421H Madani-inspired architectural Surah cartouche banner */
 .mushaf-v2-madani-cartouche {
+  --cap-h: clamp(42px, 9.5vw, 50px);
+  --cap-w: calc(var(--cap-h) * 64 / 46);
   width: 100%;
+  max-width: 100%;
+  overflow: hidden;
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: var(--cap-w) minmax(0, 1fr) var(--cap-w);
   align-items: stretch;
-  height: clamp(42px, 9.5vw, 50px);
+  height: var(--cap-h);
   color: var(--mushaf-paper-ink);
   direction: rtl;
 }
 
 .mushaf-v2-madani-cartouche.is-compact {
-  height: clamp(38px, 8.6vw, 44px);
+  --cap-h: clamp(38px, 8.6vw, 44px);
 }
 
 .mushaf-v2-cartouche-cap {
-  height: 100%;
-  width: auto;
-  aspect-ratio: 64 / 46;
+  height: var(--cap-h);
+  width: var(--cap-w);
   display: block;
   flex-shrink: 0;
 }

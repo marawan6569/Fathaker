@@ -1,8 +1,8 @@
 import { idle, type PlayerState, type Track } from "./audio.ts";
 import type { NativeAudioPlugin } from "./platform.ts";
 
-export const NATIVE_QUEUE_WINDOW = 32;
-export const NATIVE_QUEUE_REFILL = 10;
+export const NATIVE_QUEUE_WINDOW = 512;
+export const NATIVE_QUEUE_REFILL = 64;
 
 export class AndroidAudioController {
   private plugin: NativeAudioPlugin;
@@ -136,7 +136,41 @@ export class AndroidAudioController {
     for (let i = 0; i < this.queue.length; i++) this.queueIndex.set(this.queue[i].key, i);
     const initial = this.queue.slice(0, this.windowSize);
     this.queuedCount = initial.length;
-    void this.command("select", {tracks: initial}, gen);
+    void this.command("select", {tracks: initial}, gen).then(() => {
+      // Eagerly hand off any remaining tracks immediately so Media3 owns the full queue
+      // independently even if the WebView is suspended or destroyed in the background.
+      if (!this.closed && gen === this.generation && this.queuedCount < this.queue.length) {
+        this.drainQueueToNative(gen);
+      }
+    });
+  }
+  private drainQueueToNative(gen: number) {
+    if (this.appending || this.closed || gen !== this.generation || this.queuedCount >= this.queue.length) return;
+    const next = this.queue.slice(this.queuedCount, this.queuedCount + this.windowSize);
+    if (!next.length) return;
+    const targetCount = this.queuedCount + next.length;
+    this.appending = true;
+    void this.plugin.command({ action: "append", tracks: next }).then(
+      state => {
+        if (this.closed || gen !== this.generation) return;
+        this.queuedCount = targetCount;
+        this.appending = false;
+        this.receive(state);
+        if (this.queuedCount < this.queue.length) this.drainQueueToNative(gen);
+      },
+      () => {
+        if (gen === this.generation) this.appending = false;
+      },
+    );
+  }
+  seek(value: number) {
+    if (Number.isFinite(value)) void this.command("seek", { value: Math.max(0, value) });
+  }
+  next() {
+    void this.command("next");
+  }
+  previous() {
+    void this.command("previous");
   }
   toggle() {
     if (this.missing) return;

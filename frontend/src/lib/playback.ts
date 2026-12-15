@@ -3,7 +3,7 @@ import { AndroidAudioController } from "./nativeAudio";
 import {readable,writable} from "svelte/store";
 import { AudioController,idle,type PlayerState,type Track } from "./audio";
 export const playback=writable<PlayerState>({...idle});
-type Controller = Pick<AudioController, "select" | "toggle" | "stop" | "volume" | "mute" | "dispose">;
+type Controller = Pick<AudioController, "select" | "toggle" | "stop" | "volume" | "mute" | "seek" | "next" | "previous" | "dispose">;
 let engine: Controller | undefined;
 export const phaseLabel: Record<PlayerState["phase"],string>={idle:"",loading:"جارٍ الاتصال",playing:"قيد التشغيل",paused:"متوقف مؤقتاً",buffering:"جارٍ تحميل الصوت",interrupted:"انقطع التشغيل",failed:"تعذر التشغيل",ended:"انتهى التسجيل"};
 export function attach(element:HTMLAudioElement){
@@ -47,6 +47,9 @@ export const testTone=()=>play([{key:"tone",mode:"sample",title:"نغمة تجر
 export const stop=()=>engine?.stop();
 export const volume=(v:number)=>engine?.volume(v);
 export const mute=()=>engine?.mute();
+export const seek=(v:number)=>engine?.seek(v);
+export const nextTrack=()=>engine?.next();
+export const previousTrack=()=>engine?.previous();
 
 export const hasPlayIntent=(s:PlayerState)=>["playing","buffering","loading"].includes(s.phase);
 

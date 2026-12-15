@@ -4,6 +4,7 @@ export type PlayerState = {
   key:string; title:string; mode:Track["mode"]|null; artwork?:string;
   phase:Phase; playing:boolean; volume:number; position:number; duration:number|null;
   availability:"available"|"offline"|"missing"|"unknown"; error:string;
+  queueIndex?:number; queueLength?:number; hasNext?:boolean; hasPrevious?:boolean;
 };
 export const idle: PlayerState = { key:"",title:"",mode:null,phase:"idle",playing:false,volume:.8,position:0,duration:null,availability:"unknown",error:"" };
 export interface Transport extends Pick<HTMLAudioElement,"src"|"currentSrc"|"currentTime"|"duration"|"readyState"|"paused"|"ended"|"error"|"volume"|"loop"|"play"|"pause"|"load"|"removeAttribute"|"addEventListener"|"removeEventListener"> {}
@@ -132,6 +133,8 @@ export class AudioController {
   volume(value:number){if(Number.isFinite(value))this.media.volume=Math.max(0,Math.min(1,value));}
   mute(){if(this.media.volume){this.priorVolume=this.media.volume;this.volume(0);}else this.volume(this.priorVolume);}
   seek(value:number){if(this.track?.mode==="recording" && this.state.duration && Number.isFinite(value))this.media.currentTime=Math.max(0,Math.min(value,this.state.duration));}
+  next(){if(this.index+1<this.tracks.length){this.index++;void this.start();}}
+  previous(){if(this.index>0){this.index--;void this.start();}else if(this.track){this.seek(0);}}
   stop(){this.release();this.tracks=[];this.index=0;this.update({...idle,artwork:undefined,volume:this.media.volume});}
   dispose(){for(const event of this.events)this.media.removeEventListener(event,this.receive);this.stop();}
 }

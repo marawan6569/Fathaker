@@ -1,4 +1,5 @@
 dialog.similar-sheet {
+  margin: auto;
   padding: 0;
   max-width: min(94vw, 700px);
   max-height: 85vh;
@@ -24,6 +25,7 @@ dialog.similar-sheet::backdrop {
 
 dialog.expanded-player {
   width: 100vw;
+  height: 100vh;
   height: 100dvh;
   max-width: none;
   max-height: none;
@@ -332,11 +334,13 @@ dialog.category-sheet .ds-tag-options .ds-chip {
   padding: 0.3rem 0.65rem;
   border-radius: 1rem;
 }
-body:has(#bottom-player) {
+body:has(#bottom-player),
+html.has-player body {
   padding-bottom: 92px;
 }
 @media (max-width: 767.98px) {
-  body:has(#bottom-player) {
+  body:has(#bottom-player),
+  html.has-player body {
     padding-bottom: calc(144px + env(safe-area-inset-bottom));
   }
 }
@@ -351,7 +355,8 @@ body:has(#bottom-player) {
     height: 40px;
     flex: 0 0 40px;
   }
-  body:has(#bottom-player) {
+  body:has(#bottom-player),
+  html.has-player body {
     padding-bottom: calc(74px + env(safe-area-inset-bottom));
   }
 }
@@ -425,22 +430,28 @@ body:has(#bottom-player) {
 .site-header.native .header-inner { min-height:52px; padding-block:4px; }
 .site-header.native .brand-logo img { height:30px; width:auto; }
 html.native-app .theme-toggle { width:48px; height:48px; min-width:48px; min-height:48px; }
+html.native-app #search-text,
+html.native-app input[type="search"],
+html.native-app .mushaf-v2-page-input { min-height: 44px; }
 .mobile-navigation.native {position:fixed; display:flex; inset:auto 0 0; background:var(--color-surface); z-index:25; justify-content:space-around; padding:4px 4px max(env(safe-area-inset-bottom),4px); border-top:1px solid var(--color-border);}
 .mobile-navigation.native a { flex:1; display:flex; flex-direction:column; gap:2px; min-width:0; min-height:52px; font-size:12px; }
 .site-header.native .primary-navigation,.site-header.native .extra-navigation { display:none; }
 html.native-app body {padding-bottom:calc(64px + env(safe-area-inset-bottom));}
-html.native-app body:has(#bottom-player) {padding-bottom:calc(140px + env(safe-area-inset-bottom));}
+html.native-app body:has(#bottom-player),
+html.native-app.has-player body {padding-bottom:calc(140px + env(safe-area-inset-bottom));}
 html.native-app body .bottom-player.ds-player {bottom:calc(66px + env(safe-area-inset-bottom));}
 @media (max-height: 460px) {
   html.native-app body .bottom-player.ds-player {bottom:calc(58px + env(safe-area-inset-bottom));}
-  html.native-app body:has(#bottom-player) {padding-bottom:calc(124px + env(safe-area-inset-bottom));}
+  html.native-app body:has(#bottom-player),
+  html.native-app.has-player body {padding-bottom:calc(124px + env(safe-area-inset-bottom));}
 }
 html.native-app.ime-open .mobile-navigation.native,
 html.native-app.ime-open #bottom-player {
   display: none !important;
 }
 html.native-app.ime-open body,
-html.native-app.ime-open body:has(#bottom-player) {
+html.native-app.ime-open body:has(#bottom-player),
+html.native-app.ime-open.has-player body {
   padding-bottom: 12px;
 }
 
