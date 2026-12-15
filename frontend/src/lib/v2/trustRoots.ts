@@ -13,6 +13,7 @@
 import type { ClientMode } from "./integrity.ts";
 import type { TrustRootKey } from "./signing.ts";
 
+declare const __FATHAKER_CLIENT_MODE__: string | undefined;
 declare const __FATHAKER_V2_TRUST_ROOTS__: TrustRootKey[] | undefined;
 
 /**
@@ -25,23 +26,27 @@ export const PRODUCTION_TRUST_ROOTS: readonly TrustRootKey[] = Object.freeze([])
 /**
  * Private development trust roots (public keys ONLY; private PEMs live strictly outside Git
  * in the private local workstation directory and are never committed or bundled).
+ * Compile-time stripped out of `production` bundles when `__FATHAKER_CLIENT_MODE__ === "production"`.
  */
-export const PRIVATE_DEV_TRUST_ROOTS: readonly TrustRootKey[] = Object.freeze([
-  Object.freeze({
-    keyId: "fathaker-dev-2026-k1",
-    algorithm: "Ed25519" as const,
-    trustDomain: "private_development" as const,
-    publicKeyBase64: "3JH3wUXn+fSDkfTJWdX593cNYm/QHe547jPHpVVVLTg=",
-    status: "active" as const,
-  }),
-  Object.freeze({
-    keyId: "fathaker-dev-2026-k2",
-    algorithm: "Ed25519" as const,
-    trustDomain: "private_development" as const,
-    publicKeyBase64: "rtd5Hie0EdacUFLprTAIHrQm655WSOfcsfsVBhNA+M0=",
-    status: "active" as const,
-  }),
-]);
+export const PRIVATE_DEV_TRUST_ROOTS: readonly TrustRootKey[] =
+  typeof __FATHAKER_CLIENT_MODE__ !== "undefined" && __FATHAKER_CLIENT_MODE__ === "production"
+    ? Object.freeze([])
+    : Object.freeze([
+        Object.freeze({
+          keyId: "fathaker-dev-2026-k1",
+          algorithm: "Ed25519" as const,
+          trustDomain: "private_development" as const,
+          publicKeyBase64: "3JH3wUXn+fSDkfTJWdX593cNYm/QHe547jPHpVVVLTg=",
+          status: "active" as const,
+        }),
+        Object.freeze({
+          keyId: "fathaker-dev-2026-k2",
+          algorithm: "Ed25519" as const,
+          trustDomain: "private_development" as const,
+          publicKeyBase64: "rtd5Hie0EdacUFLprTAIHrQm655WSOfcsfsVBhNA+M0=",
+          status: "active" as const,
+        }),
+      ]);
 
 /**
  * Return the compile-time pinned public trust roots strictly scoped to `clientMode`.

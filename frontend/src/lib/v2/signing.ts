@@ -336,15 +336,23 @@ export async function verifyEd25519Raw(
         : await supportsNativeWebCryptoEd25519();
 
   if (useNative) {
-    const pkCopy = new Uint8Array(publicKeyBytes.byteLength);
-    pkCopy.set(publicKeyBytes);
-    const sigCopy = new Uint8Array(signatureBytes.byteLength);
-    sigCopy.set(signatureBytes);
-    const msgCopy = new Uint8Array(messageBytes.byteLength);
-    msgCopy.set(messageBytes);
-    const key = await crypto.subtle.importKey("raw", pkCopy, { name: "Ed25519" }, false, ["verify"]);
-    const valid = await crypto.subtle.verify("Ed25519", key, sigCopy, msgCopy);
-    return { valid: Boolean(valid), engineUsed: "webcrypto" };
+    try {
+      const pkCopy = new Uint8Array(publicKeyBytes.byteLength);
+      pkCopy.set(publicKeyBytes);
+      const sigCopy = new Uint8Array(signatureBytes.byteLength);
+      sigCopy.set(signatureBytes);
+      const msgCopy = new Uint8Array(messageBytes.byteLength);
+      msgCopy.set(messageBytes);
+      const key = await crypto.subtle.importKey("raw", pkCopy, { name: "Ed25519" }, false, ["verify"]);
+      const valid = await crypto.subtle.verify("Ed25519", key, sigCopy, msgCopy);
+      return { valid: Boolean(valid), engineUsed: "webcrypto" };
+    } catch (err) {
+      if (requested === "auto" && err instanceof DOMException && err.name === "NotSupportedError") {
+        cachedNativeEd25519Support = false;
+      } else {
+        throw err;
+      }
+    }
   }
 
   // Strict RFC 8032 verification (rejects non-canonical / malleable signatures, matches OpenSSL Ed25519)

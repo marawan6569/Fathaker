@@ -27,7 +27,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, sign as cryptoSign } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -35,10 +35,14 @@ import { chromium } from "playwright";
 
 const SITE_DIR =
   process.env.P6B_SITE_DIR ||
-  "/home/marwanmohamed/fathaker-quran-core-discovery-private/phase6a_scratch/product_site";
+  "/home/marwanmohamed/fathaker-quran-core-discovery-private/phase6c_scratch/product_site";
 const SOURCE_REPO_DIR =
   process.env.P6B_REPO_DIR ||
-  "/home/marwanmohamed/fathaker-quran-core-discovery-private/phase5_scratch/published_repo";
+  "/home/marwanmohamed/fathaker-quran-core-discovery-private/phase6c_scratch/published_repo";
+const DEV_SIGNING_KEY_PATH =
+  process.env.DEV_SIGNING_KEY_PATH ||
+  "/home/marwanmohamed/fathaker-quran-core-discovery-private/phase6c_keys/fathaker-dev-2026-k1.private.pem";
+const DEV_SIGNING_KEY_ID = process.env.DEV_SIGNING_KEY_ID || "fathaker-dev-2026-k1";
 const OUT_JSON =
   process.env.P6B_RESULTS_JSON ||
   "/home/marwanmohamed/fathaker-quran-core-discovery-private/analysis/phase6b_reliability_qualification.json";
@@ -70,11 +74,39 @@ function computePackSha256(artifacts) {
   return sha256Hex(Buffer.from(canonicalJsonString(descriptors), "utf8"));
 }
 
+function signDetachedDev(payloadBytes, artifactType, subject) {
+  const privKey = createPrivateKey(fs.readFileSync(DEV_SIGNING_KEY_PATH));
+  const payloadSha256 = sha256Hex(payloadBytes);
+  const header = Buffer.from(
+    `fathaker-sig-v1\nalg=Ed25519\ndomain=private_development\ntype=${artifactType}\nsubject=${subject}\nkeyId=${DEV_SIGNING_KEY_ID}\npayloadSha256=${payloadSha256}\n`,
+    "utf8",
+  );
+  const sig = cryptoSign(null, Buffer.concat([header, payloadBytes]), privKey);
+  return Buffer.from(
+    canonicalJsonString({
+      schema: 2,
+      sigContractVersion: "fathaker-sig-v1",
+      trustDomain: "private_development",
+      artifactType,
+      subject,
+      payloadSha256,
+      signatures: [
+        {
+          algorithm: "Ed25519",
+          keyId: DEV_SIGNING_KEY_ID,
+          signatureBase64: sig.toString("base64"),
+        },
+      ],
+    }),
+    "utf8",
+  );
+}
+
 /**
  * Create an isolated disposable copy of the published v2 repository with:
- * - Original R1 (`2026-12-10-p5-r1`) and R2 (`2026-12-10-p5-r2`) untouched
- * - Synthetic R3 (`2026-12-10-p5-r3`) for 3-release GC + cross-tab lease proof
- * - Synthetic incompatible manifests (`incompatible-schema`, `incompatible-reader-contract`)
+ * - Original signed R1 (`2026-12-10-p5-r1`) and R2 (`2026-12-10-p5-r2`) untouched
+ * - Synthetic signed R3 (`2026-12-10-p5-r3`) for 3-release GC + cross-tab lease proof
+ * - Synthetic signed incompatible manifests (`incompatible-schema`, `incompatible-reader-contract`)
  */
 function buildEphemeralTestRepo() {
   const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), "fathaker-p6b-repo-"));
@@ -85,6 +117,7 @@ function buildEphemeralTestRepo() {
   const r2Manifest = JSON.parse(fs.readFileSync(r2ManifestPath, "utf8"));
   const r3Manifest = structuredClone(r2Manifest);
   r3Manifest.releaseId = "2026-12-10-p5-r3";
+  r3Manifest.releaseSequence = 3;
   const attrPack = r3Manifest.packs.find((p) => p.id === "source-attribution");
   const origAttr = JSON.parse(fs.readFileSync(path.join(tmpRepo, attrPack.artifacts[0].path), "utf8"));
   const r3Attr = structuredClone(origAttr);
@@ -108,21 +141,34 @@ function buildEphemeralTestRepo() {
   const r3ManifestBytes = Buffer.from(canonicalJsonString(r3Manifest), "utf8");
   fs.writeFileSync(path.join(r3Dir, "manifest.json"), r3ManifestBytes);
   fs.writeFileSync(
-    path.join(tmpRepo, "channels/private-dev-r3.json"),
-    JSON.stringify({
+    path.join(r3Dir, "manifest.sig.json"),
+    signDetachedDev(r3ManifestBytes, "manifest", "releases/2026-12-10-p5-r3/manifest.json"),
+  );
+  const r3ChBytes = Buffer.from(
+    canonicalJsonString({
       schema: 2,
       channel: "private-dev-r3",
+      trustDomain: "private_development",
+      channelSequence: 3,
       publicationMode: "private_development",
       activeReleaseId: "2026-12-10-p5-r3",
       previousReleaseId: "2026-12-10-p5-r2",
       manifestPath: "releases/2026-12-10-p5-r3/manifest.json",
       manifestSha256: sha256Hex(r3ManifestBytes),
+      manifestSignaturePath: "releases/2026-12-10-p5-r3/manifest.sig.json",
     }),
+    "utf8",
+  );
+  fs.writeFileSync(path.join(tmpRepo, "channels/private-dev-r3.json"), r3ChBytes);
+  fs.writeFileSync(
+    path.join(tmpRepo, "channels/private-dev-r3.sig.json"),
+    signDetachedDev(r3ChBytes, "channel", "channels/private-dev-r3.json"),
   );
 
-  // Synthetic incompatible manifests (schema 99 + reader contract v99)
+  // Synthetic signed incompatible manifests (schema 99 + reader contract v99)
   const incompatSchema = structuredClone(r2Manifest);
   incompatSchema.releaseId = "2026-12-10-p6b-incompat-schema";
+  incompatSchema.releaseSequence = 4;
   incompatSchema.compatibility = {
     minAppSchemaVersion: 99,
     maxAppSchemaVersion: 99,
@@ -132,9 +178,18 @@ function buildEphemeralTestRepo() {
   fs.mkdirSync(incompatSchemaDir, { recursive: true });
   const incompatSchemaBytes = Buffer.from(canonicalJsonString(incompatSchema), "utf8");
   fs.writeFileSync(path.join(incompatSchemaDir, "manifest.json"), incompatSchemaBytes);
+  fs.writeFileSync(
+    path.join(incompatSchemaDir, "manifest.sig.json"),
+    signDetachedDev(
+      incompatSchemaBytes,
+      "manifest",
+      "releases/2026-12-10-p6b-incompat-schema/manifest.json",
+    ),
+  );
 
   const incompatContract = structuredClone(r2Manifest);
   incompatContract.releaseId = "2026-12-10-p6b-incompat-contract";
+  incompatContract.releaseSequence = 5;
   incompatContract.compatibility = {
     minAppSchemaVersion: 2,
     maxAppSchemaVersion: 2,
@@ -144,6 +199,30 @@ function buildEphemeralTestRepo() {
   fs.mkdirSync(incompatContractDir, { recursive: true });
   const incompatContractBytes = Buffer.from(canonicalJsonString(incompatContract), "utf8");
   fs.writeFileSync(path.join(incompatContractDir, "manifest.json"), incompatContractBytes);
+  fs.writeFileSync(
+    path.join(incompatContractDir, "manifest.sig.json"),
+    signDetachedDev(
+      incompatContractBytes,
+      "manifest",
+      "releases/2026-12-10-p6b-incompat-contract/manifest.json",
+    ),
+  );
+
+  // Signed channel fixture for Gate 13: serves R1-otf on channels/private-dev.json
+  const otfCh = JSON.parse(fs.readFileSync(path.join(tmpRepo, "channels/private-dev-otf.json"), "utf8"));
+  const g13OtfChBytes = Buffer.from(
+    canonicalJsonString({
+      ...otfCh,
+      channel: "private-dev",
+      channelSequence: 1,
+    }),
+    "utf8",
+  );
+  fs.writeFileSync(path.join(tmpRepo, "channels/private-dev-g13-otf.json"), g13OtfChBytes);
+  fs.writeFileSync(
+    path.join(tmpRepo, "channels/private-dev-g13-otf.sig.json"),
+    signDetachedDev(g13OtfChBytes, "channel", "channels/private-dev.json"),
+  );
 
   return tmpRepo;
 }
@@ -1434,9 +1513,14 @@ try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 860 }, locale: "ar-EG" });
 
     // Start channel pointing at R1-otf (distinct DigitalKhattV2.otf in Cache Storage!)
-    let channelTarget13 = "channels/private-dev-otf.json";
+    let channelTarget13 = "channels/private-dev-g13-otf.json";
+    let channelSigTarget13 = "channels/private-dev-g13-otf.sig.json";
     await context.route("**/content-v2/channels/private-dev.json", async (route) => {
       const body = fs.readFileSync(path.join(tmpRepo, channelTarget13), "utf8");
+      return route.fulfill({ status: 200, contentType: "application/json; charset=utf-8", body });
+    });
+    await context.route("**/content-v2/channels/private-dev.sig.json", async (route) => {
+      const body = fs.readFileSync(path.join(tmpRepo, channelSigTarget13), "utf8");
       return route.fulfill({ status: 200, contentType: "application/json; charset=utf-8", body });
     });
 
@@ -1455,6 +1539,7 @@ try {
     await waitForReadyOffline(tabB);
 
     channelTarget13 = "channels/private-dev.json";
+    channelSigTarget13 = "channels/private-dev.sig.json";
     await tabB.evaluate(() =>
       window.__FATHAKER_V2_PRODUCT__.installer.installOrUpdate({
         manifestPath: "releases/2026-12-10-p5-r1/manifest.json",
@@ -1462,6 +1547,7 @@ try {
       }),
     );
     channelTarget13 = "channels/private-dev-r2.json";
+    channelSigTarget13 = "channels/private-dev-r2.sig.json";
     await tabB.evaluate(async () => {
       await window.__FATHAKER_V2_PRODUCT__.installer.installOrUpdate({
         channelPath: "channels/private-dev-r2.json",
