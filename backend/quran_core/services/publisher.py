@@ -1885,9 +1885,49 @@ def publish_authorized_channel_rollback(
     channel_sig_target = out_root / channel_sig_rel_path
     if not channel_target.is_file():
         raise ContentPublishError(f"Channel pointer not found: {channel_target}")
+    if not channel_sig_target.is_file():
+        raise SignatureVerificationError(
+            "MISSING_SIGNATURE",
+            f"Existing channel pointer '{channel_rel_path}' detached signature missing: {channel_sig_rel_path}",
+        )
+    if not channel_target.resolve().is_relative_to(out_root) or not channel_sig_target.resolve().is_relative_to(out_root):
+        raise ContentPublishError(
+            f"Existing channel paths for '{channel_name}' resolve outside repository root."
+        )
+
+    old_ch_bytes = channel_target.read_bytes()
+    try:
+        old_ch_sig_envelope = json.loads(channel_sig_target.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise SignatureVerificationError(
+            "MALFORMED_ENVELOPE",
+            f"Existing channel signature '{channel_sig_rel_path}' is not valid UTF-8 JSON: {exc}",
+        ) from exc
+
+    raw_prior_seq: int | None = None
+    try:
+        parsed_old_ch = json.loads(old_ch_bytes.decode("utf-8"))
+    except Exception:
+        parsed_old_ch = None
+    if isinstance(parsed_old_ch, dict):
+        seq_val = parsed_old_ch.get("channelSequence")
+        if isinstance(seq_val, int) and not isinstance(seq_val, bool) and seq_val >= 1:
+            raw_prior_seq = seq_val
+
+    # Cryptographically authenticate the existing signed channel pointer BEFORE trusting
+    # prior channelSequence, activeReleaseId, or publicationMode to authorize a new channel state.
+    prior_ch_sig_verification = verify_detached_signature(
+        old_ch_bytes,
+        old_ch_sig_envelope,
+        expected_trust_domain=trust_domain,
+        expected_artifact_type="channel",
+        expected_subject=channel_rel_path,
+        trust_roots=effective_trust_roots,
+        channel_sequence=raw_prior_seq,
+    )
 
     try:
-        old_ch = json.loads(channel_target.read_text(encoding="utf-8"))
+        old_ch = json.loads(old_ch_bytes.decode("utf-8"))
     except Exception as exc:
         raise ContentPublishError(f"Existing channel pointer '{channel_rel_path}' is malformed JSON: {exc}") from exc
     _validate_v2_schema("channel", old_ch)
@@ -1898,6 +1938,11 @@ def publish_authorized_channel_rollback(
     if old_ch.get("trustDomain") != trust_domain:
         raise ContentPublishError(
             f"Channel '{channel_name}' trustDomain='{old_ch.get('trustDomain')}' != '{trust_domain}'."
+        )
+    if publication_mode_to_trust_domain(old_ch["publicationMode"]) != trust_domain:
+        raise ContentPublishError(
+            f"Channel '{channel_name}' publicationMode='{old_ch['publicationMode']}' "
+            f"does not match trustDomain='{trust_domain}'."
         )
     prior_seq = int(old_ch["channelSequence"])
     from_release_id = str(old_ch["activeReleaseId"])
@@ -2082,5 +2127,6 @@ def publish_authorized_channel_rollback(
         "channelPath": channel_rel_path,
         "channelSignaturePath": channel_sig_rel_path,
         "signingKeyIds": sorted({sk.key_id for sk in signing_keys}),
+        "priorChannelVerifiedKeyIds": list(prior_ch_sig_verification["verifiedKeyIds"]),
         "targetVerifiedKeyIds": list(target_sig_verification["verifiedKeyIds"]),
     }

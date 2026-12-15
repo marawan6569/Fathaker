@@ -1,0 +1,769 @@
+"""PostgreSQL runtime least-privilege and immutability-guard preflight checks (Phase 6C).
+
+Verifies that a PostgreSQL deployment satisfies the Phase 6C security model before cutover:
+- The runtime application role is NOT a superuser, NOT a role/DB creator, NOT BYPASSRLS, and
+  NOT an owner (directly or via role membership) of the database, data schema, `quran_core_guard`
+  schema, any `quran_core_*` table, or any guard function.
+- The runtime role lacks `CREATE` and `TEMP` on the database, lacks `CREATE` on the data schema,
+  lacks `USAGE`/`CREATE`/`EXECUTE` on `quran_core_guard`, and lacks `TRUNCATE`/`TRIGGER`/`REFERENCES`
+  on `quran_core_*` tables while retaining the DML/sequence privileges needed for Django workflows.
+- Migration `0008_phase6c_pg_immutability_hardening` is intact in the PostgreSQL catalog:
+  32 enabled triggers invoking 21 trigger functions + 9 helper functions (30 total functions in
+  `quran_core_guard`), all `SECURITY DEFINER SET search_path = pg_catalog, pg_temp`, zero `PUBLIC`
+  grants on `quran_core_guard`, and zero residual legacy `public.quran_core_*` functions.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from django.db import connection as default_connection
+
+GUARD_SCHEMA = "quran_core_guard"
+EXPECTED_GUARD_TRIGGER_COUNT = 32
+EXPECTED_GUARD_TRIGGER_FUNCTION_COUNT = 21
+EXPECTED_GUARD_HELPER_FUNCTION_COUNT = 9
+EXPECTED_GUARD_TOTAL_FUNCTION_COUNT = (
+    EXPECTED_GUARD_TRIGGER_FUNCTION_COUNT + EXPECTED_GUARD_HELPER_FUNCTION_COUNT
+)
+REQUIRED_SEARCH_PATH_CONFIG = "search_path=pg_catalog, pg_temp"
+
+_IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_$]*$")
+
+
+@dataclass(frozen=True)
+class PreflightFinding:
+    code: str
+    severity: str
+    message: str
+    remediation: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "code": self.code,
+            "severity": self.severity,
+            "message": self.message,
+            "remediation": self.remediation,
+        }
+
+
+@dataclass
+class PgRuntimeSecurityReport:
+    passed: bool
+    vendor: str
+    database: str | None
+    data_schema: str
+    runtime_role: str | None
+    inspected_by_role: str | None
+    catalog_counts: dict[str, int] = field(default_factory=dict)
+    findings: list[PreflightFinding] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": "PASS" if self.passed else "FAIL",
+            "vendor": self.vendor,
+            "database": self.database,
+            "dataSchema": self.data_schema,
+            "runtimeRole": self.runtime_role,
+            "inspectedByRole": self.inspected_by_role,
+            "catalogCounts": dict(self.catalog_counts),
+            "errorCount": sum(1 for f in self.findings if f.severity == "ERROR"),
+            "findings": [f.to_dict() for f in self.findings],
+        }
+
+
+def _validate_ident(value: str, label: str) -> str:
+    if not isinstance(value, str) or not _IDENT_RE.match(value):
+        raise ValueError(f"Invalid PostgreSQL {label}: {value!r}")
+    return value
+
+
+def run_pg_runtime_security_preflight(
+    *,
+    db_connection=None,
+    runtime_role: str | None = None,
+    data_schema: str = "public",
+    require_dml_privileges: bool = True,
+) -> PgRuntimeSecurityReport:
+    """Inspect a live PostgreSQL connection against the Phase 6C least-privilege security model."""
+    conn = db_connection if db_connection is not None else default_connection
+    _validate_ident(data_schema, "schema name")
+    if runtime_role is not None:
+        _validate_ident(runtime_role, "role name")
+
+    if conn.vendor != "postgresql":
+        return PgRuntimeSecurityReport(
+            passed=False,
+            vendor=conn.vendor,
+            database=None,
+            data_schema=data_schema,
+            runtime_role=runtime_role,
+            inspected_by_role=None,
+            findings=[
+                PreflightFinding(
+                    code="NON_POSTGRESQL_BACKEND",
+                    severity="ERROR",
+                    message=(
+                        f"Deployment preflight requires a PostgreSQL connection, got vendor='{conn.vendor}'."
+                    ),
+                    remediation=(
+                        "Point DATABASE_URL at the target PostgreSQL database (never SQLite) when "
+                        "running deployment security preflight."
+                    ),
+                )
+            ],
+        )
+
+    findings: list[PreflightFinding] = []
+    catalog_counts: dict[str, int] = {}
+
+    with conn.cursor() as cursor:
+        cursor.execute("SELECT current_database(), current_user")
+        db_name, inspected_by_role = cursor.fetchone()
+        target_role = runtime_role or inspected_by_role
+
+        # 1. Verify target role exists and inspect direct role attributes
+        cursor.execute(
+            """
+            SELECT oid, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin
+            FROM pg_catalog.pg_roles
+            WHERE rolname = %s
+            """,
+            [target_role],
+        )
+        role_row = cursor.fetchone()
+        if role_row is None:
+            findings.append(
+                PreflightFinding(
+                    code="RUNTIME_ROLE_NOT_FOUND",
+                    severity="ERROR",
+                    message=f"Runtime role '{target_role}' does not exist in PostgreSQL.",
+                    remediation="Provision the dedicated least-privilege runtime role before running preflight.",
+                )
+            )
+            return PgRuntimeSecurityReport(
+                passed=False,
+                vendor=conn.vendor,
+                database=db_name,
+                data_schema=data_schema,
+                runtime_role=target_role,
+                inspected_by_role=inspected_by_role,
+                catalog_counts=catalog_counts,
+                findings=findings,
+            )
+
+        _role_oid, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb, rolcanlogin = role_row
+        if not rolcanlogin:
+            findings.append(
+                PreflightFinding(
+                    code="RUNTIME_ROLE_NO_LOGIN",
+                    severity="ERROR",
+                    message=f"Runtime role '{target_role}' does not have LOGIN attribute.",
+                    remediation=f"Grant LOGIN to runtime role '{target_role}' or specify the actual runtime login role.",
+                )
+            )
+
+        forbidden_attrs = []
+        if rolsuper:
+            forbidden_attrs.append("SUPERUSER")
+        if rolbypassrls:
+            forbidden_attrs.append("BYPASSRLS")
+        if rolcreaterole:
+            forbidden_attrs.append("CREATEROLE")
+        if rolcreatedb:
+            forbidden_attrs.append("CREATEDB")
+        if forbidden_attrs:
+            findings.append(
+                PreflightFinding(
+                    code="RUNTIME_ROLE_EXCESSIVE_ATTRIBUTES",
+                    severity="ERROR",
+                    message=(
+                        f"Runtime role '{target_role}' has forbidden elevated attributes: "
+                        f"{', '.join(forbidden_attrs)}."
+                    ),
+                    remediation=(
+                        "Create a dedicated runtime role with NOSUPERUSER NOCREATEDB NOCREATEROLE "
+                        "NOBYPASSRLS NOINHERIT (do not use postgres, neon_superuser, or *_owner for runtime)."
+                    ),
+                )
+            )
+
+        # 2. Check inherited membership in elevated roles (including pg_database_owner / neon_superuser)
+        cursor.execute(
+            """
+            SELECT r.rolname
+            FROM pg_catalog.pg_roles r
+            WHERE r.rolname <> %s
+              AND (
+                  r.rolsuper
+                  OR r.rolbypassrls
+                  OR r.rolcreaterole
+                  OR r.rolcreatedb
+                  OR r.rolname = 'pg_database_owner'
+              )
+              AND pg_catalog.pg_has_role(%s, r.oid, 'MEMBER')
+            ORDER BY r.rolname
+            """,
+            [target_role, target_role],
+        )
+        elevated_groups = [row[0] for row in cursor.fetchall()]
+        if elevated_groups:
+            findings.append(
+                PreflightFinding(
+                    code="RUNTIME_ROLE_INHERITED_ELEVATED_MEMBERSHIP",
+                    severity="ERROR",
+                    message=(
+                        f"Runtime role '{target_role}' is a member of elevated/owner role(s): "
+                        f"{', '.join(elevated_groups)}."
+                    ),
+                    remediation=(
+                        "Remove the runtime role from all owner/admin group roles and create an isolated "
+                        "non-owner runtime role."
+                    ),
+                )
+            )
+
+        # 3. Ownership checks (direct OR via role membership) on DB, schemas, quran_core tables, guard functions
+        cursor.execute(
+            """
+            SELECT pg_catalog.pg_get_userbyid(datdba), pg_catalog.pg_has_role(%s, datdba, 'MEMBER')
+            FROM pg_catalog.pg_database
+            WHERE datname = %s
+            """,
+            [target_role, db_name],
+        )
+        db_owner, owns_db = cursor.fetchone()
+        if owns_db:
+            findings.append(
+                PreflightFinding(
+                    code="RUNTIME_ROLE_OWNS_DATABASE",
+                    severity="ERROR",
+                    message=(
+                        f"Runtime role '{target_role}' owns (or inherits ownership from '{db_owner}' of) "
+                        f"database '{db_name}'."
+                    ),
+                    remediation=(
+                        "Separate the migration/owner role from the runtime application role; run Django "
+                        "under a non-owner runtime role."
+                    ),
+                )
+            )
+
+        cursor.execute(
+            """
+            SELECT nspname, pg_catalog.pg_get_userbyid(nspowner),
+                   pg_catalog.pg_has_role(%s, nspowner, 'MEMBER')
+            FROM pg_catalog.pg_namespace
+            WHERE nspname IN (%s, %s)
+            ORDER BY nspname
+            """,
+            [target_role, data_schema, GUARD_SCHEMA],
+        )
+        schema_rows = {row[0]: (row[1], row[2]) for row in cursor.fetchall()}
+        if data_schema not in schema_rows:
+            findings.append(
+                PreflightFinding(
+                    code="DATA_SCHEMA_MISSING",
+                    severity="ERROR",
+                    message=f"Expected data schema '{data_schema}' does not exist.",
+                    remediation="Verify schema configuration and run Django migrations before preflight.",
+                )
+            )
+        elif schema_rows[data_schema][1]:
+            findings.append(
+                PreflightFinding(
+                    code="RUNTIME_ROLE_OWNS_DATA_SCHEMA",
+                    severity="ERROR",
+                    message=(
+                        f"Runtime role '{target_role}' owns (or inherits ownership from "
+                        f"'{schema_rows[data_schema][0]}' of) data schema '{data_schema}'."
+                    ),
+                    remediation=f"Keep '{data_schema}' owned by the migration/owner role, not '{target_role}'.",
+                )
+            )
+
+        guard_schema_exists = GUARD_SCHEMA in schema_rows
+        if not guard_schema_exists:
+            findings.append(
+                PreflightFinding(
+                    code="GUARD_SCHEMA_MISSING",
+                    severity="ERROR",
+                    message=f"Isolated immutability schema '{GUARD_SCHEMA}' is missing.",
+                    remediation="Apply migration quran_core.0008_phase6c_pg_immutability_hardening as the migration/owner role.",
+                )
+            )
+        elif schema_rows[GUARD_SCHEMA][1]:
+            findings.append(
+                PreflightFinding(
+                    code="RUNTIME_ROLE_OWNS_GUARD_SCHEMA",
+                    severity="ERROR",
+                    message=(
+                        f"Runtime role '{target_role}' owns (or inherits ownership from "
+                        f"'{schema_rows[GUARD_SCHEMA][0]}' of) guard schema '{GUARD_SCHEMA}'."
+                    ),
+                    remediation=(
+                        f"Run migrations as the dedicated migration/owner role so '{GUARD_SCHEMA}' is "
+                        f"not owned by '{target_role}'."
+                    ),
+                )
+            )
+
+        # Check ownership of quran_core_* tables
+        cursor.execute(
+            """
+            SELECT c.relname, pg_catalog.pg_get_userbyid(c.relowner)
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = %s
+              AND c.relkind IN ('r', 'p')
+              AND c.relname LIKE 'quran_core_%%'
+              AND pg_catalog.pg_has_role(%s, c.relowner, 'MEMBER')
+            ORDER BY c.relname
+            """,
+            [data_schema, target_role],
+        )
+        owned_tables = [f"{row[0]} (owner={row[1]})" for row in cursor.fetchall()]
+        if owned_tables:
+            findings.append(
+                PreflightFinding(
+                    code="RUNTIME_ROLE_OWNS_QURAN_TABLES",
+                    severity="ERROR",
+                    message=(
+                        f"Runtime role '{target_role}' owns (or inherits ownership of) "
+                        f"{len(owned_tables)} quran_core table(s) (e.g. {', '.join(owned_tables[:5])}); "
+                        "table owners can execute ALTER TABLE ... DISABLE TRIGGER."
+                    ),
+                    remediation=(
+                        "Ensure all quran_core_* tables are owned by the migration/owner role and connect "
+                        "the Django runtime using a separate non-owner role."
+                    ),
+                )
+            )
+
+        # 4. Database-level and schema-level privilege checks
+        cursor.execute(
+            """
+            SELECT
+                pg_catalog.has_database_privilege(%s, %s, 'CONNECT'),
+                pg_catalog.has_database_privilege(%s, %s, 'CREATE'),
+                pg_catalog.has_database_privilege(%s, %s, 'TEMP'),
+                pg_catalog.has_database_privilege('public', %s, 'TEMP')
+            """,
+            [target_role, db_name, target_role, db_name, target_role, db_name, db_name],
+        )
+        can_connect, can_create_db, has_temp, public_has_temp = cursor.fetchone()
+        if not can_connect:
+            findings.append(
+                PreflightFinding(
+                    code="RUNTIME_ROLE_MISSING_DB_CONNECT",
+                    severity="ERROR",
+                    message=f"Runtime role '{target_role}' lacks CONNECT on database '{db_name}'.",
+                    remediation=f'Run: GRANT CONNECT ON DATABASE "{db_name}" TO "{target_role}";',
+                )
+            )
+        if can_create_db:
+            findings.append(
+                PreflightFinding(
+                    code="RUNTIME_ROLE_HAS_DB_CREATE",
+                    severity="ERROR",
+                    message=f"Runtime role '{target_role}' has CREATE privilege on database '{db_name}'.",
+                    remediation=(
+                        f'Run as DB owner: REVOKE CREATE ON DATABASE "{db_name}" FROM PUBLIC, "{target_role}";'
+                    ),
+                )
+            )
+        if has_temp:
+            via_public = " (inherited from PUBLIC)" if public_has_temp else ""
+            findings.append(
+                PreflightFinding(
+                    code="RUNTIME_ROLE_HAS_DB_TEMP",
+                    severity="ERROR",
+                    message=(
+                        f"Runtime role '{target_role}' has TEMP privilege on database '{db_name}'{via_public}."
+                    ),
+                    remediation=(
+                        f'Run as DB owner: REVOKE TEMP ON DATABASE "{db_name}" FROM PUBLIC, "{target_role}"; '
+                        "(explicitly GRANT TEMP to any separate maintenance/reporting roles that require temp tables)."
+                    ),
+                )
+            )
+
+        if data_schema in schema_rows:
+            cursor.execute(
+                """
+                SELECT
+                    pg_catalog.has_schema_privilege(%s, %s, 'USAGE'),
+                    pg_catalog.has_schema_privilege(%s, %s, 'CREATE'),
+                    pg_catalog.has_schema_privilege('public', %s, 'CREATE')
+                """,
+                [target_role, data_schema, target_role, data_schema, data_schema],
+            )
+            has_data_usage, has_data_create, public_data_create = cursor.fetchone()
+            if not has_data_usage:
+                findings.append(
+                    PreflightFinding(
+                        code="RUNTIME_ROLE_MISSING_SCHEMA_USAGE",
+                        severity="ERROR",
+                        message=f"Runtime role '{target_role}' lacks USAGE on schema '{data_schema}'.",
+                        remediation=f'Run as schema owner: GRANT USAGE ON SCHEMA "{data_schema}" TO "{target_role}";',
+                    )
+                )
+            if has_data_create:
+                via_public = " (inherited from PUBLIC)" if public_data_create else ""
+                findings.append(
+                    PreflightFinding(
+                        code="RUNTIME_ROLE_HAS_SCHEMA_CREATE",
+                        severity="ERROR",
+                        message=(
+                            f"Runtime role '{target_role}' has CREATE on schema '{data_schema}'{via_public}."
+                        ),
+                        remediation=(
+                            f'Run as schema owner: REVOKE CREATE ON SCHEMA "{data_schema}" FROM PUBLIC, "{target_role}";'
+                        ),
+                    )
+                )
+
+        if guard_schema_exists:
+            cursor.execute(
+                """
+                SELECT
+                    pg_catalog.has_schema_privilege(%s, %s, 'USAGE'),
+                    pg_catalog.has_schema_privilege(%s, %s, 'CREATE'),
+                    pg_catalog.has_schema_privilege('public', %s, 'USAGE'),
+                    pg_catalog.has_schema_privilege('public', %s, 'CREATE')
+                """,
+                [target_role, GUARD_SCHEMA, target_role, GUARD_SCHEMA, GUARD_SCHEMA, GUARD_SCHEMA],
+            )
+            rt_g_usage, rt_g_create, pub_g_usage, pub_g_create = cursor.fetchone()
+            if rt_g_usage or rt_g_create:
+                findings.append(
+                    PreflightFinding(
+                        code="RUNTIME_ROLE_HAS_GUARD_SCHEMA_ACCESS",
+                        severity="ERROR",
+                        message=(
+                            f"Runtime role '{target_role}' has privileges on '{GUARD_SCHEMA}' "
+                            f"(USAGE={rt_g_usage}, CREATE={rt_g_create})."
+                        ),
+                        remediation=f'Run as guard owner: REVOKE ALL ON SCHEMA "{GUARD_SCHEMA}" FROM PUBLIC, "{target_role}";',
+                    )
+                )
+            if pub_g_usage or pub_g_create:
+                findings.append(
+                    PreflightFinding(
+                        code="PUBLIC_HAS_GUARD_SCHEMA_ACCESS",
+                        severity="ERROR",
+                        message=f"PUBLIC has privileges on '{GUARD_SCHEMA}' (USAGE={pub_g_usage}, CREATE={pub_g_create}).",
+                        remediation=f'Run as guard owner: REVOKE ALL ON SCHEMA "{GUARD_SCHEMA}" FROM PUBLIC;',
+                    )
+                )
+
+        # 5. Table & sequence privilege checks on quran_core_*
+        cursor.execute(
+            """
+            SELECT
+                c.relname,
+                pg_catalog.has_table_privilege(%s, c.oid, 'SELECT'),
+                pg_catalog.has_table_privilege(%s, c.oid, 'INSERT'),
+                pg_catalog.has_table_privilege(%s, c.oid, 'UPDATE'),
+                pg_catalog.has_table_privilege(%s, c.oid, 'DELETE'),
+                pg_catalog.has_table_privilege(%s, c.oid, 'TRUNCATE'),
+                pg_catalog.has_table_privilege(%s, c.oid, 'TRIGGER'),
+                pg_catalog.has_table_privilege(%s, c.oid, 'REFERENCES')
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            WHERE n.nspname = %s
+              AND c.relkind IN ('r', 'p')
+              AND c.relname LIKE 'quran_core_%%'
+            ORDER BY c.relname
+            """,
+            [target_role] * 7 + [data_schema],
+        )
+        table_priv_rows = cursor.fetchall()
+        catalog_counts["quranCoreTables"] = len(table_priv_rows)
+        if not table_priv_rows:
+            findings.append(
+                PreflightFinding(
+                    code="QURAN_CORE_TABLES_MISSING",
+                    severity="ERROR",
+                    message=f"No quran_core_* tables found in schema '{data_schema}'.",
+                    remediation="Run Django migrations as the migration/owner role before preflight.",
+                )
+            )
+        else:
+            forbidden_table_privs: list[str] = []
+            missing_dml_tables: list[str] = []
+            for relname, p_sel, p_ins, p_upd, p_del, p_trunc, p_trig, p_ref in table_priv_rows:
+                bad = [
+                    name
+                    for name, val in (("TRUNCATE", p_trunc), ("TRIGGER", p_trig), ("REFERENCES", p_ref))
+                    if val
+                ]
+                if bad:
+                    forbidden_table_privs.append(f"{relname}({','.join(bad)})")
+                if require_dml_privileges and not (p_sel and p_ins and p_upd and p_del):
+                    missing = [
+                        name
+                        for name, val in (("SELECT", p_sel), ("INSERT", p_ins), ("UPDATE", p_upd), ("DELETE", p_del))
+                        if not val
+                    ]
+                    missing_dml_tables.append(f"{relname}(missing {','.join(missing)})")
+            if forbidden_table_privs:
+                findings.append(
+                    PreflightFinding(
+                        code="RUNTIME_ROLE_FORBIDDEN_TABLE_PRIVILEGES",
+                        severity="ERROR",
+                        message=(
+                            f"Runtime role '{target_role}' holds forbidden table privilege(s) on "
+                            f"{len(forbidden_table_privs)} quran_core table(s) "
+                            f"(e.g. {', '.join(forbidden_table_privs[:5])})."
+                        ),
+                        remediation=(
+                            f'Run as table owner: REVOKE TRUNCATE, TRIGGER, REFERENCES ON ALL TABLES IN SCHEMA '
+                            f'"{data_schema}" FROM PUBLIC, "{target_role}";'
+                        ),
+                    )
+                )
+            if missing_dml_tables:
+                findings.append(
+                    PreflightFinding(
+                        code="RUNTIME_ROLE_MISSING_DML_PRIVILEGES",
+                        severity="ERROR",
+                        message=(
+                            f"Runtime role '{target_role}' is missing required DML privilege(s) on "
+                            f"{len(missing_dml_tables)} quran_core table(s) "
+                            f"(e.g. {', '.join(missing_dml_tables[:5])})."
+                        ),
+                        remediation=(
+                            f'Run as table owner: GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA '
+                            f'"{data_schema}" TO "{target_role}";'
+                        ),
+                    )
+                )
+
+        if require_dml_privileges:
+            cursor.execute(
+                """
+                SELECT
+                    c.relname,
+                    pg_catalog.has_sequence_privilege(%s, c.oid, 'USAGE'),
+                    pg_catalog.has_sequence_privilege(%s, c.oid, 'SELECT')
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = %s
+                  AND c.relkind = 'S'
+                  AND c.relname LIKE 'quran_core_%%'
+                ORDER BY c.relname
+                """,
+                [target_role, target_role, data_schema],
+            )
+            missing_seqs = [
+                row[0] for row in cursor.fetchall() if not (row[1] and row[2])
+            ]
+            if missing_seqs:
+                findings.append(
+                    PreflightFinding(
+                        code="RUNTIME_ROLE_MISSING_SEQUENCE_PRIVILEGES",
+                        severity="ERROR",
+                        message=(
+                            f"Runtime role '{target_role}' is missing USAGE/SELECT on "
+                            f"{len(missing_seqs)} quran_core sequence(s) (e.g. {', '.join(missing_seqs[:5])})."
+                        ),
+                        remediation=(
+                            f'Run as owner: GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA '
+                            f'"{data_schema}" TO "{target_role}";'
+                        ),
+                    )
+                )
+
+        # 6. Catalog & function hardening verification (migration 0008 integrity)
+        cursor.execute(
+            """
+            SELECT COUNT(*)
+            FROM pg_catalog.pg_proc p
+            JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+            WHERE n.nspname = %s
+              AND p.proname LIKE 'quran_core_%%'
+            """,
+            [data_schema],
+        )
+        legacy_fn_count = int(cursor.fetchone()[0])
+        catalog_counts["legacyPublicFunctions"] = legacy_fn_count
+        if legacy_fn_count > 0:
+            findings.append(
+                PreflightFinding(
+                    code="LEGACY_UNQUALIFIED_GUARD_FUNCTIONS_PRESENT",
+                    severity="ERROR",
+                    message=(
+                        f"Found {legacy_fn_count} legacy quran_core_* function(s) in schema '{data_schema}'."
+                    ),
+                    remediation="Re-apply migration quran_core.0008_phase6c_pg_immutability_hardening.",
+                )
+            )
+
+        if guard_schema_exists:
+            cursor.execute(
+                """
+                SELECT
+                    p.proname,
+                    (p.prorettype = 'trigger'::regtype) AS is_trigger_fn,
+                    p.prosecdef,
+                    COALESCE(%s = ANY(p.proconfig), FALSE) AS has_pinned_search_path,
+                    pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE') AS rt_exec,
+                    pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub_exec,
+                    pg_catalog.pg_has_role(%s, p.proowner, 'MEMBER') AS rt_owns_fn
+                FROM pg_catalog.pg_proc p
+                JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = %s
+                ORDER BY p.proname
+                """,
+                [REQUIRED_SEARCH_PATH_CONFIG, target_role, target_role, GUARD_SCHEMA],
+            )
+            fn_rows = cursor.fetchall()
+            trig_fn_count = sum(1 for r in fn_rows if r[1])
+            helper_fn_count = sum(1 for r in fn_rows if not r[1])
+            catalog_counts["guardFunctionsTotal"] = len(fn_rows)
+            catalog_counts["guardTriggerFunctions"] = trig_fn_count
+            catalog_counts["guardHelperFunctions"] = helper_fn_count
+
+            if (
+                len(fn_rows) != EXPECTED_GUARD_TOTAL_FUNCTION_COUNT
+                or trig_fn_count != EXPECTED_GUARD_TRIGGER_FUNCTION_COUNT
+                or helper_fn_count != EXPECTED_GUARD_HELPER_FUNCTION_COUNT
+            ):
+                findings.append(
+                    PreflightFinding(
+                        code="GUARD_FUNCTION_COUNT_MISMATCH",
+                        severity="ERROR",
+                        message=(
+                            f"Expected {EXPECTED_GUARD_TOTAL_FUNCTION_COUNT} functions in '{GUARD_SCHEMA}' "
+                            f"({EXPECTED_GUARD_TRIGGER_FUNCTION_COUNT} trigger + "
+                            f"{EXPECTED_GUARD_HELPER_FUNCTION_COUNT} helper), found {len(fn_rows)} "
+                            f"({trig_fn_count} trigger + {helper_fn_count} helper)."
+                        ),
+                        remediation="Verify migration quran_core.0008_phase6c_pg_immutability_hardening is applied cleanly.",
+                    )
+                )
+
+            unhardened = [r[0] for r in fn_rows if not (r[2] and r[3])]
+            if unhardened:
+                findings.append(
+                    PreflightFinding(
+                        code="GUARD_FUNCTION_CONFIG_INVALID",
+                        severity="ERROR",
+                        message=(
+                            f"{len(unhardened)} function(s) in '{GUARD_SCHEMA}' lack SECURITY DEFINER "
+                            f"or pinned '{REQUIRED_SEARCH_PATH_CONFIG}': {', '.join(unhardened[:5])}."
+                        ),
+                        remediation="Re-apply migration quran_core.0008_phase6c_pg_immutability_hardening.",
+                    )
+                )
+
+            rt_exec_fns = [r[0] for r in fn_rows if r[4]]
+            if rt_exec_fns:
+                findings.append(
+                    PreflightFinding(
+                        code="RUNTIME_ROLE_CAN_EXECUTE_GUARD_FUNCTIONS",
+                        severity="ERROR",
+                        message=(
+                            f"Runtime role '{target_role}' holds EXECUTE on {len(rt_exec_fns)} function(s) "
+                            f"in '{GUARD_SCHEMA}' (e.g. {', '.join(rt_exec_fns[:5])})."
+                        ),
+                        remediation=(
+                            f'Run as guard owner: REVOKE ALL ON ALL FUNCTIONS IN SCHEMA "{GUARD_SCHEMA}" '
+                            f'FROM PUBLIC, "{target_role}";'
+                        ),
+                    )
+                )
+
+            pub_exec_fns = [r[0] for r in fn_rows if r[5]]
+            if pub_exec_fns:
+                findings.append(
+                    PreflightFinding(
+                        code="PUBLIC_CAN_EXECUTE_GUARD_FUNCTIONS",
+                        severity="ERROR",
+                        message=(
+                            f"PUBLIC holds EXECUTE on {len(pub_exec_fns)} function(s) in '{GUARD_SCHEMA}'."
+                        ),
+                        remediation=f'Run as guard owner: REVOKE ALL ON ALL FUNCTIONS IN SCHEMA "{GUARD_SCHEMA}" FROM PUBLIC;',
+                    )
+                )
+
+            rt_owned_fns = [r[0] for r in fn_rows if r[6]]
+            if rt_owned_fns:
+                findings.append(
+                    PreflightFinding(
+                        code="RUNTIME_ROLE_OWNS_GUARD_FUNCTIONS",
+                        severity="ERROR",
+                        message=(
+                            f"Runtime role '{target_role}' owns (or inherits ownership of) {len(rt_owned_fns)} "
+                            f"function(s) in '{GUARD_SCHEMA}'."
+                        ),
+                        remediation=f"Ensure all functions in '{GUARD_SCHEMA}' are owned by the migration/owner role.",
+                    )
+                )
+
+        # Verify all 32 immutability triggers exist, are enabled, and point to quran_core_guard
+        cursor.execute(
+            """
+            SELECT t.tgname, c.relname, t.tgenabled, fn_ns.nspname
+            FROM pg_catalog.pg_trigger t
+            JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+            JOIN pg_catalog.pg_namespace tbl_ns ON tbl_ns.oid = c.relnamespace
+            JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid
+            JOIN pg_catalog.pg_namespace fn_ns ON fn_ns.oid = p.pronamespace
+            WHERE NOT t.tgisinternal
+              AND tbl_ns.nspname = %s
+              AND t.tgname LIKE 'trg_qc_guard_%%'
+            ORDER BY t.tgname
+            """,
+            [data_schema],
+        )
+        trigger_rows = cursor.fetchall()
+        catalog_counts["guardTriggersTotal"] = len(trigger_rows)
+        catalog_counts["guardTriggersEnabled"] = sum(
+            1 for r in trigger_rows if r[2] in ("O", "A") and r[3] == GUARD_SCHEMA
+        )
+
+        if len(trigger_rows) != EXPECTED_GUARD_TRIGGER_COUNT:
+            findings.append(
+                PreflightFinding(
+                    code="GUARD_TRIGGER_COUNT_MISMATCH",
+                    severity="ERROR",
+                    message=(
+                        f"Expected {EXPECTED_GUARD_TRIGGER_COUNT} immutability triggers in schema '{data_schema}', "
+                        f"found {len(trigger_rows)}."
+                    ),
+                    remediation="Apply migration quran_core.0008_phase6c_pg_immutability_hardening as the migration/owner role.",
+                )
+            )
+
+        disabled_or_misplaced = [
+            f"{r[0]}@{r[1]}(enabled={r[2]},schema={r[3]})"
+            for r in trigger_rows
+            if r[2] not in ("O", "A") or r[3] != GUARD_SCHEMA
+        ]
+        if disabled_or_misplaced:
+            findings.append(
+                PreflightFinding(
+                    code="GUARD_TRIGGER_DISABLED_OR_WRONG_SCHEMA",
+                    severity="ERROR",
+                    message=(
+                        f"{len(disabled_or_misplaced)} immutability trigger(s) are disabled or not bound to "
+                        f"'{GUARD_SCHEMA}': {', '.join(disabled_or_misplaced[:5])}."
+                    ),
+                    remediation="Re-enable all trg_qc_guard_* triggers and ensure migration 0008 is cleanly applied.",
+                )
+            )
+
+    return PgRuntimeSecurityReport(
+        passed=not any(f.severity == "ERROR" for f in findings),
+        vendor=conn.vendor,
+        database=db_name,
+        data_schema=data_schema,
+        runtime_role=target_role,
+        inspected_by_role=inspected_by_role,
+        catalog_counts=catalog_counts,
+        findings=findings,
+    )

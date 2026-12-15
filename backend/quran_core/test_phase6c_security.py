@@ -13,6 +13,7 @@ import time
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import (
     Ed25519PrivateKey,
@@ -60,6 +61,13 @@ from quran_core.models import (
     TokenScriptText,
     canonical_json_bytes,
     canonical_json_sha256,
+)
+from quran_core.services.pg_preflight import (
+    EXPECTED_GUARD_HELPER_FUNCTION_COUNT,
+    EXPECTED_GUARD_TOTAL_FUNCTION_COUNT,
+    EXPECTED_GUARD_TRIGGER_COUNT,
+    EXPECTED_GUARD_TRIGGER_FUNCTION_COUNT,
+    run_pg_runtime_security_preflight,
 )
 from quran_core.services.publisher import (
     compose_standard_content_release,
@@ -736,11 +744,199 @@ class Phase6CSignedPublishingAndAuthorizedRollbackTests(Phase5SchemaV2PublisherT
                 trust_domain="production",
             )
             self.assertEqual(rb["channelSequence"], 3)
+            self.assertEqual(
+                sorted(rb["priorChannelVerifiedKeyIds"]),
+                sorted([self.prod_test_key.key_id, prod_k2.key_id]),
+            )
             self.assertEqual(rb["targetVerifiedKeyIds"], [self.prod_test_key.key_id])
             self.assertEqual(rb["signingKeyIds"], [prod_k2.key_id])
         finally:
             r1_manifest_path.write_bytes(orig_r1_manifest)
             r1_sig_path.write_bytes(orig_r1_sig)
+
+    def test_authorized_rollback_authenticates_existing_channel_before_authorizing_new_state(self):
+        fx = self._build_fixture_corpus("hafs-p6c-chauth", rights_cleared=True, approve_mutashabihat=True)
+        rel1 = compose_standard_content_release(
+            fx["corpus"], "2026-12-15-ch-r1", require_public_rights=True, strict_corpus_counts=False
+        )
+        rel2 = compose_standard_content_release(
+            fx["corpus"],
+            "2026-12-15-ch-r2",
+            require_public_rights=True,
+            strict_corpus_counts=False,
+            predecessor=rel1,
+        )
+        prod_k2 = generate_ephemeral_signing_key("fathaker-prod-ch-k2", "production", seed_bytes=bytes([0x44]) * 32)
+        rogue_key = generate_ephemeral_signing_key("fathaker-prod-ch-rogue", "production", seed_bytes=bytes([0x88]) * 32)
+        out_dir = self.tmp_path / "ch_auth_repo"
+
+        # Publish R1 signed by prod_test_key, then R2 signed by prod_k2 so existing channel uses prod_k2
+        publish_content_release(
+            rel1,
+            out_dir,
+            publication_mode="public_eligible",
+            signing_keys=[self.prod_test_key],
+            release_sequence=1,
+            channel_name="public",
+            font_search_dirs=[self.font_dir],
+        )
+        publish_content_release(
+            rel2,
+            out_dir,
+            publication_mode="public_eligible",
+            signing_keys=[prod_k2],
+            release_sequence=2,
+            channel_name="public",
+            font_search_dirs=[self.font_dir],
+        )
+
+        ch_path = out_dir / "channels/public.json"
+        ch_sig_path = out_dir / "channels/public.sig.json"
+        orig_ch_bytes = ch_path.read_bytes()
+        orig_ch_sig_bytes = ch_sig_path.read_bytes()
+        active_roots = [self.prod_test_key.to_trust_root(status="active"), prod_k2.to_trust_root(status="active")]
+
+        def _assert_rejected(expected_exc, expected_code=None, **kwargs):
+            snap_ch = ch_path.read_bytes() if ch_path.exists() else None
+            snap_sig = ch_sig_path.read_bytes() if ch_sig_path.exists() else None
+            call_kwargs = {
+                "channel_name": "public",
+                "target_release_id": "2026-12-15-ch-r1",
+                "signing_keys": [prod_k2],
+                "trust_roots": active_roots,
+                "reason": "Existing channel auth verification test",
+                "incident_id": "INC-CH-AUTH-001",
+                "trust_domain": "production",
+            }
+            call_kwargs.update(kwargs)
+            with self.assertRaises(expected_exc) as ctx:
+                publish_authorized_channel_rollback(out_dir, **call_kwargs)
+            if expected_code is not None:
+                self.assertEqual(ctx.exception.code, expected_code)
+            self.assertEqual(ch_path.read_bytes() if ch_path.exists() else None, snap_ch)
+            self.assertEqual(ch_sig_path.read_bytes() if ch_sig_path.exists() else None, snap_sig)
+
+        try:
+            # 1. Missing existing channel signature -> MISSING_SIGNATURE
+            ch_sig_path.unlink()
+            _assert_rejected(SignatureVerificationError, "MISSING_SIGNATURE")
+
+            # 2. Malformed / non-JSON existing channel signature -> MALFORMED_ENVELOPE
+            ch_sig_path.write_text("{broken-json", encoding="utf-8")
+            _assert_rejected(SignatureVerificationError, "MALFORMED_ENVELOPE")
+
+            # 3. Tampered existing channel JSON (forged channelSequence) with original sig -> PAYLOAD_HASH_MISMATCH
+            ch_sig_path.write_bytes(orig_ch_sig_bytes)
+            tampered_ch = json.loads(orig_ch_bytes.decode("utf-8"))
+            tampered_ch["channelSequence"] = 99
+            tampered_ch_bytes = canonical_json_bytes(tampered_ch)
+            ch_path.write_bytes(tampered_ch_bytes)
+            _assert_rejected(SignatureVerificationError, "PAYLOAD_HASH_MISMATCH")
+
+            # 4. Tampered existing channel JSON with recomputed payloadSha256 -> INVALID_SIGNATURE
+            forged_sig = json.loads(orig_ch_sig_bytes.decode("utf-8"))
+            forged_sig["payloadSha256"] = hashlib.sha256(tampered_ch_bytes).hexdigest()
+            ch_sig_path.write_bytes(canonical_json_bytes(forged_sig))
+            _assert_rejected(SignatureVerificationError, "INVALID_SIGNATURE")
+
+            # 5. Existing channel signed by untrusted/rogue key -> UNKNOWN_KEY
+            ch_path.write_bytes(orig_ch_bytes)
+            rogue_ch_sig = sign_canonical_artifact(
+                orig_ch_bytes,
+                trust_domain="production",
+                artifact_type="channel",
+                subject="channels/public.json",
+                signing_keys=[rogue_key],
+            )
+            ch_sig_path.write_bytes(canonical_json_bytes(rogue_ch_sig))
+            _assert_rejected(SignatureVerificationError, "UNKNOWN_KEY")
+
+            # 6. Existing channel signed in wrong trust domain -> TRUST_DOMAIN_MISMATCH
+            dev_ch_sig = sign_canonical_artifact(
+                orig_ch_bytes,
+                trust_domain="private_development",
+                artifact_type="channel",
+                subject="channels/public.json",
+                signing_keys=[self.dev_test_key],
+            )
+            ch_sig_path.write_bytes(canonical_json_bytes(dev_ch_sig))
+            _assert_rejected(
+                SignatureVerificationError,
+                "TRUST_DOMAIN_MISMATCH",
+                trust_roots=active_roots + [self.dev_test_key.to_trust_root()],
+            )
+
+            # 7. Wrong artifactType on existing channel signature -> ARTIFACT_TYPE_MISMATCH
+            wrong_type_sig = sign_canonical_artifact(
+                orig_ch_bytes,
+                trust_domain="production",
+                artifact_type="manifest",
+                subject="channels/public.json",
+                signing_keys=[prod_k2],
+            )
+            ch_sig_path.write_bytes(canonical_json_bytes(wrong_type_sig))
+            _assert_rejected(SignatureVerificationError, "ARTIFACT_TYPE_MISMATCH")
+
+            # 8. Wrong subject on existing channel signature -> SUBJECT_MISMATCH
+            wrong_subj_sig = sign_canonical_artifact(
+                orig_ch_bytes,
+                trust_domain="production",
+                artifact_type="channel",
+                subject="channels/other.json",
+                signing_keys=[prod_k2],
+            )
+            ch_sig_path.write_bytes(canonical_json_bytes(wrong_subj_sig))
+            _assert_rejected(SignatureVerificationError, "SUBJECT_MISMATCH")
+
+            # 9. Valid existing channel signature, but its signing key (prod_k2) is REVOKED -> REVOKED_KEY
+            ch_sig_path.write_bytes(orig_ch_sig_bytes)
+            _assert_rejected(
+                SignatureVerificationError,
+                "REVOKED_KEY",
+                signing_keys=[self.prod_test_key],
+                trust_roots=[
+                    self.prod_test_key.to_trust_root(status="active"),
+                    prod_k2.to_trust_root(status="revoked"),
+                ],
+            )
+
+            # 10. Existing channel validly signed by active prod_k2, while target R1 key is REVOKED -> REVOKED_KEY
+            _assert_rejected(
+                SignatureVerificationError,
+                "REVOKED_KEY",
+                signing_keys=[prod_k2],
+                trust_roots=[
+                    self.prod_test_key.to_trust_root(status="revoked"),
+                    prod_k2.to_trust_root(status="active"),
+                ],
+            )
+
+            # 11. Both existing channel (prod_k2) and target R1 (prod_test_key) authenticated -> PASS
+            rb = publish_authorized_channel_rollback(
+                out_dir,
+                channel_name="public",
+                target_release_id="2026-12-15-ch-r1",
+                signing_keys=[prod_k2],
+                trust_roots=active_roots,
+                reason="Authenticated existing channel + target rollback",
+                incident_id="INC-CH-AUTH-OK",
+                trust_domain="production",
+            )
+            self.assertEqual(rb["channelSequence"], 3)
+            self.assertEqual(rb["priorChannelVerifiedKeyIds"], [prod_k2.key_id])
+            self.assertEqual(rb["targetVerifiedKeyIds"], [self.prod_test_key.key_id])
+        finally:
+            ch_path.write_bytes(orig_ch_bytes)
+            ch_sig_path.write_bytes(orig_ch_sig_bytes)
+
+    def test_pg_runtime_security_preflight_fails_closed_on_non_postgresql(self):
+        fake_sqlite_conn = SimpleNamespace(vendor="sqlite")
+        report = run_pg_runtime_security_preflight(db_connection=fake_sqlite_conn)
+        self.assertFalse(report.passed)
+        self.assertIn("NON_POSTGRESQL_BACKEND", [f.code for f in report.findings])
+        if connection.vendor != "postgresql":
+            with self.assertRaises(CommandError):
+                call_command("check_pg_runtime_security", stdout=StringIO(), stderr=StringIO())
 
 
 def _create_full_locked_fixture_graph(suffix: str = "pg1", *, create_release: bool = True):
@@ -1405,17 +1601,70 @@ class Phase6CPostgreSQLConcurrencyAndRoleTests(TransactionTestCase):
                 DO $$
                 BEGIN
                     IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = '{role_name}') THEN
-                        CREATE ROLE {role_name} LOGIN PASSWORD '{role_pw}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+                        CREATE ROLE {role_name} LOGIN PASSWORD '{role_pw}' NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;
                     END IF;
                 END$$;
                 GRANT CONNECT ON DATABASE "{db_name}" TO {role_name};
                 GRANT USAGE ON SCHEMA public TO {role_name};
                 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role_name};
                 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {role_name};
-                REVOKE TRUNCATE, TRIGGER, REFERENCES ON ALL TABLES IN SCHEMA public FROM {role_name};
+                REVOKE TRUNCATE, TRIGGER, REFERENCES ON ALL TABLES IN SCHEMA public FROM PUBLIC, {role_name};
                 """
             )
-            # Verify least-privilege isolation defaults enforced by migration 0008
+            # 0a. Deployment preflight MUST FAIL clearly for the migration/superuser role itself
+            owner_report = run_pg_runtime_security_preflight(db_connection=connection)
+            self.assertFalse(owner_report.passed)
+            owner_codes = {f.code for f in owner_report.findings}
+            self.assertTrue(
+                owner_codes & {"RUNTIME_ROLE_EXCESSIVE_ATTRIBUTES", "RUNTIME_ROLE_OWNS_DATABASE", "RUNTIME_ROLE_OWNS_QURAN_TABLES"},
+                f"Expected owner/elevated preflight failure, got {owner_codes}",
+            )
+
+            # 0b. Before DBA database-wide TEMP provisioning, preflight MUST FAIL on TEMP inherited from PUBLIC
+            pre_prov_report = run_pg_runtime_security_preflight(db_connection=connection, runtime_role=role_name)
+            self.assertFalse(pre_prov_report.passed)
+            self.assertIn("RUNTIME_ROLE_HAS_DB_TEMP", {f.code for f in pre_prov_report.findings})
+
+            # 0c. Apply the documented DBA least-privilege provisioning (separate from migration 0008)
+            cur.execute(
+                f"""
+                REVOKE CREATE ON DATABASE "{db_name}" FROM PUBLIC, {role_name};
+                REVOKE TEMP ON DATABASE "{db_name}" FROM PUBLIC, {role_name};
+                REVOKE CREATE ON SCHEMA public FROM PUBLIC, {role_name};
+                """
+            )
+
+            # Verify least-privilege isolation and exact PostgreSQL catalog counts via preflight
+            prov_report = run_pg_runtime_security_preflight(db_connection=connection, runtime_role=role_name)
+            self.assertTrue(prov_report.passed, f"Expected provisioned runtime role to pass preflight: {prov_report.to_dict()}")
+            self.assertEqual(prov_report.catalog_counts["guardTriggersTotal"], EXPECTED_GUARD_TRIGGER_COUNT)
+            self.assertEqual(prov_report.catalog_counts["guardTriggersEnabled"], EXPECTED_GUARD_TRIGGER_COUNT)
+            self.assertEqual(prov_report.catalog_counts["guardTriggerFunctions"], EXPECTED_GUARD_TRIGGER_FUNCTION_COUNT)
+            self.assertEqual(prov_report.catalog_counts["guardHelperFunctions"], EXPECTED_GUARD_HELPER_FUNCTION_COUNT)
+            self.assertEqual(prov_report.catalog_counts["guardFunctionsTotal"], EXPECTED_GUARD_TOTAL_FUNCTION_COUNT)
+            self.assertEqual(prov_report.catalog_counts["legacyPublicFunctions"], 0)
+
+            # Verify CLI management command succeeds with --role and --json
+            out_buf = StringIO()
+            call_command("check_pg_runtime_security", role=role_name, as_json=True, stdout=out_buf)
+            cli_payload = json.loads(out_buf.getvalue())
+            self.assertEqual(cli_payload["status"], "PASS")
+            self.assertEqual(cli_payload["catalogCounts"]["guardTriggersTotal"], 32)
+            self.assertEqual(cli_payload["catalogCounts"]["guardTriggerFunctions"], 21)
+            self.assertEqual(cli_payload["catalogCounts"]["guardHelperFunctions"], 9)
+
+            # Verify preflight catches forbidden table privilege (TRUNCATE) and guard-schema access
+            cur.execute(f"GRANT TRUNCATE ON TABLE public.quran_core_qurantoken TO {role_name}")
+            cur.execute(f"GRANT USAGE ON SCHEMA quran_core_guard TO {role_name}")
+            bad_priv_report = run_pg_runtime_security_preflight(db_connection=connection, runtime_role=role_name)
+            self.assertFalse(bad_priv_report.passed)
+            bad_codes = {f.code for f in bad_priv_report.findings}
+            self.assertIn("RUNTIME_ROLE_FORBIDDEN_TABLE_PRIVILEGES", bad_codes)
+            self.assertIn("RUNTIME_ROLE_HAS_GUARD_SCHEMA_ACCESS", bad_codes)
+            cur.execute(f"REVOKE TRUNCATE ON TABLE public.quran_core_qurantoken FROM {role_name}")
+            cur.execute(f"REVOKE ALL ON SCHEMA quran_core_guard FROM {role_name}")
+
+            # Verify least-privilege isolation privileges directly
             cur.execute(
                 """
                 SELECT
@@ -1432,7 +1681,7 @@ class Phase6CPostgreSQLConcurrencyAndRoleTests(TransactionTestCase):
                 [role_name, role_name, role_name, role_name],
             )
             has_temp, has_pub_create, has_guard_usage, has_guard_create, has_legacy_public_fn = cur.fetchone()
-            self.assertFalse(has_temp, "Ordinary role must not inherit TEMP privilege from PUBLIC")
+            self.assertFalse(has_temp, "Provisioned runtime role must not hold TEMP privilege")
             self.assertFalse(has_pub_create, "Ordinary role must not have CREATE on public schema")
             self.assertFalse(has_guard_usage, "Ordinary role must not have USAGE on quran_core_guard schema")
             self.assertFalse(has_guard_create, "Ordinary role must not have CREATE on quran_core_guard schema")

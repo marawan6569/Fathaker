@@ -1,15 +1,18 @@
-"""Hardened PostgreSQL immutability triggers, schema isolation, and least-privilege grants (Phase 6C).
+"""Hardened PostgreSQL immutability triggers and isolated guard schema (Phase 6C).
 
 Addresses security review findings on PostgreSQL immutability:
-- Isolates all immutability helper and trigger functions in a dedicated schema (`quran_core_guard`)
-  owned by the migration role with `REVOKE ALL ON SCHEMA quran_core_guard FROM PUBLIC` and
-  `REVOKE ALL ON FUNCTION ... FROM PUBLIC`.
+- Isolates all 30 immutability functions (21 trigger functions + 9 helper functions backing 32
+  triggers) in a dedicated schema (`quran_core_guard`) owned by the migration role with
+  `REVOKE ALL ON SCHEMA quran_core_guard FROM PUBLIC` and `REVOKE ALL ON FUNCTION ... FROM PUBLIC`.
 - Declares every guard and helper function `SECURITY DEFINER SET search_path = pg_catalog, pg_temp`
   with explicit schema-qualified table and helper function references, defeating `pg_temp`
   temp-table shadowing, temp-function shadowing, and custom-schema `search_path` hijacking even if
   an ordinary role holds `TEMP` or `CREATE` on another schema.
-- Enforces database/schema least privilege by revoking `CREATE` on the data schema and `TEMP` on
-  the current database from `PUBLIC`, and removes legacy unqualified `public.quran_core_*` functions.
+- Removes legacy unqualified `public.quran_core_*` functions while keeping database-wide (`TEMP`)
+  and shared-schema (`CREATE ON SCHEMA public`) privilege provisioning strictly outside application
+  migrations (documented in `deployment/PROVISIONING.md` and `deployment/MIGRATION.md`, and
+  enforced by `python manage.py check_pg_runtime_security`) so reversing this migration never
+  broadens pre-existing database privileges.
 - Extends `ContentRelease` guard to `BEFORE INSERT OR UPDATE OR DELETE` (blocking direct INSERT
   into locked statuses and freezing `created_at` on locked rows).
 - Enforces a strict deadlock-free row-lock hierarchy across triggers and `publish_release()`:
@@ -37,15 +40,15 @@ def _quote_ident(name: str) -> str:
     return f'"{name}"'
 
 
-def _build_forward_sql(data_schema: str, db_name: str) -> str:
+def _build_forward_sql(data_schema: str) -> str:
     s = _quote_ident(data_schema)
     g = _quote_ident(GUARD_SCHEMA)
-    db = _quote_ident(db_name)
 
     return f"""
 -- ---------------------------------------------------------------------------
 -- 0. Remove legacy unqualified triggers & functions from migration 0007 and
---    enforce least-privilege schema/database isolation.
+--    create the isolated `quran_core_guard` schema (DB-wide TEMP/public ACLs
+--    are managed by DBA provisioning & verified by check_pg_runtime_security).
 -- ---------------------------------------------------------------------------
 DROP TRIGGER IF EXISTS trg_qc_guard_mutashabihatoccurrence ON {s}."quran_core_mutashabihatoccurrence";
 DROP TRIGGER IF EXISTS trg_qc_guard_mutashabihatphrase ON {s}."quran_core_mutashabihatphrase";
@@ -113,8 +116,6 @@ DROP FUNCTION IF EXISTS {s}."quran_core_is_locked_status"(TEXT);
 
 CREATE SCHEMA IF NOT EXISTS {g};
 REVOKE ALL ON SCHEMA {g} FROM PUBLIC;
-REVOKE CREATE ON SCHEMA {s} FROM PUBLIC;
-REVOKE TEMP ON DATABASE {db} FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
 -- Shared SECURITY DEFINER helper functions in isolated schema {g}
@@ -1576,10 +1577,9 @@ CREATE TRIGGER trg_qc_guard_mutashabihatoccurrence
 """
 
 
-def _build_reverse_sql(data_schema: str, db_name: str) -> str:
+def _build_reverse_sql(data_schema: str) -> str:
     s = _quote_ident(data_schema)
     g = _quote_ident(GUARD_SCHEMA)
-    db = _quote_ident(db_name)
     m0007 = importlib.import_module("quran_core.migrations.0007_phase6c_pg_immutability_triggers")
     return (
         f"""
@@ -1617,7 +1617,6 @@ DROP TRIGGER IF EXISTS trg_qc_guard_pin_sourceversion ON {s}."quran_core_content
 DROP TRIGGER IF EXISTS trg_qc_guard_contentrelease ON {s}."quran_core_contentrelease";
 
 DROP SCHEMA IF EXISTS {g} CASCADE;
-GRANT TEMP ON DATABASE {db} TO PUBLIC;
 """
         + m0007.PG_FORWARD_SQL
     )
@@ -1627,20 +1626,20 @@ def install_pg_immutability_hardening(apps, schema_editor):
     if schema_editor.connection.vendor != "postgresql":
         return
     with schema_editor.connection.cursor() as cursor:
-        cursor.execute("SELECT current_schema(), current_database()")
-        data_schema, db_name = cursor.fetchone()
+        cursor.execute("SELECT current_schema()")
+        (data_schema,) = cursor.fetchone()
         data_schema = data_schema or "public"
-        cursor.execute(_build_forward_sql(data_schema, db_name))
+        cursor.execute(_build_forward_sql(data_schema))
 
 
 def remove_pg_immutability_hardening(apps, schema_editor):
     if schema_editor.connection.vendor != "postgresql":
         return
     with schema_editor.connection.cursor() as cursor:
-        cursor.execute("SELECT current_schema(), current_database()")
-        data_schema, db_name = cursor.fetchone()
+        cursor.execute("SELECT current_schema()")
+        (data_schema,) = cursor.fetchone()
         data_schema = data_schema or "public"
-        cursor.execute(_build_reverse_sql(data_schema, db_name))
+        cursor.execute(_build_reverse_sql(data_schema))
 
 
 class Migration(migrations.Migration):
