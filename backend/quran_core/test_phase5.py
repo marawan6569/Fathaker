@@ -264,7 +264,7 @@ class Phase5SchemaV2PublisherTests(TestCase):
             source_version=sv_hafs,
             token_count=len(tok_specs),
             content_sha256=canonical_json_sha256([s[5] for s in tok_specs]),
-            validation_status="validated",
+            validation_status="staged",
             distribution_eligible=rights_cleared,
             is_active=True,
         )
@@ -281,13 +281,17 @@ class Phase5SchemaV2PublisherTests(TestCase):
             source_version=sv_dk,
             token_count=len(tok_specs),
             content_sha256=canonical_json_sha256([s[6] for s in tok_specs]),
-            validation_status="validated",
+            validation_status="staged",
             distribution_eligible=rights_cleared,
             is_active=True,
         )
         for tok, spec in zip(tokens, tok_specs):
             TokenScriptText.objects.create(token=tok, script_variant=sv_var_hafs, text_raw=spec[5])
             TokenScriptText.objects.create(token=tok, script_variant=sv_var_dk, text_raw=spec[6])
+        sv_var_hafs.validation_status = "validated"
+        sv_var_hafs.save()
+        sv_var_dk.validation_status = "validated"
+        sv_var_dk.save()
 
         # SearchProfileVersion norm-v1
         spv = SearchProfileVersion.objects.create(
@@ -298,7 +302,7 @@ class Phase5SchemaV2PublisherTests(TestCase):
             source_script_variant=sv_var_hafs,
             ayah_count=2,
             profile_sha256=canonical_json_sha256(["1:1", "1:2"]),
-            validation_status="validated",
+            validation_status="staged",
             is_active=True,
         )
         AyahSearchProfile.objects.create(
@@ -321,6 +325,8 @@ class Phase5SchemaV2PublisherTests(TestCase):
             uthmani_folded="الحمد لله",
             derived_sha256=canonical_json_sha256("a2"),
         )
+        spv.validation_status = "validated"
+        spv.save()
 
         # Layout
         ed = MushafEdition.objects.create(
@@ -344,7 +350,7 @@ class Phase5SchemaV2PublisherTests(TestCase):
             surah_heading_count=1,
             basmallah_line_count=0,
             covered_token_count=6,
-            validation_status="validated",
+            validation_status="staged",
             distribution_eligible=rights_cleared,
             is_active=True,
         )
@@ -373,6 +379,8 @@ class Phase5SchemaV2PublisherTests(TestCase):
             layout_version=layout, page=page1, line_number=3, line_type="ayah", is_centered=False,
             first_token=tokens[3], last_token=tokens[5], first_global_token_index=4, last_global_token_index=6,
         )
+        layout.validation_status = "validated"
+        layout.save()
 
         # AssetPacks + AssetFiles
         def make_pack(code, ver, kind, sv, rel, media):

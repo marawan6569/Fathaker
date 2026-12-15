@@ -509,6 +509,9 @@ def verify_detached_signature(
             raise SignatureVerificationError(
                 "UNSUPPORTED_ALGORITHM", f"Rejected unsupported signature algorithm: {alg!r}."
             )
+        decode_base64_exact(
+            entry.get("signatureBase64"), expected_length=64, label="signatures[].signatureBase64"
+        )
 
     validator = Draft202012Validator(_load_signature_schema())
     errors = sorted(validator.iter_errors(envelope), key=lambda e: list(e.path))
