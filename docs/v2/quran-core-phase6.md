@@ -4,11 +4,44 @@
 
 | Subphase | Scope | Status |
 |---|---|---|
-| **6A — Product Integration & Feature Parity Audit** | Integrate Quran Core, MushafReader, Search Worker, Mutashabihat, Radio, Audio, Favorites/Bookmarks, Offline Installer, Sources & Credits into actual SvelteKit product (`:4200`), and resolve all UI/UX regressions against the owner-approved `6659a76` (`d3ef348`) baseline | **CORRECTED — AWAITING OWNER RE-REVIEW (NOT ACCEPTED YET)** |
-| **6B — Migration & Offline Reliability** | Full schema-v1 user-data migration, idempotent journals, multi-tab leases, GC safety, storage-pressure eviction, incomplete-install `SIGKILL` | **NOT STARTED (Deferred)** |
+| **6A — Product Integration, Feature Parity & Unified Search** | Integrate Quran Core, MushafReader, Search Worker, Mutashabihat, Radio, Audio, Favorites/Bookmarks, Offline Installer, Sources & Credits into actual SvelteKit product (`:4200`); resolve all 24-surface UI/UX regressions; implement partial-diacritic exact highlighting and unified Uthmani + Imla'i default search | **OWNER ACCEPTED — CLOSED** (checkpointed on `origin/v2`; `main` unchanged; public deployment NOT authorized) |
+| **6B — Migration & Offline Reliability** | Full schema-v1 user-data migration, idempotent journals, multi-tab leases, GC safety, storage-pressure eviction, incomplete-install `SIGKILL` | **READY — NOT STARTED** (awaiting separate authorization) |
 | **6C — Security & Publishing** | Ed25519 manifest/channel signing, pinned public keys, replay/rollback policy, PG DB-level immutability, Capacitor `tar` remediation | **NOT STARTED (Deferred)** |
 | **6D — Mobile & Platform Qualification** | Capacitor Android APK, embedded WebView, native Media3 background audio, physical Android/iOS, live screen-reader audit | **NOT STARTED (Deferred)** |
 | **6E — Release Candidate** | Final SEO/sitemap qualification, release cohesion, deployment & rollback runbooks | **NOT STARTED (Deferred)** |
+
+---
+
+## Owner Acceptance Disposition (Phase 6A Closure)
+
+| Scope Item | Final Disposition | Notes |
+|---|---|---|
+| **Phase 6A** | **OWNER ACCEPTED — CLOSED** | Approved after owner personal review of live integrated product (`http://127.0.0.1:4200/`) and interactive report (`http://127.0.0.1:4195/#p6`). Authorized for checkpoint push to `origin/v2` only (`main` untouched; no public deployment). |
+| **UI/UX and feature parity** | **ACCEPTED** | All 24 product surfaces verified against approved `6659a76` (`d3ef348`) baseline on top of preserved schema-v2 Quran Core + Digital Khatt V2 + Madani Cartouche. |
+| **Unified Uthmani and Imla'i search** | **ACCEPTED** | Default `norm-v1` transparently queries both `qpc_hafs` and `legacyCompat.display` (`0` extra pack bytes), deduplicated by canonical ayah ID, `norm-v2` strictly opt-in, `296/296` historical oracles preserved on `legacy_compat`. |
+| **Partial-diacritic matching and precise highlighting** | **ACCEPTED** | Order-independent partial-diacritic constraints, strict sukun vs. KFGQPC Sifr Mustadir separation, 6,236/6,236 DP token alignment + >97.9% strict Quranic character alignment, and shaping-safe `CSS.highlights` sub-ligature highlighting. |
+| **Real external Quran audio verification** | **DEFERRED BY OWNER** | **NOT passed / NOT claimed as passed.** Browser suite verifies playback UI & cross-route player continuity strictly via a controlled `/tone.wav` loopback fixture; live external audio URL availability is explicitly deferred by the owner. Existing audio architecture, canonical ayah mappings, reciter identities, playback controls, and downloaded-audio compatibility are preserved untouched. |
+| **Dedicated Fathaker Recitation System** | **FUTURE DEVELOPMENT** | Planned future milestone replacing reliance on external third-party Quran audio hosts. |
+
+### Phase 6A Commit Ledger on `v2` (from `3b2bab011afe86378fa3e86d5687d7b8c15bb422`)
+
+| Commit | Change |
+|---|---|
+| `eabe254` | Integrate schema-v2 runtime, offline provider, and `MushafReader` into product routes |
+| `673a913` | Integrate schema-v2 search worker, Mutashabihat, homepage, favorites/bookmarks, and offline sources |
+| `b70c77d` | Add integrated v2 product build, preview server (`:4200`), worker isolation, and Playwright qualification suite |
+| `4087b03` | Initial Phase 6A checkpoint (rejected by owner; preserved in history) |
+| `41da45c` | Restore complete-ayah `contains`/`prefix`/`suffix`/`exact` matching, highlighting, and approved search UI |
+| `4938f79` | Restore approved Mushaf product shell (`variant="product"`), Ayah Action Bar, Mutashabihat modal, and whole-product UX parity |
+| `7f747ff` | Add Quran search parity oracles, full 604-page product suite, and production fail-closed browser test |
+| `c5255a7` | Record Phase 6A feature parity audit, UI/UX regression corrections, and re-review handoff |
+| `0b64901` | Implement diacritic-aware partial search, authoritative `matchRanges`, and shaping-safe `CSS.highlights` |
+| `c62a47e` | Add independent diacritic-aware partial search and sub-ligature highlighting regression tests |
+| `8d7ce39` | Document Phase 6A diacritic-aware search, exact highlighting, and verification evidence |
+| `a942ab1` | Unify Uthmani and Imla'i default search, separate sukun/Sifr Mustadir, and add verified token/char alignment |
+| `6260f39` | Add full-corpus unified Uthmani+Imla'i, partial alignment, and sukun/Sifr Mustadir regression tests |
+| `277a76a` | Document unified Uthmani+Imla'i Quran search, corpus audit, and Phase 6A verification evidence |
+| Closing commit | Final Phase 6A owner acceptance closure, dispositions, portable review archive reference, and Phase 6B readiness (resolve exact SHA with `git rev-parse HEAD`). |
 
 ---
 
@@ -128,9 +161,10 @@ Existing services (`4195`, `4196`, `4197`) remain preserved untouched.
 | `npm test` (unit + full-corpus oracles) | **PASS** | `20 / 20` PASS (`604/604` 1421H pages, `9,046` lines, `114` headings, `112` Basmallahs, `83,668` tokens, `296/296` text oracle preserved on `legacy_compat`, `604/604` page oracle, `43/43` historical page audit [37 identical + 6 expected 1421H shifts], `6,236/6,236` tokenizer parity invariant [`0` diffs], Phrase #50 private PASS & public fail-closed `0`, plus independent diacritic-aware partial search, Quranic orthography, exact `matchRanges`, zero detached marks, and `legacy_compat` unmapped divergence tests) |
 | `npm run build` (legacy v1 neutral) | **PASS** | All 7 static routes prerendered cleanly |
 | `npm run test:pwa` & `WEB_LOCKS=1 npm run test:pwa` | **PASS** | Both schema-v1 PWA regression suites PASS (`oracles: 3`, cold starts `226–247 ms`) |
-| `tests/v2-product-integration.mjs` (`:4200`, 7 real-browser gates + Gate 4g exact search) | **PASS** | Cold auto-install (`1,383.5 ms`, `storage: 8,765,361 B`), Mushaf qualification (`604/604` verified @ `c5255a7`, `9`-page regression re-verified `P50 23.51 ms`, `0` overflows), On-tap Ayah Action Bar + `similar-sheet` Mutashabihat modal + Flexible mode + Favorites/Bookmarks, Search parity (`contains=23`, `prefix=6`, `suffix=33`, `exact=1`, `p533=28`, `range 1..7=7`, `imlaei الصلاة=61`, Browser Back `snapshot()` PASS) + **Gate 4g diacritic-aware partial search & sub-ligature exact highlighting** (`CSS.highlights`, single unsplit text node, `ب` `4,607` / `بِ` `2,947` / `بَ` `2,416` [excludes `1:1`] / `بِس` `51` / `سْ` `1,082` / `حَمْ` `55` / `الحمدُ` `28` / `الحمدِ` `0`; live `UthmanicHafs_V22` sub-ligature widths `بِ 11.34 px < بِسۡ 22.67 px < بِسۡمِ 34.00 px`, `سۡ 11.34 px`; single-char E2E `12–30 ms` warm, pagination `64.9 ms`), Persistent Audio continuity (controlled `/tone.wav` loopback fixture), Real Offline reload (`82.9 ms`) + Dark + Mobile `390×844` & `360×800` (`0` overflow), `0` console/page errors, `12` exact-search screenshots verified |
+| `tests/v2-product-integration.mjs` (`:4200`, 7 real-browser gates + Gate 4g & 4h) | **PASS (audio continuity via loopback fixture; external Quran audio DEFERRED BY OWNER)** | Cold auto-install (`1,358.1 ms`, `storage: 8,780,715 B`), Mushaf qualification (`604/604` verified @ `c5255a7`, `9`-page regression re-verified `P50 23.12 ms`, `0` overflows), On-tap Ayah Action Bar + `similar-sheet` Mutashabihat modal + Flexible mode + Favorites/Bookmarks, Search parity (`contains=23`, `prefix=6`, `suffix=33`, `exact=1`, `p533=28`, `range 1..7=7`, `imlaei الصلاة=61`, Browser Back `snapshot()` PASS) + **Gate 4g diacritic-aware partial search & sub-ligature exact highlighting** (`CSS.highlights`, single unsplit text node, `ب` `4,607` / `بِ` `2,947` / `بَ` `2,416` [excludes `1:1`] / `بِس` `51` / `سْ` `1,083` / `حَمْ` `55` / `الحمدُ` `28` / `الحمدِ` `0`; live `UthmanicHafs_V22` sub-ligature widths `بِ 11.34 px < بِسۡ 22.67 px < بِسۡمِ 34.00 px`, `سۡ 11.34 px`) + **Gate 4h unified Uthmani+Imla'i default search** (`الصلاة` `61` === `الصلوٰة` `61`, `صلا` `86` [`صَّلَوٰ`], `الصَّلَاةِ` `16`, `الزكاة` `28`, `الحياة` `64`, `الربا` `7`, `الكتاب` `162`, `كتاب` `232` [`كِتَٰبُ`], `يا أيها الذين آمنوا` `89`, `وْ` excludes `2:5`, offline `الصلاة` `27.7 ms`), Persistent Audio continuity verified strictly with controlled `/tone.wav` loopback fixture (real external Quran audio verification explicitly **DEFERRED BY OWNER**), Real Offline reload (`61.7 ms`) + Dark + Mobile `390×844` & `360×800` (`0` overflow), `0` console/page errors |
 | `tests/v2-public-failclosed.mjs` (Production-configured browser check) | **PASS** | `clientMode: "production"` build pointed at `private-dev` manifest with `?preview=1&mode=private_development` hard-rejected private manifest (`ready: false`, `0` IDB releases, `0` IDB packs, `hasDevHook: false`, `0` Mutashabihat cards) |
-| Interactive report `#p6` (`http://127.0.0.1:4195/#p6`) | **PASS** | Complete 24-area parity matrix, 3-way visual comparisons, `P6A.8` diacritic-aware & exact-highlighting documentation + `12` new screenshots (`32/32` images verified loaded, `0` errors) |
+| Interactive report `#p6` (`http://127.0.0.1:4195/#p6`) | **PASS** | Complete 24-area parity matrix, 3-way visual comparisons, `P6A.8` diacritic-aware exact search & `P6A.9` unified Uthmani+Imla'i report (`42/42` images verified loaded, `0` errors) |
+| Real external Quran audio stream verification | **DEFERRED BY OWNER** | Explicitly deferred until Dedicated Fathaker Recitation System (Future Development); existing audio architecture, canonical ayah mappings, reciter identities, playback controls, and downloaded-audio compatibility preserved untouched |
 | Backend Django suite (SQLite & PG17) | **REUSED (Phase 5)** | Zero backend files modified in Phase 6A; `126 / 126` PASS baseline preserved |
 
 ### Protected Checksums Verified Unchanged
@@ -139,5 +173,16 @@ Existing services (`4195`, `4196`, `4197`) remain preserved untouched.
 - Original `qul-bundle.zip`: `1693551e0d338a783e0f8b1f01e8fd3b9c11b900e23f224b97ebec685980a9e3`
 - Phase 4 review archive: `e5eef7e2966cfd7a49fd90cb425af4a4b8c61ef0e23ca1c64630c9331a3f317f`
 - Phase 5 review archive: `c27abd91f842f93664305c46c0d84a2e444099bd7725b6e0fc6e270837e45256`
-- Production `main`: `fc5c3b3aba3b5133faa396701731f66426c08c0b`
-- Remote `origin/v2`: `3b2bab011afe86378fa3e86d5687d7b8c15bb422` (unpushed)
+- Production `main`: `fc5c3b3aba3b5133faa396701731f66426c08c0b` (untouched)
+- Remote `origin/v2`: checkpointed at Phase 6A closure (`git rev-parse origin/v2` === `git rev-parse HEAD`)
+
+---
+
+## Readiness for Phase 6B (NOT Started — Awaiting Separate Authorization)
+
+Phase 6A is **CLOSED**. A new agent resuming for **Phase 6B — Migration & Offline Reliability** should start from `origin/v2`, preserve the accepted Phase 6A product experience and audio architecture untouched, and address:
+1. Full schema-v1 → schema-v2 user-data migration (favorites, bookmarks, reading positions, preferences, downloaded-audio compatibility) with idempotent migration journals.
+2. Multi-tab release pinning, lease-expiry GC safety, and concurrent background activation consistency.
+3. Real storage-pressure eviction recovery and abrupt `SIGKILL` interruption during an incomplete installation (mid-IDB write and between Cache Storage write and IDB activation).
+
+Do NOT start Phase 6B, merge into `main`, or deploy publicly until separately authorized by the owner.

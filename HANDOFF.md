@@ -2,12 +2,21 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
-## Priority 9 · Quran Core Engine — Phase 6A Product Integration & Feature Parity Audit (CORRECTED — Awaiting Owner Re-Review at `:4200` & `:4195/#p6`, Local Commits Unpushed)
+## Priority 9 · Quran Core Engine — Phase 6A Product Integration, Feature Parity & Unified Search (OWNER ACCEPTED — CLOSED, Checkpointed on `origin/v2`)
 
-**Status:** **CORRECTED & READY FOR OWNER RE-REVIEW (NOT ACCEPTED YET)** on local `v2` above `3b2bab011afe86378fa3e86d5687d7b8c15bb422` (**NOT pushed**, **NOT merged into `main`**, **NOT publicly deployed**, **Phase 6B–6E NOT started**). Initial Phase 6A checkpoint (`4087b03`) was rejected by the owner due to UI/UX regressions and missing Quran search options; all 24 product surfaces were audited against the owner-approved `6659a76` (`d3ef348`) baseline and corrected on top of the preserved Quran Core schema-v2 architecture. See [Quran Core Phase 6 Integration](docs/v2/quran-core-phase6.md).
+**Status:** **OWNER ACCEPTED — CLOSED** on `v2` (pushed to `origin/v2`; **NOT merged into `main`**, **NOT publicly deployed**, **Phase 6B–6E NOT started**). See [Quran Core Phase 6 Integration](docs/v2/quran-core-phase6.md).
+
+**Owner Acceptance Dispositions:**
+- **Phase 6A:** **OWNER ACCEPTED — CLOSED**
+- **UI/UX and feature parity:** **ACCEPTED**
+- **Unified Uthmani and Imla'i search:** **ACCEPTED**
+- **Partial-diacritic matching and precise highlighting:** **ACCEPTED**
+- **Real external Quran audio verification:** **DEFERRED BY OWNER** (explicitly NOT claimed as passed; browser playback continuity was verified strictly via controlled `/tone.wav` loopback fixture; existing audio architecture, canonical ayah mappings, reciter identities, playback controls, and downloaded-audio compatibility preserved untouched)
+- **Dedicated Fathaker Recitation System:** **FUTURE DEVELOPMENT**
 
 **Live Integrated Private Product Preview:** `http://127.0.0.1:4200/` (`fathaker-p6a-product-preview.service`, serving `phase6a_scratch/product_site` + `phase5_scratch/published_repo`).
-**Live Interactive Audit & Comparison Report:** `http://127.0.0.1:4195/#p6` (`fathaker-quran-core-report.service`, with 24-area feature parity matrix and 3-way visual comparisons; ports `4196`, `4197` untouched).
+**Live Interactive Audit & Comparison Report:** `http://127.0.0.1:4195/#p6` (`fathaker-quran-core-report.service`, with 24-area parity matrix, 3-way comparisons, `P6A.8`, and `P6A.9`; ports `4196`, `4197` untouched).
+**Portable Phase 6A Review Archive:** Path, size, and SHA-256 recorded in gitignored `HANDOFF.local.md` (restricted fonts, private content packs, databases, media, and secrets strictly excluded).
 
 **Key Corrections Completed Above `4087b03` (Preserving Schema-V2 Quran Core):**
 - **Quran Search Restoration, Unified Uthmani+Imla'i Default Search & Diacritic-Aware Exact Highlighting (`src/lib/v2/search.ts`, `search.worker.ts`, `routes/verses/search/+page.svelte`):** Removed technical 3-mode selector and `(X ms)` latency; implemented complete-ayah `contains` / `prefix` / `suffix` / `exact` across all profiles; **unified default `norm-v1` search across BOTH canonical Uthmani (`qpc_hafs`) and verified Imla'i (`legacyCompat.display`, 0 extra pack bytes, deduplicated by canonical `numberInCorpus`, zero unsafe global `و↔ا` rules, `norm-v2` strictly opt-in)** so `الصلاة` (`61`), `الزكاة` (`28`), `الحياة` (`64`), `الربا` (`7` / `الرِّبَا` `5`), `الرحمن` (`48`), `الكتاب` (`162`), `السماوات` (`183`), `العالمين` (`61`), `القرآن` (`50`), and `يا أيها الذين آمنوا` (`89`) work out of the box alongside Uthmani spellings (`الصلوٰة`, `الزكوٰة`, `الحيوٰة`, `الكتب`); separated genuine phonetic sukun (`U+06E1` `37,148` === `legacyCompat.display` `U+0652` `37,148`) from KFGQPC Sifr Mustadir (`U+0652` on silent `ا/و/ي`, `3,988` occurrences, so `وْ` excludes `2:5` `أُوْلَٰٓئِكَ` while pasted KFGQPC text still matches cleanly); implemented order-independent partial-diacritic bitmasks + verified 6,236/6,236 monotonic DP token correspondence + strict Quranic orthographic character alignment (`صلا` → `صَّلَوٰ`, `كتاب` → `كِتَٰبُ`, `آمنوا` → `ءَامَنُواْ`, refusing to fabricate unmapped ranges); highlighted authoritative worker `matchRanges` via **shaping-safe CSS Custom Highlight API (`CSS.highlights`)** on a single unsplit DOM text node (with zero-inline-padding `<mark>` fallback); restored pagination via `offset` and SvelteKit `snapshot()` for Browser Back/Forward.
@@ -21,8 +30,8 @@ Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fa
 - Interactive report `http://127.0.0.1:4195/#p6`: **PASS** (`24` parity rows + `P6A.8` diacritic-aware exact search + `P6A.9` unified Uthmani+Imla'i report, `42/42` images loaded, `0` errors).
 - Protected artifacts (`db.sqlite3`, `qul-bundle.zip`, Phase 4 & 5 archives, `main`, `origin/v2`) all verified SHA-256 unchanged. Backend tests REUSED from Phase 5 (`126/126` SQLite & PG17; `0` backend files modified).
 
-**Next Gate (Stop Here):**
-Await owner personal re-review of `http://127.0.0.1:4200/` and `http://127.0.0.1:4195/#p6`. Do NOT push, merge, deploy, or begin Phase 6B until owner acceptance.
+**Next Phase Scope — Phase 6B: Migration & Offline Reliability (READY — NOT started; awaiting separate owner authorization):**
+Phase 6A is **CLOSED** and checkpointed on `origin/v2`. Do NOT start Phase 6B, merge into `main`, or deploy publicly until separately authorized. When authorized, Phase 6B covers schema-v1 → schema-v2 user-data migration (favorites, bookmarks, reading positions, preferences, downloaded-audio compatibility), idempotent migration journals, multi-tab leases & GC safety, real storage-pressure eviction, and abrupt `SIGKILL` during incomplete installation.
 
 ## Priority 1 · Android Quran reader freeze — Fixed and physically accepted
 
