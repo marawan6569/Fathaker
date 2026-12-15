@@ -6,8 +6,8 @@
 |---|---|---|
 | **6A — Product Integration, Feature Parity & Unified Search** | Integrate Quran Core, MushafReader, Search Worker, Mutashabihat, Radio, Audio, Favorites/Bookmarks, Offline Installer, Sources & Credits into actual SvelteKit product (`:4200`); resolve all 24-surface UI/UX regressions; implement partial-diacritic exact highlighting and unified Uthmani + Imla'i default search | **OWNER ACCEPTED — CLOSED** (checkpointed on `origin/v2` @ `925a94e`; `main` unchanged; public deployment NOT authorized) |
 | **6B — Offline Reliability & Content Lifecycle (Revised Scope)** | Production `main` local-storage audit; zero stray v1 DB; atomic install/activation; resumable pack+font recovery; safe updates & offline rollback; cross-tab pinning, Web-Lock-backed live leases & atomic GC; storage quota management; missing/corrupted asset self-healing (incl. canonical pack SHA-256); atomic multi-tab personal writes; fenced fallback locks across IDB & async Cache Storage GC; app-shell/release compatibility; real POSIX `SIGKILL` mid-install & mid-update recovery *(schema-v1 migration removed per owner)* | **OWNER ACCEPTED — CLOSED** (checkpointed on `origin/v2`; `main` unchanged; public deployment NOT authorized) |
-| **6C — Security, Content Authenticity & Publishing** | Detached Ed25519 signing (`fathaker-sig-v1`), pinned trust roots + `@noble/ed25519` WebView 91 fallback, monotonic anti-replay & authorized rollback, PostgreSQL DB-level immutability triggers (`0007`), Capacitor CLI `tar` remediation, CSP/SW hardening, fail-closed rights audit, 12-gate Chromium + PG17 + API 31 emulator qualification | **READY FOR OWNER REVIEW** (local `v2` checkpoint — NOT pushed; `main` unchanged; public deployment NOT authorized) |
-| **6D — Mobile & Platform Qualification** | Capacitor Android APK, embedded WebView, native Media3 background audio, physical Android/iOS, live screen-reader audit | **NOT STARTED (Deferred)** |
+| **6C — Security, Content Authenticity & Publishing** | Detached Ed25519 signing (`fathaker-sig-v1`), pinned trust roots + `@noble/ed25519` WebView 91 fallback, monotonic anti-replay & authenticated rollback (existing channel + target manifest), single-read verified content consumption & compile-time trust-domain isolation, PostgreSQL DB-level immutability (`0007` + `0008`: `32` triggers, `21` trigger + `9` helper functions in `quran_core_guard`), `check_pg_runtime_security` preflight, Neon role-separation runbooks, Capacitor CLI `tar@8.1.8` remediation, CSP/SW hardening, fail-closed rights audit, 13-gate Chromium + PG17 + API 31 emulator qualification | **OWNER ACCEPTED — CLOSED** (checkpointed on `origin/v2`; `main` unchanged; live Neon, production keys, rights clearance, scholarly approval remain pending; public deployment NOT authorized) |
+| **6D — Mobile & Platform Qualification** | Capacitor Android APK, embedded WebView, native Media3 background audio, physical Android/iOS, live screen-reader audit | **READY — NOT STARTED** |
 | **6E — Release Candidate** | Final SEO/sitemap qualification, release cohesion, deployment & rollback runbooks | **NOT STARTED (Deferred)** |
 
 ---
@@ -275,7 +275,7 @@ Do NOT start Phase 6C, merge into `main`, or deploy publicly until separately au
 
 ---
 
-## Phase 6C — Security, Content Authenticity & Publishing (READY FOR OWNER REVIEW)
+## Phase 6C — Security, Content Authenticity & Publishing (OWNER ACCEPTED — CLOSED on `origin/v2`)
 
 Full architecture, threat model, signing-byte contract (`fathaker-sig-v1`), key-management & recovery runbook, anti-replay/rollback policy, PostgreSQL DB-level immutability coverage matrix, dependency remediation report, publication eligibility matrix, and adversarial qualification evidence are documented in **[`docs/v2/quran-core-phase6c-security.md`](quran-core-phase6c-security.md)**.
 
@@ -294,4 +294,14 @@ Full architecture, threat model, signing-byte contract (`fathaker-sig-v1`), key-
    - Regressions (verified at `89f628e`; zero frontend files changed since): Phase 6A **7/7 PASS**, Phase 6B **14/14 PASS**, production fail-closed **PASS**, `npm run check` (`0` errors/`0` warnings), `npm test` (`24/24` with full-corpus oracles + Python↔TS parity + active TOCTOU single-read unit tests) **PASS**, `npm run build` + `npm run test:pwa` + `WEB_LOCKS=1 npm run test:pwa` **PASS**.
 8. **Live Surfaces & Portable Review Archive:** Updated interactive report (`:4195/#p6c`), machine-readable summaries (`phase6c_implementation_summary.json`, `phase6c_security_qualification.json`), and negatively-audited portable Phase 6C review archive (`Fathaker-V2-Quran-Core-Phase6C-Review.zip`) recorded in gitignored `HANDOFF.local.md`; protected artifacts `db.sqlite3`, `qul-bundle.zip`, and `main` verified SHA-256 unchanged.
 
-Do NOT push, merge into `main`, deploy publicly, generate real production keys, or start Phase 6D until separately authorized by the owner.
+### Phase 6C Closure Disposition & Remaining Open Gates
+
+- **Phase 6C Implementation:** **OWNER ACCEPTED — CLOSED** (pushed to `origin/v2`; `main` untouched at `fc5c3b3aba3b5133faa396701731f66426c08c0b`).
+- **Live Neon role provisioning & security preflight:** **PENDING** (verified on disposable local PostgreSQL 17 only).
+- **Production signing key ceremony:** **PENDING** (`PRODUCTION_TRUST_ROOTS = []`).
+- **Content rights clearance:** **PENDING** (`public_eligible` remains fail-closed).
+- **Mutashabihat scholarly approval:** **PENDING** (`0 / 814` approved).
+- **Physical Android / iOS qualification:** **Phase 6D (READY — NOT STARTED)**.
+- **Real external Quran audio verification:** **DEFERRED BY OWNER** until the dedicated Fathaker Recitation System.
+
+Do NOT merge into `main`, deploy publicly, touch live Neon, generate real production keys, or start Phase 6D until separately authorized by the owner.

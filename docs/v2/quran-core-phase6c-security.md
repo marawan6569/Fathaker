@@ -1,8 +1,9 @@
 # Fathaker V2 — Phase 6C: Security, Content Authenticity & Publishing
 
-**Status:** READY FOR OWNER REVIEW (local `v2` checkpoint — NOT pushed, NOT merged to `main`, NOT deployed publicly)  
+**Status:** **OWNER ACCEPTED — CLOSED** (checkpointed on `origin/v2` — **NOT merged to `main`**, **NOT deployed publicly**, **NO live Neon changes**, **NO production signing keys generated**, **Phase 6D READY — NOT started**)  
 **Baseline:** Closed Phase 6B checkpoint `f75e2155b3d30d613f74058f0809dbb766b7c741` (protected production `main` untouched at `fc5c3b3aba3b5133faa396701731f66426c08c0b`)  
-**Scope:** Simple, auditable cryptographic content authenticity, anti-replay, PostgreSQL DB-level immutability, offline integrity binding, application/dependency security hardening, and fail-closed publishing readiness for Fathaker V2's first public release.
+**Implementation Checkpoints:** Initial Phase 6C `0e70585091799e56dbfd018755827b24d4731928` → Defensive remediation `89f628e6d69a59977de975570c6db8b370c0e694` → Operational corrections `687cf26a4b39b9a38e3b9e66772b87517d2f4300` → Final closure commit on `origin/v2` (`git rev-parse HEAD`).  
+**Scope:** Simple, auditable cryptographic content authenticity, anti-replay, PostgreSQL DB-level immutability & least-privilege preflight, single-read offline integrity binding, application/dependency security hardening, and fail-closed publishing readiness for Fathaker V2's first public release.
 
 ---
 
@@ -288,11 +289,16 @@ Fail-closed publication enforcement (`visibility="public_eligible"` in `backend/
 
 ---
 
-## 10. Remaining Risks & Open Blockers Before Public Release
+## 10. Closure Disposition — Verified Implementation vs. Remaining Open Gates
 
-1. **Content Rights & Licensing Clearance (BLOCKER):** 11 QUL datasets with `licence: null`, Digital Khatt `OFL.txt` verification, and Uthmanic Hafs EULA confirmation require owner/legal clearance.
-2. **Independent Scholarly Review of Mutashabihat (BLOCKER for public Mutashabihat):** Currently `0 / 814` phrases are scholarly-approved.
-3. **Production Key Provisioning (BLOCKER for production builds):** Owner authorization required to generate offline production Ed25519 keys and populate `PRODUCTION_TRUST_ROOTS`.
-4. **Live Neon PostgreSQL 18.7 Role Separation & Preflight (BLOCKER before production PG rollout):** Provisioning the dedicated non-owner runtime role, rotating `fathaker-database-url`, applying `0007`/`0008`, and passing `check_pg_runtime_security` on live Neon (`fathaker_db`) remain unverified pending owner approval (verified locally on disposable PostgreSQL 17 only).
-5. **Physical Device & Native Packaging Acceptance (Phase 6D):** Physical Android device, physical iOS / WKWebView, Capacitor 8 / Gradle / AGP / SDK 36 upgrade (dropping the temporary `tar@8.1.8` override), and store signing remain separate platform milestones.
-6. **Real External Quran Audio (DEFERRED BY OWNER):** Deferred until the Dedicated Fathaker Recitation System.
+Phase 6C implementation and defensive/operational verification are **OWNER ACCEPTED — CLOSED** on `origin/v2`. Closure of Phase 6C **does not** waive or claim completion of the following independent production, scholarly, legal, or platform gates:
+
+| Gate / Scope Item | Disposition | Details |
+|---|---|---|
+| **Phase 6C Implementation & Defensive Controls** | **OWNER ACCEPTED — CLOSED** | Detached Ed25519 signing (`fathaker-sig-v1`), anti-replay & authenticated rollback (existing channel + target manifest), single-read verified content consumption + compile-time trust-domain isolation, PG `0007`/`0008` (`32` triggers, `21` trigger + `9` helper functions in `quran_core_guard`), `check_pg_runtime_security` preflight, Neon role-separation runbooks, Capacitor CLI `tar@8.1.8` override, CSP/SW hardening, and fail-closed rights gates verified on disposable PG17, SQLite, Chromium (`S1..S13`), and Android API 31 emulator. |
+| **Live Neon Role Provisioning & Security Preflight** | **PENDING** | Verified locally on disposable PostgreSQL 17 only. Provisioning the non-owner runtime role on live Neon PostgreSQL 18.7 (`fathaker_db`), rotating `fathaker-database-url`, applying `0007`/`0008`, and passing live `check_pg_runtime_security` remain unverified pending owner authorization. |
+| **Production Signing Key Ceremony** | **PENDING** | `PRODUCTION_TRUST_ROOTS = []` (fail-closed). Zero real production Ed25519 keys generated; requires separate owner-authorized offline key ceremony. |
+| **Content Rights & Licensing Clearance** | **PENDING** | 11 QUL datasets with `licence: null`, Digital Khatt `OFL.txt` verification, and Uthmanic Hafs KFGQPC conditions require owner/legal clearance (`public_eligible` remains fail-closed). |
+| **Mutashabihat Scholarly Approval** | **PENDING** | Currently `0 / 814` phrases are scholarly-approved (`public_eligible` exports approved phrases only). |
+| **Physical Android / iOS Qualification** | **Phase 6D (READY — NOT STARTED)** | Physical Android device, physical iOS / WKWebView, Capacitor 8 / Gradle / AGP / SDK 36 upgrade (dropping the temporary `tar@8.1.8` override), live screen-reader audit, and store signing belong to Phase 6D. |
+| **Real External Quran Audio Verification** | **DEFERRED BY OWNER** | Explicitly deferred until the dedicated Fathaker Recitation System; untouched in Phase 6C. |
