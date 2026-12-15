@@ -20,9 +20,11 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import time
 from collections import defaultdict
+from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -37,7 +39,9 @@ from ..exceptions import ContentPublishError, SignatureVerificationError
 from .signing import (
     SIG_CONTRACT_VERSION,
     SUPPORTED_ALGORITHM,
+    VALID_TRUST_DOMAINS,
     SigningKeySpec,
+    TrustRootKey,
     publication_mode_to_trust_domain,
     sign_canonical_artifact,
     verify_detached_signature,
@@ -1818,26 +1822,42 @@ def publish_content_release(
     return report
 
 
+_SAFE_REPO_SEGMENT_RE = re.compile(r"^[a-zA-Z0-9._-]{1,64}$")
+
+
+def _assert_safe_repo_segment(value: str, label: str) -> str:
+    if not isinstance(value, str) or not _SAFE_REPO_SEGMENT_RE.match(value) or value in {".", ".."} or ".." in value:
+        raise ContentPublishError(f"Invalid {label}: {value!r}")
+    return value
+
+
 def publish_authorized_channel_rollback(
     output_dir: Path,
     *,
     channel_name: str,
     target_release_id: str,
-    signing_keys: list[SigningKeySpec] | tuple[SigningKeySpec, ...],
+    signing_keys: Sequence[SigningKeySpec],
     reason: str,
     incident_id: str,
     trust_domain: str = "production",
+    trust_roots: Sequence[TrustRootKey] | None = None,
     channel_sequence: int | None = None,
     published_at: str | None = None,
 ) -> dict:
     """Issue a signed, strictly higher-sequence emergency rollback channel pointer.
 
-    Does not re-sign or mutate immutable release packs; verifies the rollback target's existing
-    manifest + detached signature first, increments `channelSequence` strictly above the current
-    channel high-water sequence, attaches signed `rollbackAuthorization`, and atomically promotes
-    the new channel pointer and its detached Ed25519 signature.
+    Does not re-sign or mutate immutable release packs; cryptographically authenticates the
+    rollback target's existing manifest + detached Ed25519 signature against the applicable
+    trusted keys, manifest identity, trust domain/environment, and revocation/retirement policy
+    before authorizing the rollback, increments `channelSequence` strictly above the current
+    channel high-water sequence, attaches signed `rollbackAuthorization`, verifies the newly
+    signed channel pointer against the same trust policy, and atomically promotes the channel.
     """
     out_root = _assert_safe_output_dir(output_dir)
+    _assert_safe_repo_segment(channel_name, "channel_name")
+    _assert_safe_repo_segment(target_release_id, "target_release_id")
+    if trust_domain not in VALID_TRUST_DOMAINS:
+        raise ContentPublishError(f"Unsupported trust_domain: {trust_domain!r}")
     if not signing_keys:
         raise ContentPublishError("Signing keys are mandatory for authorized emergency rollback.")
     for sk in signing_keys:
@@ -1846,6 +1866,19 @@ def publish_authorized_channel_rollback(
                 f"Signing key '{sk.key_id}' trustDomain='{sk.trust_domain}' != '{trust_domain}'."
             )
 
+    if trust_roots is not None:
+        effective_trust_roots: list[TrustRootKey] = list(trust_roots)
+        if not effective_trust_roots:
+            raise SignatureVerificationError(
+                "UNKNOWN_KEY",
+                "Cannot authenticate rollback target with an empty trust_roots list.",
+            )
+        for root in effective_trust_roots:
+            if not isinstance(root, TrustRootKey):
+                raise ContentPublishError(f"Invalid trust root entry: {root!r}")
+    else:
+        effective_trust_roots = [sk.to_trust_root() for sk in signing_keys]
+
     channel_rel_path = f"channels/{channel_name}.json"
     channel_sig_rel_path = f"channels/{channel_name}.sig.json"
     channel_target = out_root / channel_rel_path
@@ -1853,7 +1886,15 @@ def publish_authorized_channel_rollback(
     if not channel_target.is_file():
         raise ContentPublishError(f"Channel pointer not found: {channel_target}")
 
-    old_ch = json.loads(channel_target.read_text(encoding="utf-8"))
+    try:
+        old_ch = json.loads(channel_target.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise ContentPublishError(f"Existing channel pointer '{channel_rel_path}' is malformed JSON: {exc}") from exc
+    _validate_v2_schema("channel", old_ch)
+    if old_ch.get("channel") != channel_name:
+        raise ContentPublishError(
+            f"Existing channel pointer declares channel='{old_ch.get('channel')}' != '{channel_name}'."
+        )
     if old_ch.get("trustDomain") != trust_domain:
         raise ContentPublishError(
             f"Channel '{channel_name}' trustDomain='{old_ch.get('trustDomain')}' != '{trust_domain}'."
@@ -1874,18 +1915,96 @@ def publish_authorized_channel_rollback(
     target_manifest_sig_rel = f"releases/{target_release_id}/manifest.sig.json"
     target_manifest_path = out_root / target_manifest_rel
     target_manifest_sig_path = out_root / target_manifest_sig_rel
-    if not target_manifest_path.is_file() or not target_manifest_sig_path.is_file():
+    if not target_manifest_path.is_file():
         raise ContentPublishError(
-            f"Rollback target release '{target_release_id}' manifest or detached signature missing."
+            f"Rollback target release '{target_release_id}' manifest missing: {target_manifest_rel}"
+        )
+    if not target_manifest_sig_path.is_file():
+        raise SignatureVerificationError(
+            "MISSING_SIGNATURE",
+            f"Rollback target release '{target_release_id}' detached signature missing: {target_manifest_sig_rel}",
+        )
+    if not target_manifest_path.resolve().is_relative_to(out_root) or not target_manifest_sig_path.resolve().is_relative_to(out_root):
+        raise ContentPublishError(
+            f"Rollback target paths for '{target_release_id}' resolve outside repository root."
         )
 
     target_manifest_bytes = target_manifest_path.read_bytes()
-    target_manifest = json.loads(target_manifest_bytes.decode("utf-8"))
+    try:
+        target_manifest_sig_envelope = json.loads(target_manifest_sig_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        raise SignatureVerificationError(
+            "MALFORMED_ENVELOPE",
+            f"Rollback target signature '{target_manifest_sig_rel}' is not valid UTF-8 JSON: {exc}",
+        ) from exc
+
+    # Cryptographically authenticate target manifest against trusted keys, subject/identity,
+    # environment trustDomain, canonical JSON bytes, and revocation/retirement policy BEFORE
+    # authorizing rollback or mutating channel state.
+    target_sig_verification = verify_detached_signature(
+        target_manifest_bytes,
+        target_manifest_sig_envelope,
+        expected_trust_domain=trust_domain,
+        expected_artifact_type="manifest",
+        expected_subject=target_manifest_rel,
+        trust_roots=effective_trust_roots,
+        channel_sequence=next_seq,
+    )
+
+    try:
+        target_manifest = json.loads(target_manifest_bytes.decode("utf-8"))
+    except Exception as exc:
+        raise ContentPublishError(
+            f"Rollback target manifest '{target_manifest_rel}' is not valid UTF-8 JSON: {exc}"
+        ) from exc
     _validate_v2_schema("manifest", target_manifest)
+    if target_manifest["releaseId"] != target_release_id:
+        raise ContentPublishError(
+            f"Rollback target manifest releaseId='{target_manifest['releaseId']}' != '{target_release_id}'."
+        )
     if target_manifest["trustDomain"] != trust_domain:
         raise ContentPublishError(
             f"Rollback target manifest trustDomain='{target_manifest['trustDomain']}' != '{trust_domain}'."
         )
+    if publication_mode_to_trust_domain(target_manifest["publicationMode"]) != trust_domain:
+        raise ContentPublishError(
+            f"Rollback target manifest publicationMode='{target_manifest['publicationMode']}' "
+            f"does not match trustDomain='{trust_domain}'."
+        )
+    if old_ch.get("publicationMode") != target_manifest["publicationMode"]:
+        raise ContentPublishError(
+            f"Rollback target publicationMode='{target_manifest['publicationMode']}' "
+            f"!= channel publicationMode='{old_ch.get('publicationMode')}'."
+        )
+    trust_model = target_manifest.get("trustModel") or {}
+    if trust_model.get("authenticityStatus") != "ed25519_detached_signed_v1":
+        raise ContentPublishError(
+            f"Rollback target manifest authenticityStatus='{trust_model.get('authenticityStatus')}' "
+            "is not 'ed25519_detached_signed_v1'."
+        )
+    if trust_model.get("sigContractVersion") != SIG_CONTRACT_VERSION:
+        raise SignatureVerificationError(
+            "UNSUPPORTED_CONTRACT",
+            f"Rollback target manifest sigContractVersion='{trust_model.get('sigContractVersion')}' "
+            f"!= '{SIG_CONTRACT_VERSION}'.",
+        )
+    if trust_model.get("signatureAlgorithm") != SUPPORTED_ALGORITHM:
+        raise SignatureVerificationError(
+            "UNSUPPORTED_ALGORITHM",
+            f"Rollback target manifest signatureAlgorithm='{trust_model.get('signatureAlgorithm')}' "
+            f"!= '{SUPPORTED_ALGORITHM}'.",
+        )
+    declared_key_ids = trust_model.get("signingKeyIds")
+    if not isinstance(declared_key_ids, list) or not declared_key_ids:
+        raise ContentPublishError(
+            f"Rollback target manifest '{target_release_id}' is missing declared trustModel.signingKeyIds."
+        )
+    for verified_kid in target_sig_verification["verifiedKeyIds"]:
+        if verified_kid not in declared_key_ids:
+            raise SignatureVerificationError(
+                "KEY_MISMATCH",
+                f"Verified signature keyId '{verified_kid}' is not declared in manifest trustModel.signingKeyIds.",
+            )
 
     target_manifest_sha = _sha256_bytes(target_manifest_bytes)
     new_channel_payload: dict = {
@@ -1921,6 +2040,17 @@ def publish_authorized_channel_rollback(
     )
     new_channel_sig_bytes = canonical_json_bytes(new_channel_sig)
 
+    # Verify newly signed channel against the exact trust_roots policy BEFORE replacing files on disk.
+    verify_detached_signature(
+        new_channel_bytes,
+        new_channel_sig,
+        expected_trust_domain=trust_domain,
+        expected_artifact_type="channel",
+        expected_subject=channel_rel_path,
+        trust_roots=effective_trust_roots,
+        channel_sequence=next_seq,
+    )
+
     with TemporaryDirectory(dir=out_root) as stage_str:
         stage_dir = Path(stage_str)
         sig_tmp = stage_dir / f"{channel_name}.sig.json.tmp"
@@ -1931,14 +2061,13 @@ def publish_authorized_channel_rollback(
         ch_tmp.write_bytes(new_channel_bytes)
         ch_tmp.replace(channel_target)
 
-    publisher_roots = [sk.to_trust_root() for sk in signing_keys]
     verify_detached_signature(
         channel_target.read_bytes(),
         json.loads(channel_sig_target.read_text(encoding="utf-8")),
         expected_trust_domain=trust_domain,
         expected_artifact_type="channel",
         expected_subject=channel_rel_path,
-        trust_roots=publisher_roots,
+        trust_roots=effective_trust_roots,
         channel_sequence=next_seq,
     )
     return {
@@ -1953,4 +2082,5 @@ def publish_authorized_channel_rollback(
         "channelPath": channel_rel_path,
         "channelSignaturePath": channel_sig_rel_path,
         "signingKeyIds": sorted({sk.key_id for sk in signing_keys}),
+        "targetVerifiedKeyIds": list(target_sig_verification["verifiedKeyIds"]),
     }

@@ -21,6 +21,7 @@ from ..models import (
     MushafLayoutVersion,
     MutashabihatOccurrence,
     MutashabihatPhrase,
+    QuranCorpus,
     ReleaseChannel,
     RenderProfile,
     ScriptVariant,
@@ -386,10 +387,12 @@ def validate_release(
     validate_corpus: bool = True,
     strict_corpus_counts: bool = True,
 ) -> dict:
-    if release.status not in {"draft", "validated"}:
+    locked_release = ContentRelease.objects.select_for_update().get(pk=release.pk)
+    if locked_release.status not in {"draft", "validated"}:
         raise ReleaseLifecycleError(
-            f"Only draft/validated releases can be validated (release '{release.release_id}' is '{release.status}')."
+            f"Only draft/validated releases can be validated (release '{locked_release.release_id}' is '{locked_release.status}')."
         )
+    release.status = locked_release.status
     report = validate_release_integrity(
         release,
         require_public_rights=require_public_rights,
@@ -410,9 +413,10 @@ def validate_release(
 
 @transaction.atomic
 def approve_release(release: ContentRelease) -> ContentRelease:
-    if release.status != "validated":
+    locked_release = ContentRelease.objects.select_for_update().get(pk=release.pk)
+    if locked_release.status != "validated":
         raise ReleaseLifecycleError(
-            f"Release '{release.release_id}' must be 'validated' before approval (current: '{release.status}')."
+            f"Release '{locked_release.release_id}' must be 'validated' before approval (current: '{locked_release.status}')."
         )
     release.status = "approved"
     release.save()
@@ -430,14 +434,72 @@ def publish_release(
     validate_corpus: bool = True,
     strict_corpus_counts: bool = True,
 ) -> ContentRelease:
-    """Freeze inputs, compute deterministic manifest SHA-256, and transition approved -> published."""
-    # Acquire row-level FOR UPDATE lock before reading pinned inputs so concurrent PostgreSQL
-    # transactions attempting to mutate pins or pinned content serialize cleanly against publication.
-    locked_release = ContentRelease.objects.select_for_update().get(pk=release.pk)
+    """Freeze inputs, compute deterministic manifest SHA-256, and transition approved -> published.
+
+    Acquires PostgreSQL row locks in the canonical deadlock-free hierarchy matching the DB triggers:
+      1. QuranCorpus (FOR NO KEY UPDATE) — serializes all corpus-scoped tables & release pins
+      2. SourceVersion / EditorialCorrection / AssetPack (FOR NO KEY UPDATE, ordered by id)
+      3. ContentRelease (FOR UPDATE, ordered by id)
+      4. ReleaseChannel (FOR UPDATE)
+    """
+    # Step 1: Lock parent QuranCorpus first so no concurrent mutation to canonical tokens,
+    # script variants, layouts, search profiles, render profiles, or release pins can interleave.
+    QuranCorpus.objects.select_for_update(no_key=True).get(pk=release.corpus_id)
+
+    # Step 2: Lock corpus-independent pinned parents in deterministic id order.
+    sv_ids = sorted(
+        set(release.source_pins.values_list("source_version_id", flat=True))
+        | set(release.mutashabihat_pins.values_list("source_version_id", flat=True))
+    )
+    if sv_ids:
+        list(SourceVersion.objects.select_for_update(no_key=True).filter(pk__in=sv_ids).order_by("id"))
+
+    corr_ids = sorted(set(release.correction_pins.values_list("correction_id", flat=True)))
+    if corr_ids:
+        list(EditorialCorrection.objects.select_for_update(no_key=True).filter(pk__in=corr_ids).order_by("id"))
+
+    rp_pack_rows = release.render_profile_pins.values_list(
+        "render_profile__font_pack_id",
+        "render_profile__surah_header_pack_id",
+        "render_profile__juz_header_pack_id",
+    )
+    pack_ids = set(release.asset_pack_pins.values_list("asset_pack_id", flat=True))
+    for font_id, surah_hdr_id, juz_hdr_id in rp_pack_rows:
+        for pid in (font_id, surah_hdr_id, juz_hdr_id):
+            if pid is not None:
+                pack_ids.add(pid)
+    if pack_ids:
+        list(AssetPack.objects.select_for_update(no_key=True).filter(pk__in=sorted(pack_ids)).order_by("id"))
+
+    # Step 3: Lock ContentRelease row(s) FOR UPDATE in deterministic id order.
+    locked_channel = None
+    rel_ids = {release.pk}
+    if channel is not None:
+        if channel.corpus_id != release.corpus_id:
+            raise ReleaseLifecycleError(
+                f"Channel '{channel.code}' corpus does not match release '{release.release_id}'."
+            )
+        prior_id = (
+            ReleaseChannel.objects.filter(pk=channel.pk)
+            .values_list("active_release_id", flat=True)
+            .first()
+        )
+        if prior_id is not None:
+            rel_ids.add(prior_id)
+
+    locked_releases = {
+        r.pk: r
+        for r in ContentRelease.objects.select_for_update().filter(pk__in=sorted(rel_ids)).order_by("id")
+    }
+    locked_release = locked_releases[release.pk]
     if locked_release.status != "approved":
         raise ReleaseLifecycleError(
             f"Release '{locked_release.release_id}' must be 'approved' before publication (current: '{locked_release.status}')."
         )
+    if channel is not None:
+        # Step 4: Lock ReleaseChannel FOR UPDATE.
+        locked_channel = ReleaseChannel.objects.select_for_update().get(pk=channel.pk)
+
     release.status = locked_release.status
     report = validate_release_integrity(
         release,
@@ -460,20 +522,20 @@ def publish_release(
     release.status = "published"
     release.save()
 
-    if channel is not None:
-        if channel.corpus_id != release.corpus_id:
-            raise ReleaseLifecycleError(
-                f"Channel '{channel.code}' corpus does not match release '{release.release_id}'."
-            )
-        prior = channel.active_release
+    if locked_channel is not None and channel is not None:
+        prior = locked_releases.get(locked_channel.active_release_id) if locked_channel.active_release_id else None
         if prior is not None and prior.pk != release.pk and prior.status == "published":
             prior.status = "superseded"
             prior.save()
-        channel.previous_release = prior
-        channel.active_release = release
-        channel.updated_by = actor
-        channel.change_reason = reason or f"Published {release.release_id}"
-        channel.save()
+        locked_channel.previous_release = prior
+        locked_channel.active_release = release
+        locked_channel.updated_by = actor
+        locked_channel.change_reason = reason or f"Published {release.release_id}"
+        locked_channel.save()
+        channel.previous_release = locked_channel.previous_release
+        channel.active_release = locked_channel.active_release
+        channel.updated_by = locked_channel.updated_by
+        channel.change_reason = locked_channel.change_reason
 
     return release
 
@@ -489,22 +551,42 @@ def rollback_channel(
     """Repoint a ReleaseChannel to a prior immutable release without re-importing upstream data."""
     if channel.corpus_id != target_release.corpus_id:
         raise ReleaseLifecycleError("Target rollback release belongs to a different QuranCorpus.")
-    if target_release.status not in {"published", "superseded"}:
-        raise ReleaseLifecycleError(
-            f"Cannot roll back to release '{target_release.release_id}' in status '{target_release.status}'."
-        )
-    verify_release_reproducibility(target_release)
+    QuranCorpus.objects.select_for_update(no_key=True).get(pk=channel.corpus_id)
+    current_id = (
+        ReleaseChannel.objects.filter(pk=channel.pk)
+        .values_list("active_release_id", flat=True)
+        .first()
+    )
+    rel_ids = {target_release.pk}
+    if current_id is not None:
+        rel_ids.add(current_id)
+    locked_releases = {
+        r.pk: r
+        for r in ContentRelease.objects.select_for_update().filter(pk__in=sorted(rel_ids)).order_by("id")
+    }
+    locked_target = locked_releases[target_release.pk]
+    locked_channel = ReleaseChannel.objects.select_for_update().get(pk=channel.pk)
 
-    current = channel.active_release
-    if current is not None and current.pk != target_release.pk and current.status == "published":
+    if locked_target.status not in {"published", "superseded"}:
+        raise ReleaseLifecycleError(
+            f"Cannot roll back to release '{locked_target.release_id}' in status '{locked_target.status}'."
+        )
+    verify_release_reproducibility(locked_target)
+
+    current = locked_releases.get(locked_channel.active_release_id) if locked_channel.active_release_id else None
+    if current is not None and current.pk != locked_target.pk and current.status == "published":
         current.status = "rolled_back"
         current.save()
 
-    channel.previous_release = current
-    channel.active_release = target_release
-    channel.updated_by = actor
-    channel.change_reason = reason or f"Rolled back to {target_release.release_id}"
-    channel.save()
+    locked_channel.previous_release = current
+    locked_channel.active_release = locked_target
+    locked_channel.updated_by = actor
+    locked_channel.change_reason = reason or f"Rolled back to {locked_target.release_id}"
+    locked_channel.save()
+    channel.previous_release = locked_channel.previous_release
+    channel.active_release = locked_channel.active_release
+    channel.updated_by = locked_channel.updated_by
+    channel.change_reason = locked_channel.change_reason
     return channel
 
 

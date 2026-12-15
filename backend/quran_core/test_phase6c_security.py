@@ -528,9 +528,222 @@ class Phase6CSignedPublishingAndAuthorizedRollbackTests(Phase5SchemaV2PublisherT
             trust_roots=[self.prod_test_key.to_trust_root()],
             channel_sequence=3,
         )
+        self.assertEqual(rb["targetVerifiedKeyIds"], [self.prod_test_key.key_id])
+
+    def test_authorized_rollback_rejects_unauthenticated_malformed_or_revoked_targets(self):
+        fx = self._build_fixture_corpus("hafs-p6c-rbauth", rights_cleared=True, approve_mutashabihat=True)
+        rel1 = compose_standard_content_release(
+            fx["corpus"], "2026-12-15-rb-r1", require_public_rights=True, strict_corpus_counts=False
+        )
+        rel2 = compose_standard_content_release(
+            fx["corpus"],
+            "2026-12-15-rb-r2",
+            require_public_rights=True,
+            strict_corpus_counts=False,
+            predecessor=rel1,
+        )
+        prod_k2 = generate_ephemeral_signing_key("fathaker-prod-test-k2", "production", seed_bytes=bytes([0x22]) * 32)
+        rogue_key = generate_ephemeral_signing_key("fathaker-prod-rogue", "production", seed_bytes=bytes([0x99]) * 32)
+        out_dir = self.tmp_path / "rb_auth_repo"
+
+        publish_content_release(
+            rel1,
+            out_dir,
+            publication_mode="public_eligible",
+            signing_keys=[self.prod_test_key],
+            release_sequence=1,
+            channel_name="public",
+            font_search_dirs=[self.font_dir],
+        )
+        publish_content_release(
+            rel2,
+            out_dir,
+            publication_mode="public_eligible",
+            signing_keys=[self.prod_test_key, prod_k2],
+            release_sequence=2,
+            channel_name="public",
+            radio_catalog_revision="radio-v2",
+            font_search_dirs=[self.font_dir],
+        )
+
+        ch_path = out_dir / "channels/public.json"
+        ch_sig_path = out_dir / "channels/public.sig.json"
+        orig_ch_bytes = ch_path.read_bytes()
+        orig_ch_sig_bytes = ch_sig_path.read_bytes()
+
+        r1_manifest_path = out_dir / "releases/2026-12-15-rb-r1/manifest.json"
+        r1_sig_path = out_dir / "releases/2026-12-15-rb-r1/manifest.sig.json"
+        orig_r1_manifest = r1_manifest_path.read_bytes()
+        orig_r1_sig = r1_sig_path.read_bytes()
+
+        def _assert_rejected(expected_exc, expected_code=None, **kwargs):
+            call_kwargs = {
+                "channel_name": "public",
+                "target_release_id": "2026-12-15-rb-r1",
+                "signing_keys": [self.prod_test_key],
+                "reason": "Rollback auth test",
+                "incident_id": "INC-AUTH-1",
+                "trust_domain": "production",
+            }
+            call_kwargs.update(kwargs)
+            with self.assertRaises(expected_exc) as ctx:
+                publish_authorized_channel_rollback(out_dir, **call_kwargs)
+            if expected_code is not None:
+                self.assertEqual(ctx.exception.code, expected_code)
+            # Channel pointer and signature on disk must remain completely untouched
+            self.assertEqual(ch_path.read_bytes(), orig_ch_bytes)
+            self.assertEqual(ch_sig_path.read_bytes(), orig_ch_sig_bytes)
+
+        try:
+            # 1. Missing target signature file -> MISSING_SIGNATURE
+            r1_sig_path.unlink()
+            _assert_rejected(SignatureVerificationError, "MISSING_SIGNATURE")
+
+            # 2. Empty / non-JSON malformed target signature file -> MALFORMED_ENVELOPE
+            r1_sig_path.write_text("{not-valid-json", encoding="utf-8")
+            _assert_rejected(SignatureVerificationError, "MALFORMED_ENVELOPE")
+
+            # 3. Malformed signature base64 / wrong length -> MALFORMED_SIGNATURE
+            bad_env = json.loads(orig_r1_sig.decode("utf-8"))
+            bad_env["signatures"][0]["signatureBase64"] = base64.b64encode(b"too-short").decode("ascii")
+            r1_sig_path.write_bytes(canonical_json_bytes(bad_env))
+            _assert_rejected(SignatureVerificationError, "MALFORMED_SIGNATURE")
+
+            # 4. Corrupted 64-byte signature (bit flip) -> INVALID_SIGNATURE
+            flipped_env = json.loads(orig_r1_sig.decode("utf-8"))
+            raw_sig = bytearray(base64.b64decode(flipped_env["signatures"][0]["signatureBase64"]))
+            raw_sig[0] ^= 0xFF
+            flipped_env["signatures"][0]["signatureBase64"] = base64.b64encode(bytes(raw_sig)).decode("ascii")
+            r1_sig_path.write_bytes(canonical_json_bytes(flipped_env))
+            _assert_rejected(SignatureVerificationError, "INVALID_SIGNATURE")
+
+            # 5. Tampered target manifest bytes with original signature -> PAYLOAD_HASH_MISMATCH
+            r1_sig_path.write_bytes(orig_r1_sig)
+            tampered_obj = json.loads(orig_r1_manifest.decode("utf-8"))
+            tampered_obj["editionCode"] = "forged-edition"
+            tampered_bytes = canonical_json_bytes_strict(tampered_obj)
+            r1_manifest_path.write_bytes(tampered_bytes)
+            _assert_rejected(SignatureVerificationError, "PAYLOAD_HASH_MISMATCH")
+
+            # 6. Tampered target manifest with recomputed payloadSha256 (unsigned hash forge) -> INVALID_SIGNATURE
+            forged_hash_env = json.loads(orig_r1_sig.decode("utf-8"))
+            forged_hash_env["payloadSha256"] = hashlib.sha256(tampered_bytes).hexdigest()
+            r1_sig_path.write_bytes(canonical_json_bytes(forged_hash_env))
+            _assert_rejected(SignatureVerificationError, "INVALID_SIGNATURE")
+
+            # 7. Target manifest signed by untrusted / rogue key -> UNKNOWN_KEY
+            r1_manifest_path.write_bytes(orig_r1_manifest)
+            rogue_env = sign_canonical_artifact(
+                orig_r1_manifest,
+                trust_domain="production",
+                artifact_type="manifest",
+                subject="releases/2026-12-15-rb-r1/manifest.json",
+                signing_keys=[rogue_key],
+            )
+            r1_sig_path.write_bytes(canonical_json_bytes(rogue_env))
+            _assert_rejected(SignatureVerificationError, "UNKNOWN_KEY")
+
+            # 8. Cross-environment / private_development signature placed on production target -> TRUST_DOMAIN_MISMATCH
+            dev_env = sign_canonical_artifact(
+                orig_r1_manifest,
+                trust_domain="private_development",
+                artifact_type="manifest",
+                subject="releases/2026-12-15-rb-r1/manifest.json",
+                signing_keys=[self.dev_test_key],
+            )
+            r1_sig_path.write_bytes(canonical_json_bytes(dev_env))
+            _assert_rejected(
+                SignatureVerificationError,
+                "TRUST_DOMAIN_MISMATCH",
+                trust_roots=[self.prod_test_key.to_trust_root(), self.dev_test_key.to_trust_root()],
+            )
+
+            # 9. Wrong subject (valid R2 manifest + R2 sig copied into R1 directory!) -> SUBJECT_MISMATCH
+            r2_manifest = (out_dir / "releases/2026-12-15-rb-r2/manifest.json").read_bytes()
+            r2_sig = (out_dir / "releases/2026-12-15-rb-r2/manifest.sig.json").read_bytes()
+            r1_manifest_path.write_bytes(r2_manifest)
+            r1_sig_path.write_bytes(r2_sig)
+            _assert_rejected(SignatureVerificationError, "SUBJECT_MISMATCH")
+
+            # 10. Wrong artifactType (valid channel signature placed as manifest signature) -> ARTIFACT_TYPE_MISMATCH
+            r1_manifest_path.write_bytes(orig_r1_manifest)
+            ch_as_manifest_env = sign_canonical_artifact(
+                orig_r1_manifest,
+                trust_domain="production",
+                artifact_type="channel",
+                subject="releases/2026-12-15-rb-r1/manifest.json",
+                signing_keys=[self.prod_test_key],
+            )
+            r1_sig_path.write_bytes(canonical_json_bytes(ch_as_manifest_env))
+            _assert_rejected(SignatureVerificationError, "ARTIFACT_TYPE_MISMATCH")
+
+            # 11. Valid R1 signature, but signing key is REVOKED in trust_roots policy -> REVOKED_KEY
+            r1_sig_path.write_bytes(orig_r1_sig)
+            _assert_rejected(
+                SignatureVerificationError,
+                "REVOKED_KEY",
+                signing_keys=[prod_k2],
+                trust_roots=[
+                    self.prod_test_key.to_trust_root(status="revoked"),
+                    prod_k2.to_trust_root(status="active"),
+                ],
+            )
+
+            # 12. Valid R1 signature, but signing key is RETIRED before next_seq=3 -> RETIRED_KEY
+            _assert_rejected(
+                SignatureVerificationError,
+                "RETIRED_KEY",
+                signing_keys=[prod_k2],
+                trust_roots=[
+                    self.prod_test_key.to_trust_root(status="retiring", max_channel_sequence=2),
+                    prod_k2.to_trust_root(status="active"),
+                ],
+            )
+
+            # 13. Valid R1 signature signed by prod_test_key while rolling back with prod_k2 ONLY without trust_roots -> UNKNOWN_KEY
+            _assert_rejected(
+                SignatureVerificationError,
+                "UNKNOWN_KEY",
+                signing_keys=[prod_k2],
+            )
+
+            # 14. Empty trust_roots list fails closed -> UNKNOWN_KEY
+            _assert_rejected(
+                SignatureVerificationError,
+                "UNKNOWN_KEY",
+                trust_roots=[],
+            )
+
+            # 15. Path traversal target_release_id rejected -> ContentPublishError
+            _assert_rejected(
+                ContentPublishError,
+                target_release_id="../channels",
+            )
+
+            # 16. Valid key-rotation rollback: R1 signed by k1 (still active), new channel signed by k2,
+            #     with explicit trust_roots containing both k1 and k2 -> PASS!
+            rb = publish_authorized_channel_rollback(
+                out_dir,
+                channel_name="public",
+                target_release_id="2026-12-15-rb-r1",
+                signing_keys=[prod_k2],
+                trust_roots=[
+                    self.prod_test_key.to_trust_root(status="active"),
+                    prod_k2.to_trust_root(status="active"),
+                ],
+                reason="Key-rotation authorized rollback R2 -> R1",
+                incident_id="INC-AUTH-ROTATE",
+                trust_domain="production",
+            )
+            self.assertEqual(rb["channelSequence"], 3)
+            self.assertEqual(rb["targetVerifiedKeyIds"], [self.prod_test_key.key_id])
+            self.assertEqual(rb["signingKeyIds"], [prod_k2.key_id])
+        finally:
+            r1_manifest_path.write_bytes(orig_r1_manifest)
+            r1_sig_path.write_bytes(orig_r1_sig)
 
 
-def _create_full_locked_fixture_graph(suffix: str = "pg1"):
+def _create_full_locked_fixture_graph(suffix: str = "pg1", *, create_release: bool = True):
     """Build a complete QuranCore graph including a locked ContentRelease for DB immutability tests."""
     def mk_sv(code, kind):
         res, _ = SourceResource.objects.get_or_create(
@@ -735,18 +948,20 @@ def _create_full_locked_fixture_graph(suffix: str = "pg1"):
         reviewed_by="scholar", applied_correction=corr,
     )
 
-    rel = ContentRelease.objects.create(release_id=f"pg-rel-{suffix}", schema_version=2, corpus=corpus, status="draft")
-    pin_source_version(rel, sv_meta)
-    pin_source_version(rel, sv_hafs)
-    pin_source_version(rel, sv_layout)
-    pin_source_version(rel, sv_font)
-    pin_source_version(rel, sv_mut)
-    pin_script_variant(rel, sv_var)
-    pin_search_profile(rel, spv)
-    pin_mushaf_layout(rel, layout)
-    pin_asset_pack(rel, pack)
-    pin_render_profile(rel, rp)
-    pin_mutashabihat_snapshot(rel, sv_mut, allow_empty=False)
+    rel = None
+    if create_release:
+        rel = ContentRelease.objects.create(release_id=f"pg-rel-{suffix}", schema_version=2, corpus=corpus, status="draft")
+        pin_source_version(rel, sv_meta)
+        pin_source_version(rel, sv_hafs)
+        pin_source_version(rel, sv_layout)
+        pin_source_version(rel, sv_font)
+        pin_source_version(rel, sv_mut)
+        pin_script_variant(rel, sv_var)
+        pin_search_profile(rel, spv)
+        pin_mushaf_layout(rel, layout)
+        pin_asset_pack(rel, pack)
+        pin_render_profile(rel, rp)
+        pin_mutashabihat_snapshot(rel, sv_mut, allow_empty=False)
 
     return {
         "corpus": corpus, "surah": surah, "a1": a1, "a2": a2, "t1": t1, "t4": t4, "div": div,
@@ -995,6 +1210,21 @@ class Phase6CPostgreSQLImmutabilityTests(TestCase):
             [rel.id],
             "ContentRelease superseded -> published",
         )
+        # Direct INSERT into locked status is blocked
+        self._assert_sql_blocked(
+            """INSERT INTO quran_core_contentrelease
+               (release_id, schema_version, corpus_id, status, input_manifest_json, manifest_sha256,
+                validation_report_json, created_at, published_at)
+               VALUES ('forged-direct-pub', 2, %s, 'published', '{}'::jsonb, %s, '{}'::jsonb, NOW(), NOW())""",
+            [fx["corpus"].id, "a" * 64],
+            "ContentRelease direct INSERT published",
+        )
+        # Mutating created_at on locked ContentRelease is blocked
+        self._assert_sql_blocked(
+            "UPDATE quran_core_contentrelease SET created_at = NOW() - INTERVAL '10 days' WHERE id = %s",
+            [rel.id],
+            "ContentRelease locked created_at",
+        )
 
 
 class Phase6CPostgreSQLConcurrencyAndRoleTests(TransactionTestCase):
@@ -1030,7 +1260,8 @@ class Phase6CPostgreSQLConcurrencyAndRoleTests(TransactionTestCase):
             close_old_connections()
             try:
                 with transaction.atomic():
-                    # Lock ContentRelease FOR UPDATE (same lock as publish_release)
+                    # Acquire canonical step-1 lock (QuranCorpus FOR NO KEY UPDATE), matching publish_release()
+                    QuranCorpus.objects.select_for_update(no_key=True).get(pk=rel.corpus_id)
                     locked = ContentRelease.objects.select_for_update().get(pk=rel.pk)
                     pub_locked.set()
                     mutator_started.wait(timeout=5)
@@ -1076,6 +1307,80 @@ class Phase6CPostgreSQLConcurrencyAndRoleTests(TransactionTestCase):
             ContentReleaseSourceVersion.objects.filter(release=rel, source_version=race_sv).exists()
         )
 
+    def test_single_transaction_create_and_publish_serializes_concurrent_token_mutation(self):
+        if connection.vendor != "postgresql":
+            self.skipTest("PostgreSQL concurrency test runs on PostgreSQL backend.")
+
+        # Build a corpus with NO ContentRelease rows yet; Thread A will create + pin + publish
+        # the first ContentRelease in a single transaction while Thread B races to mutate QuranToken.
+        fx = _create_full_locked_fixture_graph("conc2", create_release=False)
+        corpus = fx["corpus"]
+
+        pub_locked = threading.Event()
+        mutator_started = threading.Event()
+        mutator_result: dict = {}
+
+        def publisher_thread():
+            close_old_connections()
+            try:
+                with transaction.atomic():
+                    QuranCorpus.objects.select_for_update(no_key=True).get(pk=corpus.pk)
+                    pub_locked.set()
+                    mutator_started.wait(timeout=5)
+                    time.sleep(0.25)
+                    new_rel = ContentRelease.objects.create(
+                        release_id="pg-rel-conc2-single-tx",
+                        schema_version=2,
+                        corpus=corpus,
+                        status="draft",
+                    )
+                    pin_source_version(new_rel, fx["sv_meta"])
+                    pin_source_version(new_rel, fx["sv_hafs"])
+                    pin_source_version(new_rel, fx["sv_layout"])
+                    pin_source_version(new_rel, fx["sv_font"])
+                    pin_source_version(new_rel, fx["sv_mut"])
+                    pin_script_variant(new_rel, fx["sv_var"])
+                    pin_search_profile(new_rel, fx["spv"])
+                    pin_mushaf_layout(new_rel, fx["layout"])
+                    pin_asset_pack(new_rel, fx["pack"])
+                    pin_render_profile(new_rel, fx["rp"])
+                    pin_mutashabihat_snapshot(new_rel, fx["sv_mut"], allow_empty=False)
+                    validate_release(new_rel, require_public_rights=True, validate_corpus=False)
+                    approve_release(new_rel)
+                    publish_release(new_rel, require_public_rights=True, validate_corpus=False)
+            finally:
+                close_old_connections()
+
+        def mutator_thread():
+            close_old_connections()
+            try:
+                pub_locked.wait(timeout=5)
+                mutator_started.set()
+                with transaction.atomic():
+                    with connection.cursor() as cur:
+                        cur.execute(
+                            "UPDATE quran_core_qurantoken SET location = '99:99:1' WHERE id = %s",
+                            [fx["t1"].id],
+                        )
+                mutator_result["outcome"] = "UNEXPECTED_SUCCESS"
+            except IntegrityError as exc:
+                mutator_result["outcome"] = "BLOCKED"
+                mutator_result["error"] = str(exc)
+            finally:
+                close_old_connections()
+
+        t_pub = threading.Thread(target=publisher_thread)
+        t_mut = threading.Thread(target=mutator_thread)
+        t_pub.start()
+        t_mut.start()
+        t_pub.join(timeout=15)
+        t_mut.join(timeout=15)
+
+        self.assertEqual(mutator_result.get("outcome"), "BLOCKED", mutator_result)
+        self.assertIn("DB_IMMUTABLE", mutator_result.get("error", ""))
+        fx["t1"].refresh_from_db()
+        self.assertEqual(fx["t1"].location, "1:1:1")
+
     def test_ordinary_least_privilege_postgres_role_cannot_bypass_or_disable_triggers(self):
         if connection.vendor != "postgresql":
             self.skipTest("PostgreSQL role test runs on PostgreSQL backend.")
@@ -1090,6 +1395,7 @@ class Phase6CPostgreSQLConcurrencyAndRoleTests(TransactionTestCase):
 
         role_name = "fathaker_app_roletest"
         role_pw = "fathaker_app_roletest_pw_123"
+        rogue_schema = "fathaker_rogue_schema_test"
         db_settings = connection.settings_dict
         db_name = db_settings["NAME"]
 
@@ -1109,6 +1415,28 @@ class Phase6CPostgreSQLConcurrencyAndRoleTests(TransactionTestCase):
                 REVOKE TRUNCATE, TRIGGER, REFERENCES ON ALL TABLES IN SCHEMA public FROM {role_name};
                 """
             )
+            # Verify least-privilege isolation defaults enforced by migration 0008
+            cur.execute(
+                """
+                SELECT
+                    has_database_privilege(%s, current_database(), 'TEMP'),
+                    has_schema_privilege(%s, 'public', 'CREATE'),
+                    has_schema_privilege(%s, 'quran_core_guard', 'USAGE'),
+                    has_schema_privilege(%s, 'quran_core_guard', 'CREATE'),
+                    EXISTS (
+                        SELECT 1 FROM pg_proc p
+                        JOIN pg_namespace n ON n.oid = p.pronamespace
+                        WHERE n.nspname = 'public' AND p.proname LIKE 'quran_core_%%'
+                    )
+                """,
+                [role_name, role_name, role_name, role_name],
+            )
+            has_temp, has_pub_create, has_guard_usage, has_guard_create, has_legacy_public_fn = cur.fetchone()
+            self.assertFalse(has_temp, "Ordinary role must not inherit TEMP privilege from PUBLIC")
+            self.assertFalse(has_pub_create, "Ordinary role must not have CREATE on public schema")
+            self.assertFalse(has_guard_usage, "Ordinary role must not have USAGE on quran_core_guard schema")
+            self.assertFalse(has_guard_create, "Ordinary role must not have CREATE on quran_core_guard schema")
+            self.assertFalse(has_legacy_public_fn, "Legacy unqualified public.quran_core_* functions must be removed")
 
         try:
             conn_str = (
@@ -1129,7 +1457,50 @@ class Phase6CPostgreSQLConcurrencyAndRoleTests(TransactionTestCase):
                     )
                     app_conn.commit()
 
-                    # 3. Ordinary role CANNOT tamper locked TokenScriptText via raw SQL
+                    # 3. Ordinary role CAN still perform legitimate draft ContentRelease editorial workflow
+                    cur.execute(
+                        """INSERT INTO quran_core_contentrelease
+                           (release_id, schema_version, corpus_id, status, input_manifest_json, manifest_sha256,
+                            validation_report_json, created_at)
+                           VALUES ('role-draft-rel', 2, %s, 'draft', '{}'::jsonb, '', '{}'::jsonb, NOW())
+                           RETURNING id""",
+                        [fx["corpus"].id],
+                    )
+                    draft_rel_id = cur.fetchone()[0]
+                    cur.execute(
+                        """INSERT INTO quran_core_contentreleasesourceversion
+                           (release_id, source_version_id, source_resource_id, pinned_archive_sha256,
+                            pinned_extracted_sha256, pinned_rights_status, pinned_rights_cleared, pinned_at)
+                           VALUES (%s, %s, %s, %s, %s, 'cleared_with_attribution', true, NOW())""",
+                        [draft_rel_id, fx["sv_meta"].id, fx["sv_meta"].resource_id, "a" * 64, "b" * 64],
+                    )
+                    cur.execute("DELETE FROM quran_core_contentreleasesourceversion WHERE release_id = %s", [draft_rel_id])
+                    cur.execute("DELETE FROM quran_core_contentrelease WHERE id = %s", [draft_rel_id])
+                    app_conn.commit()
+
+                    # 4. Ordinary role CANNOT create temp tables by default (TEMP revoked from PUBLIC)
+                    with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                        cur.execute("CREATE TEMP TABLE quran_core_contentrelease (id BIGINT, status TEXT)")
+                    app_conn.rollback()
+
+                    # 5. Ordinary role CANNOT call or replace isolated quran_core_guard functions
+                    with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                        cur.execute("SELECT quran_core_guard.is_locked_status('published')")
+                    app_conn.rollback()
+
+                    with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                        cur.execute(
+                            "CREATE OR REPLACE FUNCTION quran_core_guard.is_locked_status(TEXT) "
+                            "RETURNS BOOLEAN LANGUAGE SQL AS $$ SELECT FALSE $$"
+                        )
+                    app_conn.rollback()
+
+                    # 6. Ordinary role CANNOT set session_replication_role = replica
+                    with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                        cur.execute("SET session_replication_role = 'replica'")
+                    app_conn.rollback()
+
+                    # 7. Ordinary role CANNOT tamper locked TokenScriptText, QuranToken, or published release pins
                     with self.assertRaises(psycopg.errors.CheckViolation):
                         cur.execute(
                             "UPDATE quran_core_tokenscripttext SET text_raw = 'بَسۡمِ' WHERE id = %s",
@@ -1137,23 +1508,134 @@ class Phase6CPostgreSQLConcurrencyAndRoleTests(TransactionTestCase):
                         )
                     app_conn.rollback()
 
-                    # 4. Ordinary role CANNOT disable triggers!
+                    with self.assertRaises(psycopg.errors.CheckViolation):
+                        cur.execute(
+                            "UPDATE quran_core_qurantoken SET location = '99:99:1' WHERE id = %s",
+                            [fx["t1"].id],
+                        )
+                    app_conn.rollback()
+
+                    with self.assertRaises(psycopg.errors.CheckViolation):
+                        cur.execute(
+                            "DELETE FROM quran_core_contentreleasescriptvariant WHERE release_id = %s",
+                            [rel.id],
+                        )
+                    app_conn.rollback()
+
+                    # 8. Ordinary role CANNOT disable triggers or TRUNCATE locked tables
                     with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                         cur.execute("ALTER TABLE quran_core_tokenscripttext DISABLE TRIGGER ALL")
                     app_conn.rollback()
 
-                    # 5. Ordinary role CANNOT TRUNCATE locked tables!
                     with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                         cur.execute("TRUNCATE TABLE quran_core_tokenscripttext")
                     app_conn.rollback()
+
+            # 9. Defense-in-depth regression: EVEN IF an operator explicitly grants TEMP on DB and
+            #    CREATE on an attacker-controlled schema, pg_temp table/function shadowing and
+            #    search_path hijacking MUST STILL FAIL to modify frozen Quran tokens or published pins!
+            with connection.cursor() as cur:
+                cur.execute(
+                    f"""
+                    GRANT TEMP ON DATABASE "{db_name}" TO {role_name};
+                    CREATE SCHEMA IF NOT EXISTS {rogue_schema} AUTHORIZATION {role_name};
+                    """
+                )
+
+            with psycopg.connect(conn_str, autocommit=False) as hijack_conn:
+                with hijack_conn.cursor() as cur:
+                    # Plant shadowing temp tables AND temp functions in pg_temp
+                    cur.execute("CREATE TEMP TABLE quran_core_contentrelease (id BIGINT, status TEXT, corpus_id BIGINT)")
+                    cur.execute("CREATE TEMP TABLE quran_core_scriptvariant (id BIGINT, validation_status TEXT, corpus_id BIGINT)")
+                    cur.execute("CREATE TEMP TABLE quran_core_qurancorpus (id BIGINT, code TEXT)")
+                    cur.execute("CREATE TEMP TABLE quran_core_contentreleasescriptvariant (release_id BIGINT, script_variant_id BIGINT)")
+                    cur.execute(
+                        "CREATE FUNCTION pg_temp.is_locked_status(TEXT) RETURNS BOOLEAN LANGUAGE SQL AS $$ SELECT FALSE $$"
+                    )
+                    cur.execute(
+                        "CREATE FUNCTION pg_temp.release_is_locked(BIGINT) RETURNS BOOLEAN LANGUAGE SQL AS $$ SELECT FALSE $$"
+                    )
+                    cur.execute(
+                        "CREATE FUNCTION pg_temp.script_variant_is_frozen(BIGINT) RETURNS BOOLEAN LANGUAGE SQL AS $$ SELECT FALSE $$"
+                    )
+                    cur.execute(
+                        "CREATE FUNCTION pg_temp.corpus_has_locked_release(BIGINT) RETURNS BOOLEAN LANGUAGE SQL AS $$ SELECT FALSE $$"
+                    )
+                    cur.execute(
+                        "CREATE FUNCTION pg_temp.quran_core_is_locked_status(TEXT) RETURNS BOOLEAN LANGUAGE SQL AS $$ SELECT FALSE $$"
+                    )
+                    # Also plant shadowing tables & functions in custom schema and hijack search_path
+                    cur.execute(
+                        f"CREATE TABLE {rogue_schema}.quran_core_contentrelease (id BIGINT, status TEXT, corpus_id BIGINT)"
+                    )
+                    cur.execute(
+                        f"CREATE TABLE {rogue_schema}.quran_core_scriptvariant (id BIGINT, validation_status TEXT, corpus_id BIGINT)"
+                    )
+                    cur.execute(
+                        f"CREATE FUNCTION {rogue_schema}.is_locked_status(TEXT) RETURNS BOOLEAN LANGUAGE SQL AS $$ SELECT FALSE $$"
+                    )
+                    cur.execute(f"SET search_path = pg_temp, {rogue_schema}, public")
+                    hijack_conn.commit()
+
+                    # Every attempted modification of frozen Quran tokens or published release membership MUST FAIL!
+                    with self.assertRaises(psycopg.errors.CheckViolation) as ctx_tst:
+                        cur.execute(
+                            "UPDATE public.quran_core_tokenscripttext SET text_raw = 'مُحَرَّف' WHERE id = %s",
+                            [fx["tst1"].id],
+                        )
+                    self.assertIn("DB_IMMUTABLE", str(ctx_tst.exception))
+                    hijack_conn.rollback()
+
+                    with self.assertRaises(psycopg.errors.CheckViolation) as ctx_tok:
+                        cur.execute(
+                            "UPDATE public.quran_core_qurantoken SET location = '88:88:1' WHERE id = %s",
+                            [fx["t1"].id],
+                        )
+                    self.assertIn("DB_IMMUTABLE", str(ctx_tok.exception))
+                    hijack_conn.rollback()
+
+                    with self.assertRaises(psycopg.errors.CheckViolation) as ctx_pin:
+                        cur.execute(
+                            "DELETE FROM public.quran_core_contentreleasescriptvariant WHERE release_id = %s",
+                            [rel.id],
+                        )
+                    self.assertIn("DB_IMMUTABLE", str(ctx_pin.exception))
+                    hijack_conn.rollback()
+
+                    with self.assertRaises(psycopg.errors.CheckViolation) as ctx_svpin:
+                        cur.execute(
+                            "DELETE FROM public.quran_core_contentreleasesourceversion WHERE release_id = %s",
+                            [rel.id],
+                        )
+                    self.assertIn("DB_IMMUTABLE", str(ctx_svpin.exception))
+                    hijack_conn.rollback()
+
+                    with self.assertRaises(psycopg.errors.CheckViolation) as ctx_rel:
+                        cur.execute(
+                            "UPDATE public.quran_core_contentrelease SET status = 'draft' WHERE id = %s",
+                            [rel.id],
+                        )
+                    self.assertIn("DB_IMMUTABLE", str(ctx_rel.exception))
+                    hijack_conn.rollback()
+
+            # Verify frozen token text, canonical location, and published release membership remain intact
+            fx["tst1"].refresh_from_db()
+            fx["t1"].refresh_from_db()
+            rel.refresh_from_db()
+            self.assertEqual(fx["tst1"].text_raw, "بِسۡمِ")
+            self.assertEqual(fx["t1"].location, "1:1:1")
+            self.assertEqual(rel.status, "published")
+            self.assertEqual(ContentReleaseScriptVariant.objects.filter(release=rel).count(), 1)
+            self.assertEqual(ContentReleaseSourceVersion.objects.filter(release=rel).count(), 5)
         finally:
             with connection.cursor() as cur:
                 cur.execute(
                     f"""
+                    DROP SCHEMA IF EXISTS {rogue_schema} CASCADE;
                     REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM {role_name};
                     REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM {role_name};
                     REVOKE USAGE ON SCHEMA public FROM {role_name};
-                    REVOKE CONNECT ON DATABASE "{db_name}" FROM {role_name};
+                    REVOKE ALL PRIVILEGES ON DATABASE "{db_name}" FROM {role_name};
                     DROP ROLE IF EXISTS {role_name};
                     """
                 )
