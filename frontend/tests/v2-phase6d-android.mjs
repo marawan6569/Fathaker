@@ -30,10 +30,10 @@ const serial = process.env.ANDROID_SERIAL || "emulator-5594";
 assert.match(serial, /^emulator-\d+$/, "Refusing non-emulator serial: " + serial);
 
 const PKG = "com.fathaker.app";
-const BUNDLED_APK = path.resolve(process.env.BUNDLED_APK || "");
-const REMOTE_APK = path.resolve(process.env.REMOTE_APK || "");
-const PREV_APK = path.resolve(process.env.PREV_APK || "");
-const PUBLISHED_REPO = path.resolve(process.env.PUBLISHED_REPO || "");
+const BUNDLED_APK = process.env.BUNDLED_APK ? path.resolve(process.env.BUNDLED_APK) : "";
+const REMOTE_APK = process.env.REMOTE_APK ? path.resolve(process.env.REMOTE_APK) : "";
+const PREV_APK = process.env.PREV_APK ? path.resolve(process.env.PREV_APK) : "";
+const PUBLISHED_REPO = process.env.PUBLISHED_REPO ? path.resolve(process.env.PUBLISHED_REPO) : "";
 const OUT_DIR = path.resolve(process.env.OUT_DIR || "/tmp/p6d-android-evidence");
 const SHOTS_DIR = path.join(OUT_DIR, "screenshots");
 
@@ -688,7 +688,95 @@ try {
     assert.ok(loadedFamilies.has("Fathaker-SurahHeader"), "SurahHeader font must load offline");
     assert.ok(loadedFamilies.has("Fathaker-JuzHeader"), "JuzHeader font must load offline");
 
+    // Verify immersive printed Mushaf auto-entry, zero-reflow tap-to-reveal, auto-hide & exit
+    const immersiveEntry = await conn.evaluate(`({
+      immersive: document.documentElement.classList.contains("mushaf-immersive"),
+      chromeVisible: document.documentElement.classList.contains("mushaf-chrome-visible"),
+      sheetTop: +document.querySelector('.mushaf-v2-sheet').getBoundingClientRect().top.toFixed(1),
+    })`);
+    assert.equal(immersiveEntry.immersive, true, "Printed Mushaf must enter immersive mode automatically on Android");
+    assert.equal(immersiveEntry.chromeVisible, false, "Controls must start hidden in immersive mode");
+
     results.screenshots.push(screenshot("p6d_02_mushaf_p1_light"));
+
+    // Navigate to Page 50 for full 15-line immersive geometry & overlay check
+    await conn.evaluate(`(() => {
+      location.hash = "#page=50";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    })()`);
+    await until(() => conn.evaluate(`document.querySelector('.mushaf-v2-lines')?.dataset.page === "50"`), "page 50 render", 15000);
+    await delay(400);
+    results.screenshots.push(screenshot("p6d_02b_mushaf_p50_immersive_light"));
+
+    const geomBeforeTap = await conn.evaluate(`(() => {
+      const s = document.querySelector('.mushaf-v2-sheet').getBoundingClientRect();
+      const lines = [...document.querySelectorAll('.mushaf-v2-line-ayah')].map(el => ({
+        top: +el.getBoundingClientRect().top.toFixed(2),
+        fs: +parseFloat(getComputedStyle(el).fontSize).toFixed(2),
+        overflow: Math.max(0, Math.round(el.scrollWidth - el.clientWidth)),
+      }));
+      return {
+        sheetTop: +s.top.toFixed(2),
+        sheetW: +s.width.toFixed(2),
+        sheetH: +s.height.toFixed(2),
+        linesW: +document.querySelector('.mushaf-v2-lines').getBoundingClientRect().width.toFixed(2),
+        lines,
+      };
+    })()`);
+
+    // Tap center of Mushaf via real Android touch input -> MUST reveal overlays with 0.0px shift and NO accidental verse selection
+    const sizeOutEarly = shell("wm", "size");
+    const [, wEarly, hEarly] = sizeOutEarly.match(/(\d+)x(\d+)/);
+    const W0 = Number(wEarly), H0 = Number(hEarly);
+    shell("input", "tap", String(Math.round(W0 * 0.5)), String(Math.round(H0 * 0.5)));
+    await delay(400);
+    results.screenshots.push(screenshot("p6d_02c_mushaf_p50_controls_overlay"));
+    const afterTap = await conn.evaluate(`((prev) => {
+      const s = document.querySelector('.mushaf-v2-sheet').getBoundingClientRect();
+      const lines = [...document.querySelectorAll('.mushaf-v2-line-ayah')].map(el => +el.getBoundingClientRect().top.toFixed(2));
+      let maxDelta = Math.abs(s.top - prev.sheetTop) + Math.abs(s.width - prev.sheetW);
+      for (let i = 0; i < lines.length; i++) {
+        maxDelta = Math.max(maxDelta, Math.abs(lines[i] - prev.lines[i].top));
+      }
+      return {
+        chromeVisible: document.documentElement.classList.contains("mushaf-chrome-visible"),
+        ayahBarOpen: Boolean(document.querySelector('[data-testid="mushaf-ayah-bar"]')),
+        maxGeometryDeltaPx: +maxDelta.toFixed(2),
+      };
+    })(${JSON.stringify(geomBeforeTap)})`);
+    assert.equal(afterTap.chromeVisible, true, "Tapping Mushaf must reveal overlay controls");
+    assert.equal(afterTap.ayahBarOpen, false, "Quick tap to reveal controls must NOT accidentally select a verse");
+    assert.equal(afterTap.maxGeometryDeltaPx, 0, "Overlay controls must NOT reflow or shift the Quran page");
+
+    // Wait 3.5s -> controls MUST auto-hide cleanly
+    await delay(3500);
+    const autoHidden = await conn.evaluate(`!document.documentElement.classList.contains("mushaf-chrome-visible")`);
+    assert.equal(autoHidden, true, "Overlay controls must auto-hide after ~3 seconds of inactivity");
+
+    // Dark theme screenshot on Page 50
+    await conn.evaluate(`document.documentElement.dataset.theme = "dark"`);
+    await delay(250);
+    results.screenshots.push(screenshot("p6d_02d_mushaf_p50_immersive_dark"));
+    await conn.evaluate(`document.documentElement.dataset.theme = "light"`);
+
+    // Verify exit & re-entry of immersive mode via accessible button
+    shell("input", "tap", String(Math.round(W0 * 0.5)), String(Math.round(H0 * 0.5)));
+    await delay(300);
+    await conn.evaluate(`document.querySelector('[data-testid="mushaf-immersive-toggle"]')?.click()`);
+    await delay(300);
+    const exitedImmersive = await conn.evaluate(`!document.documentElement.classList.contains("mushaf-immersive")`);
+    assert.equal(exitedImmersive, true, "Immersive toggle must reliably exit immersive mode");
+    await conn.evaluate(`document.querySelector('[data-testid="mushaf-immersive-toggle"]')?.click()`);
+    await delay(300);
+    const reenteredImmersive = await conn.evaluate(`document.documentElement.classList.contains("mushaf-immersive")`);
+    assert.equal(reenteredImmersive, true, "Immersive toggle must reliably re-enter immersive mode");
+
+    // Navigate back to Page 1 for 604-page sweep & swipe checks
+    await conn.evaluate(`(() => {
+      location.hash = "#page=1";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    })()`);
+    await until(() => conn.evaluate(`document.querySelector('.mushaf-v2-lines')?.dataset.page === "1"`), "page 1 return", 15000);
 
     // Verify all 604 pages through live OfflineMushafProvider in WebView
     const sweepAll604 = await conn.evaluate(`(async () => {
@@ -749,29 +837,42 @@ try {
       navLatencies.push(ms);
     }
 
-    // Touch swipe gesture test on Mushaf (Page 1 -> swipe left -> Page 2 -> swipe right -> Page 1)
+    // Touch swipe gesture test on Mushaf (Owner-verified RTL physical Mushaf page turn:
+    // finger LEFT -> RIGHT advances next page (1 -> 2); finger RIGHT -> LEFT returns previous page (2 -> 1);
+    // boundary clamps at Page 1 and Page 604)
     const sizeOut = shell("wm", "size");
     const [, wStr, hStr] = sizeOut.match(/(\d+)x(\d+)/);
     const W = Number(wStr), H = Number(hStr);
     const beforeSwipeLabel = await conn.evaluate(`document.querySelector('.mushaf-v2-sheet')?.getAttribute('aria-label')`);
-    // Swipe left (startX > endX) -> next page (page 2)
+    // Boundary check on Page 1: finger RIGHT -> LEFT (prev) must stay on Page 1
     shell("input", "swipe", String(Math.round(W * 0.78)), String(Math.round(H * 0.5)), String(Math.round(W * 0.22)), String(Math.round(H * 0.5)), "250");
-    await delay(500);
-    const afterSwipeLeft = await conn.evaluate(`({ hash: location.hash, label: document.querySelector('.mushaf-v2-sheet')?.getAttribute('aria-label') })`);
-    // Swipe right -> back to page 1
+    await delay(400);
+    const p1ClampLabel = await conn.evaluate(`document.querySelector('.mushaf-v2-sheet')?.getAttribute('aria-label')`);
+    assert.equal(p1ClampLabel, "صفحة المصحف ١", "Page 1 must clamp on previous-page swipe");
+
+    // Finger LEFT -> RIGHT -> next page (page 2)
     shell("input", "swipe", String(Math.round(W * 0.22)), String(Math.round(H * 0.5)), String(Math.round(W * 0.78)), String(Math.round(H * 0.5)), "250");
     await delay(500);
-    const afterSwipeRight = await conn.evaluate(`({ hash: location.hash, label: document.querySelector('.mushaf-v2-sheet')?.getAttribute('aria-label') })`);
+    const afterSwipeLeftToRight = await conn.evaluate(`({ hash: location.hash, label: document.querySelector('.mushaf-v2-sheet')?.getAttribute('aria-label') })`);
+    assert.equal(afterSwipeLeftToRight.label, "صفحة المصحف ٢", "Finger LEFT->RIGHT must advance to next page (1 -> 2)");
 
-    // Switch to Flexible mode + screenshot + back to printed
+    // Finger RIGHT -> LEFT -> previous page (page 1)
+    shell("input", "swipe", String(Math.round(W * 0.78)), String(Math.round(H * 0.5)), String(Math.round(W * 0.22)), String(Math.round(H * 0.5)), "250");
+    await delay(500);
+    const afterSwipeRightToLeft = await conn.evaluate(`({ hash: location.hash, label: document.querySelector('.mushaf-v2-sheet')?.getAttribute('aria-label') })`);
+    assert.equal(afterSwipeRightToLeft.label, "صفحة المصحف ١", "Finger RIGHT->LEFT must return to previous page (2 -> 1)");
+
+    // Switch to Flexible mode + screenshot + back to printed (confirm immersive exits in flexible mode)
     await conn.evaluate(`(() => {
-      const btn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('المرن') || b.textContent?.includes('قراءة مرنة'));
+      const btn = document.querySelector('button[data-mode-choice="flexible"]');
       if (btn) btn.click();
     })()`);
     await delay(400);
+    const flexibleNotImmersive = await conn.evaluate(`!document.documentElement.classList.contains("mushaf-immersive")`);
+    assert.equal(flexibleNotImmersive, true, "Flexible reading mode must NOT stay locked in printed immersive mode");
     results.screenshots.push(screenshot("p6d_04_mushaf_flexible"));
     await conn.evaluate(`(() => {
-      const btn = [...document.querySelectorAll('button')].find(b => b.textContent?.includes('المصحف') || b.textContent?.includes('مطبوع'));
+      const btn = document.querySelector('button[data-mode-choice="printed"]');
       if (btn) btn.click();
     })()`);
     await delay(300);
@@ -787,6 +888,11 @@ try {
       window.dispatchEvent(new HashChangeEvent("hashchange"));
     })()`);
     await delay(400);
+    // Boundary check on Page 604: finger LEFT -> RIGHT (next) must stay on Page 604
+    shell("input", "swipe", String(Math.round(W * 0.22)), String(Math.round(H * 0.5)), String(Math.round(W * 0.78)), String(Math.round(H * 0.5)), "250");
+    await delay(400);
+    const p604ClampLabel = await conn.evaluate(`document.querySelector('.mushaf-v2-sheet')?.getAttribute('aria-label')`);
+    assert.equal(p604ClampLabel, "صفحة المصحف ٦٠٤", "Page 604 must clamp on next-page swipe");
 
     const memMushaf = getMemInfoKb();
     results.performance.mushafNavP50Ms = percentile(navLatencies, 50);
@@ -797,10 +903,25 @@ try {
 
     return {
       loadedFonts: [...loadedFamilies],
+      immersive: {
+        entry: immersiveEntry,
+        page50Geometry: geomBeforeTap,
+        tapReveal: afterTap,
+        autoHidden,
+        exitedImmersive,
+        reenteredImmersive,
+        flexibleNotImmersive,
+      },
       sweepAll604,
       mushafNavP50Ms: results.performance.mushafNavP50Ms,
       mushafNavP95Ms: results.performance.mushafNavP95Ms,
-      swipe: { beforeSwipeLabel, afterSwipeLeft, afterSwipeRight },
+      swipe: {
+        beforeSwipeLabel,
+        p1ClampLabel,
+        afterSwipeLeftToRight,
+        afterSwipeRightToLeft,
+        p604ClampLabel,
+      },
       memMushaf,
     };
   });
@@ -1391,36 +1512,57 @@ try {
   });
 
   // =========================================================================
-  // GATE A10: In-Place App Upgrade Over Previous Private Build (v1 -> v2)
+  // GATE A10: In-Place App Upgrade Over Previous Private Build (vc2 -> vc3)
   // =========================================================================
   if (fs.existsSync(PREV_APK)) {
-    await runGate("A10_upgrade_over_previous_private_apk", "In-place APK upgrade over previous private build (versionCode 1 -> 2) with user-data preservation", async () => {
+    await runGate("A10_upgrade_over_previous_private_apk", "In-place APK upgrade over currently installed Phase 6D build (versionCode 2 -> 3) with identical signing cert and user-data preservation", async () => {
       cleanupConnections();
       setAirplane(true);
       try { adb("uninstall", PKG); } catch {}
       adb("install", PREV_APK);
-      const prevVer = shell("dumpsys", "package", PKG).match(/versionCode=(\d+)/)?.[1];
-      assert.equal(prevVer, "1", "Previous private APK should be versionCode 1");
+      const prevVer = Number(shell("dumpsys", "package", PKG).match(/versionCode=(\d+)/)?.[1] || 0);
+      assert.ok(prevVer >= 1 && prevVer < 3, `Previous private APK should be versionCode 1 or 2, got ${prevVer}`);
 
-      // Launch previous APK and seed real user localStorage keys, then background so WebView flushes LevelDB to disk
+      // Launch previous APK and seed real user personal data (v2 IDB + localStorage), then background so storage flushes
       conn = await attach(true);
-      await until(() => conn.evaluate(`document.readyState === "complete"`), "prev APK load", 25000);
-      await conn.evaluate(`(() => {
-        localStorage.setItem("fathaker-theme", "dark");
-        localStorage.setItem("fathaker-reading-page", "50");
-        localStorage.setItem("fathaker_liked_radios", JSON.stringify(["test-radio"]));
-      })()`);
+      if (prevVer >= 2) {
+        await until(() => conn.evaluate(`window.__FATHAKER_V2_PRODUCT__?.getInstallState()?.readyOffline === true`), "prev vc2 APK readyOffline", 60000);
+        await conn.evaluate(`(async () => {
+          const p = window.__FATHAKER_V2_PRODUCT__;
+          if (document.documentElement.dataset.theme !== "dark") {
+            document.querySelector(".theme-toggle")?.click();
+          }
+          await p.toggleFavoriteAyah("2:255");
+          await p.saveBookmark({ page: 42, verseKey: "2:255", mode: "printed" }, "البقرة");
+          await p.setReaderPreference("fontScale", 115);
+          document.querySelector('.mobile-navigation a[href="/verses/mushaf/"]')?.click();
+        })()`);
+        await until(() => conn.evaluate(`!!document.querySelector('.mushaf-v2-sheet .mushaf-v2-lines')`), "prev vc2 mushaf load", 25000);
+        await conn.evaluate(`(() => {
+          location.hash = "#page=50";
+          window.dispatchEvent(new HashChangeEvent("hashchange"));
+        })()`);
+        await until(() => conn.evaluate(`document.querySelector('.mushaf-v2-lines')?.dataset.page === "50"`), "prev vc2 page 50", 15000);
+        await delay(500);
+      } else {
+        await until(() => conn.evaluate(`document.readyState === "complete"`), "prev APK load", 25000);
+        await conn.evaluate(`(() => {
+          localStorage.setItem("fathaker-theme", "dark");
+          localStorage.setItem("fathaker-reading-page", "50");
+          localStorage.setItem("fathaker_liked_radios", JSON.stringify(["test-radio"]));
+        })()`);
+      }
       shell("input", "keyevent", "KEYCODE_HOME");
       await delay(2000);
       cleanupConnections();
       shell("am", "force-stop", PKG);
       await delay(400);
 
-      // Upgrade IN-PLACE (-r) with new Phase 6D bundled APK (versionCode 2) — NO uninstall, NO pm clear!
+      // Upgrade IN-PLACE (-r) with new Phase 6D bundled APK (versionCode 3) — NO uninstall, NO pm clear!
       const installOut = adb("install", "-r", BUNDLED_APK);
-      assert.ok(installOut.includes("Success"), "In-place upgrade install must succeed without signature mismatch");
-      const newVer = shell("dumpsys", "package", PKG).match(/versionCode=(\d+)/)?.[1];
-      assert.equal(newVer, "2", "Upgraded APK must be versionCode 2");
+      assert.ok(installOut.includes("Success"), "In-place upgrade install must succeed without INSTALL_FAILED_UPDATE_INCOMPATIBLE");
+      const newVer = Number(shell("dumpsys", "package", PKG).match(/versionCode=(\d+)/)?.[1] || 0);
+      assert.equal(newVer, 3, "Upgraded APK must be versionCode 3");
 
       conn = await attach(true);
       await until(() => conn.evaluate(`window.__FATHAKER_V2_PRODUCT__?.getInstallState()?.readyOffline === true`), "v2 readyOffline after upgrade", 60000);
@@ -1431,13 +1573,21 @@ try {
           theme: document.documentElement.dataset.theme,
           readingPosition: personal.readingPosition,
           personalTheme: personal.theme,
+          favoriteAyahs: personal.favoriteAyahs,
+          bookmarksCount: personal.bookmarks.length,
+          fontScale: personal.fontScale,
         };
       })()`);
       assert.equal(upgraded.activeReleaseId, "2026-12-10-p5-r1");
       assert.equal(upgraded.theme, "dark", "Dark theme must carry over across APK upgrade");
       assert.equal(upgraded.readingPosition?.page, 50, "Reading page 50 must carry over across APK upgrade");
+      if (prevVer >= 2) {
+        assert.ok(upgraded.favoriteAyahs.includes("2:255"), "Favorite ayah 2:255 must survive vc2->vc3 upgrade");
+        assert.ok(upgraded.bookmarksCount >= 1, "Bookmark must survive vc2->vc3 upgrade");
+        assert.equal(upgraded.fontScale, 115, "Font scale 115 must survive vc2->vc3 upgrade");
+      }
 
-      return { prevVersionCode: 1, newVersionCode: 2, installOut, upgraded };
+      return { prevVersionCode: prevVer, newVersionCode: newVer, installOut, upgraded };
     });
   }
 

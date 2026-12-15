@@ -4,11 +4,15 @@
 
 - **Verified Baseline (`v2` / `origin/v2`):** `e9b86584499d9c9643244b993ec44988b39b5cdc` (Phase 6C Closed)
 - **Protected Production `main`:** `fc5c3b3aba3b5133faa396701731f66426c08c0b` (untouched)
-- **Private Debug APK (Strategy A — Bundled Signed Core):** `~/fathaker-quran-core-discovery-private/phase6d_scratch/Fathaker-v2-phase6d-debug.apk`
+- **Private Debug APK (Strategy A — Bundled Signed Core, Owner Feedback Polish):** `~/fathaker-quran-core-discovery-private/phase6d_scratch/Fathaker-v2-phase6d-debug.apk`
   - **Application ID:** `com.fathaker.app` (provisional)
-  - **Version:** `versionCode 2`, `versionName "2.0.0-dev"`
-  - **Size:** `20,251,626` bytes (`19.31 MiB`)
-  - **SHA-256:** `4e62bb34f91525643e05cb1953d1849d788f5575b86fdbd66f425d0ea67089bc` (bit-for-bit reproducible offline rebuild verified; APK Signature Scheme v2 verified; `0` private keys / `0` excluded fonts)
+  - **Version:** `versionCode 3`, `versionName "2.0.0-dev.2"` (in-place upgrade verified over `versionCode 2`)
+  - **Size:** `20,255,450` bytes (`19.32 MiB`)
+  - **APK SHA-256:** `7d40f4312326280b42019c056eb1eac88f351063891d60ba0880fa7ac96e2737` (bit-for-bit reproducible offline rebuild verified across two clean builds; `0` private keys / `0` excluded fonts)
+  - **APK Signing Certificate Fingerprint (`apksigner` verified — preserved from installed `versionCode 2` APK):**
+    - **SHA-256:** `1d8a24ea72b30faabb0da0bf750d51be52dc2b991d7f70c97740ebd40064e5ec`
+    - **SHA-1:** `cd17c17603b86ad87006e332ecbb73e4c8b33192`
+    - Keystore securely pinned outside Git and portable review archives (`FATHAKER_DEBUG_KEYSTORE` + fail-closed `FATHAKER_EXPECTED_SIGNING_SHA256` check in `build-debug.sh`; separate from Quran content Ed25519 keys and future store signing).
 - **Live Previews:**
   - Integrated Schema-V2 Product Web Preview: `http://127.0.0.1:4200/`
   - Interactive Architecture & Qualification Report: `http://127.0.0.1:4195/#p6d`
@@ -86,7 +90,39 @@ Hardened for Android 7–16 (`API 24–36`) and WebView 91–145+:
 - **WebView 91 CSS Fixes Caught by Visual Review:**
   1. `mushaf.css`: `.mushaf-v2-madani-cartouche` replaced `auto minmax(0, 1fr) auto` + `aspect-ratio` on `<svg>` with explicit `--cap-h` / `--cap-w: calc(var(--cap-h) * 64 / 46)` so Chrome 91's 300px intrinsic SVG grid bug cannot distort the Madani Surah header cartouche (verified pixel-symmetric on both Printed 1421H and Flexible modes).
   2. `shell.css` & `AudioPlayer.svelte`: added `html.has-player` class alongside `:has(#bottom-player)` and `100vh` fallback before `100dvh` for WebView 91 compatibility; added explicit `margin: auto` to `dialog.similar-sheet`; ensured `min-height: 44px` on mobile search/page inputs.
-- **Navigation, Gestures, Rotation & IME:** Verified Android Back closes `dialog[open]` -> `details[open]` -> Mushaf selection bar before `web.canGoBack()` / `moveTaskToBack(true)`; Mushaf left/right touch swipe navigates pages (`1 -> 2 -> 1`); IME keyboard visibility sets `html.ime-open` to hide bottom nav & compact player; landscape rotation preserves theme with `0` horizontal overflow; OS `font_scale=1.3` survives Activity recreation with `0` horizontal overflow.
+- **Navigation, Gestures, Rotation & IME:** Verified Android Back closes `dialog[open]` -> `details[open]` -> `.mushaf-v2-ayah-close` before `web.canGoBack()` / `moveTaskToBack(true)`; IME keyboard visibility sets `html.ime-open` to hide bottom nav & compact player; landscape rotation preserves theme with `0` horizontal overflow; OS `font_scale=1.3` survives Activity recreation with `0` horizontal overflow.
+
+### 4.1 Owner Feedback Polish: Immersive Printed Mushaf & Reversed RTL Swipe (`versionCode 3`)
+
+Following the owner's first physical-device test on Samsung Galaxy S24 Ultra, three targeted refinements were implemented and qualified:
+
+1. **Immersive Printed Mushaf Reading Mode (`MushafReader.svelte`, `MushafPrintedPage.svelte`, `MushafNavBar.svelte`, `mushaf.css`, `shell.css`, `+layout.svelte`, `MainActivity.java`, `FathakerDevice.java`):**
+   - Automatically enters full-viewport immersive reading on smartphones and native Android in **Printed 1421H Mode** (`variant="product" && mode="printed"`), while leaving **Flexible Mode** and **Desktop (`>= 768px` non-native)** completely unchanged.
+   - Hides the global header, bottom navigation, intro header, reader toolbar, page stepper, offline notice banner, and persistent audio bar while reading, and calls `FathakerDevice.immersive({ enabled: true, dark })` to hide Android system bars via `WindowInsetsControllerCompat` (`BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE`) while respecting `displayCutout()` punch-hole insets. Normal system bars and chrome always restore when exiting immersive mode, switching to Flexible Mode, or leaving `/verses/mushaf/`.
+   - **Zero-Reflow Floating Overlays & Auto-Hide:** Tapping any neutral reading area (or quick-tapping the page in immersive touch mode — with zero accidental verse selection) reveals controls as fixed overlays with **`0.0 px` geometry delta** across `.mushaf-v2-sheet` and every `.mushaf-v2-line-ayah`. Controls auto-hide after **3 seconds** of inactivity; interacting with controls resets the timer; auto-hide suspends automatically while the Ayah Action Bar, Settings popover, Surah menu, Division `<dialog>`, Mutashabihat modal, or active page input is open, and resumes once closed.
+   - **Verse Selection, Accessibility & Reduced Motion:** Long-press (`>= 420 ms` stationary touch, `< 10 px` movement) selects any Quran word and opens the floating Ayah Action Bar (preserving keyboard `Enter`/`Space`, desktop mouse click, and TalkBack synthetic clicks). An accessible focus-reveal button (`إظهار أدوات التنقل في المصحف`) and toolbar exit toggle (`إظهار القوائم` / `ملء الشاشة`, `data-testid="mushaf-immersive-toggle"`) guarantee reliable exit/re-entry. Respects `@media (prefers-reduced-motion: reduce)` (`0s` transitions, `animation: none`).
+
+   **Measured Before vs. After Printed Mushaf Viewport & Font Size (Page 50 — Canonical 1421H 15-Line Layout, Zero Distortion, Zero Overflow):**
+
+   | Viewport | Usable Sheet Height (Before -> After) | Usable Lines Width (Before -> After) | Rendered Font Size Median [Min–Max] (Before -> After) | Single-Screen Fit |
+   |---|---|---|---|---|
+   | **Galaxy S24 Ultra (`412×915`)** | `652.8 px` (`71.3%`) -> **`915.0 px` (`100.0%`)** | `358 px` (`86.9%`) -> **`396 px` (`96.1%`)** | `17.72 px` -> **`22.04 px` (`+24.4%`)** [`21.77–22.04 px`] | **Yes** (`0 px` overflow) |
+   | **Mobile (`390×844`)** | `581.8 px` (`68.9%`) -> **`844.0 px` (`100.0%`)** | `336 px` (`86.2%`) -> **`374 px` (`95.9%`)** | `16.77 px` -> **`20.86 px` (`+24.4%`)** [`20.53–20.86 px`] | **Yes** (`0 px` overflow) |
+   | **Emulator (`360×640`)** | `377.8 px` (`59.0%`) -> **`640.0 px` (`100.0%`)** | `306 px` (`85.0%`) -> **`344 px` (`95.6%`)** | `15.48 px` -> **`19.26 px` (`+24.4%`)** [`18.62–19.26 px`] | **Yes** (`0 px` overflow) |
+   | **Landscape (`915×412`)** | Centered `660 px` classic Mushaf sheet | `632 px` (`69.1%` balanced measure) | **`25.00 px`** [`25.00–25.00 px`] | Smooth vertical scroll (`0 px` overflow) |
+   | **Desktop (`1280×800`)** | Preserved (`immersive: false`) | `714 px` | `28.50 px` (unchanged) | Unchanged |
+
+   *Honest width-constrained note:* Canonical 1421H printed pages preserve fixed 15-line boundaries without stretching or distorting Arabic glyphs. Portrait screen width sets the natural ceiling; on the densest lines (e.g., Page 50 line 15), `fitDigitalKhattLine()` proportionally scales only those individual dense lines by `1.2%–3.3%` (`22.04 -> 21.77 px` on `412 px`, `19.26 -> 18.62 px` on `360 px`) with zero horizontal distortion. Users wanting larger text beyond portrait width constraints can switch to **Flexible Mode** (`85%–150%`) or rotate to **Landscape** (`25.0 px`).
+
+2. **Owner-Verified Reversed RTL Mushaf Swipe Direction:**
+   - **Finger LEFT -> RIGHT (`deltaX > 0`, physical Arabic Mushaf page turn):** advances to the **next page (`50 -> 51`)**, with direction-matched slide-in animation from the left (`-22px -> 0`).
+   - **Finger RIGHT -> LEFT (`deltaX < 0`):** returns to the **previous page (`50 -> 49`)**, with direction-matched slide-in animation from the right (`+22px -> 0`).
+   - Enforces `>= 56 px` horizontal threshold, `1.45x` axis ratio (rejecting diagonal drags and vertical scrolling), multi-touch rejection, strict clamping at Page `1` and Page `604`, and a `28 px` left/right screen-edge exclusion zone so Android system Back edge-swipes never conflict with page turns.
+
+3. **Stable Private Android APK Signing (`build-debug.sh`, `build.gradle`):**
+   - Located and preserved the exact signing keystore used for the owner's currently installed `versionCode 2` APK (SHA-256 `1d8a24ea72b30faabb0da0bf750d51be52dc2b991d7f70c97740ebd40064e5ec`) in private directory `~/fathaker-quran-core-discovery-private/phase6d_keystore/fathaker-private-debug.keystore` (`0700`/`0600`, strictly outside Git and portable archives).
+   - Hardened `frontend/android-toolchain/build-debug.sh` with `FATHAKER_DEBUG_KEYSTORE` and fail-closed `FATHAKER_EXPECTED_SIGNING_SHA256` verification via `apksigner`.
+   - Bumped `versionCode 2 -> 3` (`versionName "2.0.0-dev.2"`) and verified in-place `adb install -r` upgrade over the `versionCode 2` APK on `emulator-5594` (Gate A10 PASS — zero `INSTALL_FAILED_UPDATE_INCOMPATIBLE`; dark theme, page `50` reading position, favorite ayah `2:255`, bookmark on page `42`, and font scale `115%` all preserved).
 
 ---
 
@@ -117,13 +153,13 @@ Audited and hardened `PlaybackService.java`, `FathakerAudio.java`, `PlaybackArtw
 | **A1** | Strategy B remote bootstrap & cross-origin security audit | **PASS** | APK `16.30 MiB`; fails offline (`interrupted`); `resolveSafeContentUrl` rejects cross-origin `127.0.0.1:4200 !== https://localhost` |
 | **A2** | Strategy A bundled cold first launch completely offline | **PASS** | APK `19.31 MiB`; airplane mode `readyOffline: true`; `@noble/ed25519` fallback verified; `4/4` fonts in Cache Storage; `0` overflow |
 | **A3** | Cold offline restarts (3x), warm resume & 7 unvisited routes offline | **PASS** | Cold `626–706 ms` (`am start -W`), `3.83–3.88 s` to `readyOffline`; warm `68 ms`; `0` overflow across all 7 routes |
-| **A4** | All 604 Mushaf pages, Digital Khatt V2 offline fonts, swipe & P50/P95 | **PASS** | `604` pages / `9,046` lines / `83,668` tokens / `6,236` ayahs / `114` surahs (`183.4 ms` sweep); live nav P50 `85.3 ms`, P95 `106.5 ms`; swipe `1 -> 2 -> 1` |
-| **A5** | Unified Uthmani/Imla'i search, WebView 91 `<mark>` fallback, IME & Mutashabihat | **PASS** | `CSS.highlights === false` -> `inline-mark` fallback verified on 5 queries (`48.4–66.0 ms` warm); `ime-open` true; 71-occ Mutashabihat dialog + Back closes dialog first |
+| **A4** | All 604 Mushaf pages, immersive printed mode, Digital Khatt V2 offline fonts, reversed RTL swipe & P50/P95 | **PASS** | `604` pages / `9,046` lines / `83,668` tokens / `6,236` ayahs / `114` surahs (`139.4 ms` sweep); live nav P50 `72.1 ms`, P95 `96.7 ms`; immersive auto-entry (`sheetTop=0`, `19.26 px` median, `0` overflow), `0.0 px` shift on tap reveal, 3s auto-hide, exit/re-entry; reversed RTL swipe (`LEFT->RIGHT` `1->2`, `RIGHT->LEFT` `2->1`, Page `1` & `604` clamped) |
+| **A5** | Unified Uthmani/Imla'i search, WebView 91 `<mark>` fallback, IME & Mutashabihat | **PASS** | `CSS.highlights === false` -> `inline-mark` fallback verified on 5 queries (`46.0–65.4 ms` warm); `ime-open` true; 71-occ Mutashabihat dialog + Back closes dialog first |
 | **A6** | Dark theme, radio favorite, landscape rotation & persistence across force-stop | **PASS** | `0` overflow in landscape; dark theme, ayah favorite, bookmark, reading position, font scale (`115`), radio favorite all persisted |
 | **A7** | Native Media3 120-track autonomous queue, background, screen-off, recents removal | **PASS** | `120`-track native queue; seek/next/prev/volume/media keys; notification card; screen-off PLAYING; task removal autonomous advance (`queueIndex -> 11`) & restore; clean stop |
 | **A8** | Adversarial signing rejection, `r1 -> r2` update, kill & offline rollback in WebView | **PASS** | Strict CSP blocks external fetch; unsigned, tampered manifest & rogue key rejected; interrupted update preserves `r1`; `r1 -> r2` reused `8/10` packs; offline rollback restored `r1`; personal data preserved |
-| **A9** | Accessibility, Arabic labels, touch targets, `font_scale=1.3` & WebView AX tree | **PASS** | `0` unlabeled controls across 5 routes; `0` overflow at `font_scale=1.3`; WebView AX tree exposes `68` nodes (`54` Arabic-named) + `main`/`navigation` landmarks |
-| **A10** | In-place APK upgrade over previous private build (`versionCode 1 -> 2`) | **PASS** | `adb install -r` succeeded without signature mismatch; dark theme & reading page `50` carried over seamlessly |
+| **A9** | Accessibility, Arabic labels, touch targets, `font_scale=1.3` & WebView AX tree | **PASS** | `0` unlabeled controls across 5 routes; `0` overflow at `font_scale=1.3`; WebView AX tree exposes Arabic-named nodes + `main`/`navigation` landmarks |
+| **A10** | In-place APK upgrade over installed Phase 6D `versionCode 2` build (`2 -> 3`) | **PASS** | `adb install -r` succeeded (`Success`, identical signing cert `1d8a24ea...`); dark theme, reading page `50`, favorite `2:255`, bookmark (p.42), and `fontScale=115` all preserved |
 
 ### Modern Chromium & Frontend Regressions (Host Workstation)
 - `frontend/android-toolchain` `npm audit --audit-level=low`: **`0` vulnerabilities** (Capacitor 8.7.1, zero overrides)
