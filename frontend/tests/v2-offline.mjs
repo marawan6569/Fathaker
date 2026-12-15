@@ -17,10 +17,16 @@ import {
   decodeAndValidateJsonPack,
   ManifestValidationError,
   IntegrityVerificationError,
+  SUPPORTED_READER_CONTRACTS,
   validateManifestForClient,
+  validatePackObject,
   verifyDecodedArtifactBytes,
 } from "../src/lib/v2/integrity.ts";
-import { buildPreparedReleaseIndexes } from "../src/lib/v2/db.ts";
+import {
+  buildPreparedReleaseIndexes,
+  DEFAULT_LEASE_TTL_MS,
+  PERSONAL_SCHEMA_VERSION,
+} from "../src/lib/v2/db.ts";
 import {
   buildReaderManifest,
   buildReaderNavigation,
@@ -153,6 +159,20 @@ test("v2 manifest validation enforces schema compatibility, DAG, paths, and stri
     () => validateManifestForClient(futureSchema, { clientMode: "production" }),
     (err) => err instanceof ManifestValidationError && err.code === "INCOMPATIBLE_SCHEMA",
   );
+
+  // Unsupported reader contract version rejected even when app schema matches
+  const badReaderContract = await buildSyntheticValidManifest({
+    compatibility: { minAppSchemaVersion: 2, maxAppSchemaVersion: 2, readerContractVersion: "fathaker-v99.0" },
+  });
+  await assert.rejects(
+    () => validateManifestForClient(badReaderContract, { clientMode: "production" }),
+    (err) => err instanceof ManifestValidationError && err.code === "INCOMPATIBLE_SCHEMA",
+  );
+  assert.equal(SUPPORTED_READER_CONTRACTS.has("fathaker-v2.0"), true);
+  assert.equal(PERSONAL_SCHEMA_VERSION >= 1, true);
+  assert.equal(DEFAULT_LEASE_TTL_MS >= 1000, true);
+  assert.equal(validatePackObject("quran-core", { schema: 2, broken: true }), false);
+  assert.equal(validatePackObject("source-attribution", { schema: 1 }), false);
 
   // Cyclic dependency rejected
   const cyclic = await buildSyntheticValidManifest();
