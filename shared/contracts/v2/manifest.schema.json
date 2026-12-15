@@ -7,6 +7,8 @@
   "required": [
     "schema",
     "releaseId",
+    "releaseSequence",
+    "trustDomain",
     "corpusCode",
     "editionCode",
     "layoutVersion",
@@ -31,6 +33,13 @@
       "minLength": 1,
       "maxLength": 64,
       "pattern": "^[a-zA-Z0-9._-]+$"
+    },
+    "releaseSequence": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "trustDomain": {
+      "enum": ["production", "private_development"]
     },
     "corpusCode": {
       "type": "string",
@@ -94,7 +103,24 @@
         "hashScope": { "const": "decoded_uncompressed_bytes" },
         "hashAlgorithm": { "const": "SHA-256" },
         "authenticityStatus": {
-          "enum": ["unsigned_trusted_origin_dev", "signed_manifest_required_for_prod"]
+          "enum": [
+            "ed25519_detached_signed_v1",
+            "unsigned_trusted_origin_dev",
+            "signed_manifest_required_for_prod"
+          ]
+        },
+        "sigContractVersion": { "const": "fathaker-sig-v1" },
+        "signatureAlgorithm": { "const": "Ed25519" },
+        "signingKeyIds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-zA-Z0-9._-]+$"
+          }
         },
         "manifestDeliveryPolicy": { "type": "string", "minLength": 1 },
         "productionSigningRequirement": { "type": "string", "minLength": 1 }

@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fathaker.local/contracts/v2/signature.schema.json",
+  "title": "Fathaker Schema-V2 Detached Ed25519 Signature Envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "sigContractVersion",
+    "trustDomain",
+    "artifactType",
+    "subject",
+    "payloadSha256",
+    "signatures"
+  ],
+  "properties": {
+    "schema": {
+      "const": 2
+    },
+    "sigContractVersion": {
+      "const": "fathaker-sig-v1"
+    },
+    "trustDomain": {
+      "enum": ["production", "private_development"]
+    },
+    "artifactType": {
+      "enum": ["manifest", "channel"]
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 240,
+      "pattern": "^(releases/[a-zA-Z0-9._-]+/manifest\\.json|channels/[a-zA-Z0-9._-]+\\.json)$"
+    },
+    "payloadSha256": {
+      "type": "string",
+      "pattern": "^[a-f0-9]{64}$"
+    },
+    "signatures": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["algorithm", "keyId", "signatureBase64"],
+        "properties": {
+          "algorithm": {
+            "enum": ["Ed25519"]
+          },
+          "keyId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-zA-Z0-9._-]+$"
+          },
+          "signatureBase64": {
+            "type": "string",
+            "minLength": 86,
+            "maxLength": 92,
+            "pattern": "^[A-Za-z0-9+/]+=*$"
+          }
+        }
+      }
+    }
+  }
+}

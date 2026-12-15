@@ -33,7 +33,15 @@ try:
 except ImportError:  # pragma: no cover
     _brotli = None
 
-from ..exceptions import ContentPublishError
+from ..exceptions import ContentPublishError, SignatureVerificationError
+from .signing import (
+    SIG_CONTRACT_VERSION,
+    SUPPORTED_ALGORITHM,
+    SigningKeySpec,
+    publication_mode_to_trust_domain,
+    sign_canonical_artifact,
+    verify_detached_signature,
+)
 from ..models import (
     AssetFile,
     AssetPack,
@@ -496,6 +504,11 @@ def publish_content_release(
     *,
     publication_mode: str = "public_eligible",
     allow_private_development: bool = False,
+    signing_keys: list[SigningKeySpec] | tuple[SigningKeySpec, ...] | None = None,
+    release_sequence: int = 1,
+    channel_sequence: int | None = None,
+    published_at: str | None = None,
+    rollback_authorization: dict | None = None,
     font_search_dirs: list[Path] | None = None,
     qul_root: Path | None = None,
     include_private_preview_mutashabihat: bool = False,
@@ -507,7 +520,7 @@ def publish_content_release(
     write_compressed_sidecars: bool = True,
     font_conversion_disclosure: dict | None = None,
 ) -> dict:
-    """Publish a pinned immutable ContentRelease into verified schema-v2 offline packs."""
+    """Publish a pinned immutable ContentRelease into verified, Ed25519-signed schema-v2 offline packs."""
     started = time.perf_counter()
 
     if publication_mode not in {"public_eligible", "private_development"}:
@@ -522,6 +535,24 @@ def publish_content_release(
         raise ContentPublishError(
             "Refusing to include private_preview Mutashabihat data in public_eligible publication."
         )
+    if not isinstance(release_sequence, int) or isinstance(release_sequence, bool) or release_sequence < 1:
+        raise ContentPublishError(f"release_sequence must be a positive integer >= 1 (got {release_sequence!r}).")
+
+    trust_domain = publication_mode_to_trust_domain(publication_mode)
+    if not signing_keys:
+        raise ContentPublishError(
+            f"Detached Ed25519 signing_keys are mandatory for schema-v2 publication (trustDomain='{trust_domain}'); "
+            "no unsigned fallback is permitted."
+        )
+    for sk in signing_keys:
+        if sk.trust_domain != trust_domain:
+            raise ContentPublishError(
+                f"Signing key '{sk.key_id}' trustDomain='{sk.trust_domain}' does not match "
+                f"publication trustDomain='{trust_domain}'."
+            )
+    sorted_key_ids = sorted({sk.key_id for sk in signing_keys})
+    if len(sorted_key_ids) != len(signing_keys):
+        raise ContentPublishError("Duplicate keyId provided in signing_keys.")
 
     out_root = _assert_safe_output_dir(output_dir)
     if release.status not in {"validated", "approved", "published", "superseded", "rolled_back"}:
@@ -1519,6 +1550,8 @@ def publish_content_release(
     manifest_payload = {
         "schema": SCHEMA_VERSION,
         "releaseId": release.release_id,
+        "releaseSequence": release_sequence,
+        "trustDomain": trust_domain,
         "corpusCode": corpus.code,
         "editionCode": layout_pin.edition_code,
         "layoutVersion": layout_pin.pinned_layout_version,
@@ -1536,18 +1569,17 @@ def publish_content_release(
         "trustModel": {
             "hashScope": "decoded_uncompressed_bytes",
             "hashAlgorithm": "SHA-256",
-            "authenticityStatus": (
-                "unsigned_trusted_origin_dev"
-                if publication_mode == "private_development"
-                else "signed_manifest_required_for_prod"
-            ),
+            "authenticityStatus": "ed25519_detached_signed_v1",
+            "sigContractVersion": SIG_CONTRACT_VERSION,
+            "signatureAlgorithm": SUPPORTED_ALGORITHM,
+            "signingKeyIds": sorted_key_ids,
             "manifestDeliveryPolicy": (
-                "Same-origin HTTPS/loopback manifest delivery with strict schema, path, size, and "
-                "publication-mode validation before installation."
+                "Same-origin HTTPS/loopback delivery with mandatory detached Ed25519 signature "
+                "verification against pinned trust roots before trusting metadata or activating any release."
             ),
             "productionSigningRequirement": (
-                "Detached Ed25519 manifest signature verification with pinned publisher public key "
-                "rotation policy is required before any public rollout."
+                "Detached Ed25519 signatures (fathaker-sig-v1) verified against pinned production "
+                "public keys with monotonic channelSequence anti-replay enforcement; zero unsigned fallback."
             ),
         },
         "attributionPackId": "source-attribution",
@@ -1558,6 +1590,16 @@ def publish_content_release(
 
     manifest_bytes = canonical_json_bytes(manifest_payload)
     manifest_sha = _sha256_bytes(manifest_bytes)
+    manifest_rel_path = f"releases/{release.release_id}/manifest.json"
+    manifest_sig_rel_path = f"releases/{release.release_id}/manifest.sig.json"
+    manifest_sig_envelope = sign_canonical_artifact(
+        manifest_bytes,
+        trust_domain=trust_domain,
+        artifact_type="manifest",
+        subject=manifest_rel_path,
+        signing_keys=signing_keys,
+    )
+    manifest_sig_bytes = canonical_json_bytes(manifest_sig_envelope)
 
     # Verify dependency DAG inside manifest (no missing targets, no cycles)
     pack_id_set = {p["id"] for p in packs_manifest_entries}
@@ -1599,9 +1641,10 @@ def publish_content_release(
                 if br_b is not None:
                     _write_immutable_file(stage_dir, Path(str(target) + ".br"), br_b)
 
-        manifest_rel_path = f"releases/{release.release_id}/manifest.json"
         manifest_target = out_root / manifest_rel_path
+        manifest_sig_target = out_root / manifest_sig_rel_path
         _write_immutable_file(stage_dir, manifest_target, manifest_bytes)
+        _write_immutable_file(stage_dir, manifest_sig_target, manifest_sig_bytes)
 
         # Verify every artifact listed in manifest back from disk!
         for p_entry in manifest_payload["packs"]:
@@ -1613,33 +1656,115 @@ def publish_content_release(
                         f"Post-write verification failed for '{art['path']}'."
                     )
 
-        # Write/update channel pointer atomically if requested
+        # Verify detached manifest signature back from disk!
+        publisher_roots = [sk.to_trust_root() for sk in signing_keys]
+        verify_detached_signature(
+            manifest_target.read_bytes(),
+            json.loads(manifest_sig_target.read_text(encoding="utf-8")),
+            expected_trust_domain=trust_domain,
+            expected_artifact_type="manifest",
+            expected_subject=manifest_rel_path,
+            trust_roots=publisher_roots,
+        )
+
+        # Write/update signed monotonic channel pointer atomically
         effective_channel = channel_name or (
             "private-dev" if publication_mode == "private_development" else "public-staging"
         )
-        channel_target = out_root / "channels" / f"{effective_channel}.json"
+        channel_rel_path = f"channels/{effective_channel}.json"
+        channel_sig_rel_path = f"channels/{effective_channel}.sig.json"
+        channel_target = out_root / channel_rel_path
+        channel_sig_target = out_root / channel_sig_rel_path
         channel_target.parent.mkdir(parents=True, exist_ok=True)
+
         prev_release_id = None
+        prior_seq = 0
         if channel_target.is_file():
             try:
                 old_ch = json.loads(channel_target.read_text(encoding="utf-8"))
-                if old_ch.get("activeReleaseId") != release.release_id:
-                    prev_release_id = old_ch.get("activeReleaseId")
-            except Exception:
-                prev_release_id = None
-        channel_payload = {
+            except Exception as exc:
+                raise ContentPublishError(
+                    f"Existing channel pointer '{channel_target}' is unreadable/corrupted: {exc}"
+                ) from exc
+            old_domain = old_ch.get("trustDomain")
+            if old_domain and old_domain != trust_domain:
+                raise ContentPublishError(
+                    f"Refusing cross-domain channel overwrite on '{effective_channel}': "
+                    f"existing trustDomain='{old_domain}' != '{trust_domain}'."
+                )
+            prior_seq = int(old_ch.get("channelSequence") or 0)
+            old_active = old_ch.get("activeReleaseId")
+            old_msha = old_ch.get("manifestSha256")
+            if old_active == release.release_id:
+                if old_msha and old_msha != manifest_sha:
+                    raise ContentPublishError(
+                        f"Refusing to substitute a different manifest under existing releaseId '{release.release_id}'."
+                    )
+                prev_release_id = old_ch.get("previousReleaseId")
+                effective_channel_seq = channel_sequence if channel_sequence is not None else max(1, prior_seq)
+                if effective_channel_seq < prior_seq:
+                    raise ContentPublishError(
+                        f"Non-monotonic channelSequence {effective_channel_seq} < existing {prior_seq}."
+                    )
+            else:
+                prev_release_id = old_active
+                effective_channel_seq = channel_sequence if channel_sequence is not None else prior_seq + 1
+                if effective_channel_seq <= prior_seq:
+                    raise ContentPublishError(
+                        f"New release '{release.release_id}' requires strictly monotonic channelSequence "
+                        f"> {prior_seq} (got {effective_channel_seq})."
+                    )
+        else:
+            effective_channel_seq = channel_sequence if channel_sequence is not None else 1
+            if effective_channel_seq < 1:
+                raise ContentPublishError(f"channelSequence must be >= 1 (got {effective_channel_seq}).")
+
+        channel_payload: dict = {
             "schema": SCHEMA_VERSION,
             "channel": effective_channel,
+            "trustDomain": trust_domain,
+            "channelSequence": effective_channel_seq,
             "activeReleaseId": release.release_id,
             "previousReleaseId": prev_release_id,
             "manifestPath": manifest_rel_path,
             "manifestSha256": manifest_sha,
+            "manifestSignaturePath": manifest_sig_rel_path,
             "publicationMode": publication_mode,
         }
+        if published_at is not None:
+            channel_payload["publishedAt"] = published_at
+        if rollback_authorization is not None:
+            channel_payload["rollbackAuthorization"] = rollback_authorization
         _validate_v2_schema("channel", channel_payload)
+
+        channel_bytes = canonical_json_bytes(channel_payload)
+        channel_sig_envelope = sign_canonical_artifact(
+            channel_bytes,
+            trust_domain=trust_domain,
+            artifact_type="channel",
+            subject=channel_rel_path,
+            signing_keys=signing_keys,
+        )
+        channel_sig_bytes = canonical_json_bytes(channel_sig_envelope)
+
+        ch_sig_tmp = stage_dir / f"{effective_channel}.sig.json.tmp"
+        ch_sig_tmp.write_bytes(channel_sig_bytes)
+        ch_sig_tmp.replace(channel_sig_target)
+
         ch_tmp = stage_dir / f"{effective_channel}.json.tmp"
-        ch_tmp.write_bytes(canonical_json_bytes(channel_payload))
+        ch_tmp.write_bytes(channel_bytes)
         ch_tmp.replace(channel_target)
+
+        # Verify detached channel signature back from disk!
+        verify_detached_signature(
+            channel_target.read_bytes(),
+            json.loads(channel_sig_target.read_text(encoding="utf-8")),
+            expected_trust_domain=trust_domain,
+            expected_artifact_type="channel",
+            expected_subject=channel_rel_path,
+            trust_roots=publisher_roots,
+            channel_sequence=effective_channel_seq,
+        )
 
     elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
     totals = {
@@ -1664,14 +1789,22 @@ def publish_content_release(
     report = {
         "status": "PASS",
         "releaseId": release.release_id,
+        "releaseSequence": release_sequence,
+        "trustDomain": trust_domain,
         "publicationMode": publication_mode,
         "distributionEligible": release_dist_eligible,
         "deploymentEligible": release_dist_eligible,
         "containsPrivatePreviewData": mut_contains_private,
         "mutashabihatStatus": dataset_status,
-        "manifestPath": f"releases/{release.release_id}/manifest.json",
+        "manifestPath": manifest_rel_path,
         "manifestSha256": manifest_sha,
-        "channelPath": f"channels/{effective_channel}.json",
+        "manifestSignaturePath": manifest_sig_rel_path,
+        "channelPath": channel_rel_path,
+        "channelSignaturePath": channel_sig_rel_path,
+        "channelSequence": effective_channel_seq,
+        "sigContractVersion": SIG_CONTRACT_VERSION,
+        "signatureAlgorithm": SUPPORTED_ALGORITHM,
+        "signingKeyIds": sorted_key_ids,
         "outputDir": str(out_root),
         "writtenArtifactCount": written_files,
         "reusedArtifactCount": reused_files,
@@ -1683,3 +1816,141 @@ def publish_content_release(
     report_path = out_root / "releases" / release.release_id / "publish_report.json"
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     return report
+
+
+def publish_authorized_channel_rollback(
+    output_dir: Path,
+    *,
+    channel_name: str,
+    target_release_id: str,
+    signing_keys: list[SigningKeySpec] | tuple[SigningKeySpec, ...],
+    reason: str,
+    incident_id: str,
+    trust_domain: str = "production",
+    channel_sequence: int | None = None,
+    published_at: str | None = None,
+) -> dict:
+    """Issue a signed, strictly higher-sequence emergency rollback channel pointer.
+
+    Does not re-sign or mutate immutable release packs; verifies the rollback target's existing
+    manifest + detached signature first, increments `channelSequence` strictly above the current
+    channel high-water sequence, attaches signed `rollbackAuthorization`, and atomically promotes
+    the new channel pointer and its detached Ed25519 signature.
+    """
+    out_root = _assert_safe_output_dir(output_dir)
+    if not signing_keys:
+        raise ContentPublishError("Signing keys are mandatory for authorized emergency rollback.")
+    for sk in signing_keys:
+        if sk.trust_domain != trust_domain:
+            raise ContentPublishError(
+                f"Signing key '{sk.key_id}' trustDomain='{sk.trust_domain}' != '{trust_domain}'."
+            )
+
+    channel_rel_path = f"channels/{channel_name}.json"
+    channel_sig_rel_path = f"channels/{channel_name}.sig.json"
+    channel_target = out_root / channel_rel_path
+    channel_sig_target = out_root / channel_sig_rel_path
+    if not channel_target.is_file():
+        raise ContentPublishError(f"Channel pointer not found: {channel_target}")
+
+    old_ch = json.loads(channel_target.read_text(encoding="utf-8"))
+    if old_ch.get("trustDomain") != trust_domain:
+        raise ContentPublishError(
+            f"Channel '{channel_name}' trustDomain='{old_ch.get('trustDomain')}' != '{trust_domain}'."
+        )
+    prior_seq = int(old_ch["channelSequence"])
+    from_release_id = str(old_ch["activeReleaseId"])
+    if from_release_id == target_release_id:
+        raise ContentPublishError(
+            f"Target rollback release '{target_release_id}' is already active on channel '{channel_name}'."
+        )
+    next_seq = channel_sequence if channel_sequence is not None else prior_seq + 1
+    if next_seq <= prior_seq:
+        raise ContentPublishError(
+            f"Authorized rollback channelSequence ({next_seq}) must strictly exceed prior sequence ({prior_seq})."
+        )
+
+    target_manifest_rel = f"releases/{target_release_id}/manifest.json"
+    target_manifest_sig_rel = f"releases/{target_release_id}/manifest.sig.json"
+    target_manifest_path = out_root / target_manifest_rel
+    target_manifest_sig_path = out_root / target_manifest_sig_rel
+    if not target_manifest_path.is_file() or not target_manifest_sig_path.is_file():
+        raise ContentPublishError(
+            f"Rollback target release '{target_release_id}' manifest or detached signature missing."
+        )
+
+    target_manifest_bytes = target_manifest_path.read_bytes()
+    target_manifest = json.loads(target_manifest_bytes.decode("utf-8"))
+    _validate_v2_schema("manifest", target_manifest)
+    if target_manifest["trustDomain"] != trust_domain:
+        raise ContentPublishError(
+            f"Rollback target manifest trustDomain='{target_manifest['trustDomain']}' != '{trust_domain}'."
+        )
+
+    target_manifest_sha = _sha256_bytes(target_manifest_bytes)
+    new_channel_payload: dict = {
+        "schema": SCHEMA_VERSION,
+        "channel": channel_name,
+        "trustDomain": trust_domain,
+        "channelSequence": next_seq,
+        "activeReleaseId": target_release_id,
+        "previousReleaseId": from_release_id,
+        "manifestPath": target_manifest_rel,
+        "manifestSha256": target_manifest_sha,
+        "manifestSignaturePath": target_manifest_sig_rel,
+        "publicationMode": target_manifest["publicationMode"],
+        "rollbackAuthorization": {
+            "authorized": True,
+            "fromReleaseId": from_release_id,
+            "toReleaseId": target_release_id,
+            "reason": reason,
+            "incidentId": incident_id,
+        },
+    }
+    if published_at is not None:
+        new_channel_payload["publishedAt"] = published_at
+    _validate_v2_schema("channel", new_channel_payload)
+
+    new_channel_bytes = canonical_json_bytes(new_channel_payload)
+    new_channel_sig = sign_canonical_artifact(
+        new_channel_bytes,
+        trust_domain=trust_domain,
+        artifact_type="channel",
+        subject=channel_rel_path,
+        signing_keys=signing_keys,
+    )
+    new_channel_sig_bytes = canonical_json_bytes(new_channel_sig)
+
+    with TemporaryDirectory(dir=out_root) as stage_str:
+        stage_dir = Path(stage_str)
+        sig_tmp = stage_dir / f"{channel_name}.sig.json.tmp"
+        sig_tmp.write_bytes(new_channel_sig_bytes)
+        sig_tmp.replace(channel_sig_target)
+
+        ch_tmp = stage_dir / f"{channel_name}.json.tmp"
+        ch_tmp.write_bytes(new_channel_bytes)
+        ch_tmp.replace(channel_target)
+
+    publisher_roots = [sk.to_trust_root() for sk in signing_keys]
+    verify_detached_signature(
+        channel_target.read_bytes(),
+        json.loads(channel_sig_target.read_text(encoding="utf-8")),
+        expected_trust_domain=trust_domain,
+        expected_artifact_type="channel",
+        expected_subject=channel_rel_path,
+        trust_roots=publisher_roots,
+        channel_sequence=next_seq,
+    )
+    return {
+        "status": "PASS",
+        "action": "authorized_emergency_rollback",
+        "channel": channel_name,
+        "trustDomain": trust_domain,
+        "channelSequence": next_seq,
+        "fromReleaseId": from_release_id,
+        "toReleaseId": target_release_id,
+        "incidentId": incident_id,
+        "channelPath": channel_rel_path,
+        "channelSignaturePath": channel_sig_rel_path,
+        "signingKeyIds": sorted({sk.key_id for sk in signing_keys}),
+    }

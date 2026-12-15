@@ -48,6 +48,10 @@ from quran_core.services.publisher import (
     compose_standard_content_release,
     publish_content_release,
 )
+from quran_core.services.signing import (
+    generate_ed25519_keypair_files,
+    generate_ephemeral_signing_key,
+)
 from quran_core.services.releases import (
     approve_release,
     pin_asset_pack,
@@ -83,6 +87,14 @@ class Phase5SchemaV2PublisherTests(TestCase):
             p = self.font_dir / rel
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_bytes(data)
+
+        # Synthetic ephemeral test Ed25519 keys (separate trust domains; never real production keys)
+        self.prod_test_key = generate_ephemeral_signing_key(
+            "test-prod-k1", trust_domain="production", seed_bytes=bytes([0x11]) * 32
+        )
+        self.dev_test_key = generate_ephemeral_signing_key(
+            "test-dev-k1", trust_domain="private_development", seed_bytes=bytes([0x22]) * 32
+        )
 
     def _make_source(
         self,
@@ -512,10 +524,18 @@ class Phase5SchemaV2PublisherTests(TestCase):
         out1 = self.tmp_path / "pub_run_1"
         out2 = self.tmp_path / "pub_run_2"
         rep1 = publish_content_release(
-            rel_r1, out1, publication_mode="public_eligible", font_search_dirs=[self.font_dir]
+            rel_r1,
+            out1,
+            publication_mode="public_eligible",
+            signing_keys=[self.prod_test_key],
+            font_search_dirs=[self.font_dir],
         )
         rep2 = publish_content_release(
-            rel_r1, out2, publication_mode="public_eligible", font_search_dirs=[self.font_dir]
+            rel_r1,
+            out2,
+            publication_mode="public_eligible",
+            signing_keys=[self.prod_test_key],
+            font_search_dirs=[self.font_dir],
         )
 
         self.assertEqual(rep1["status"], "PASS")
@@ -551,6 +571,8 @@ class Phase5SchemaV2PublisherTests(TestCase):
             rel_r2,
             out1,
             publication_mode="public_eligible",
+            signing_keys=[self.prod_test_key],
+            release_sequence=2,
             font_search_dirs=[self.font_dir],
             radio_catalog_revision="radio-v2-fixture",
         )
@@ -582,7 +604,11 @@ class Phase5SchemaV2PublisherTests(TestCase):
         )
         with self.assertRaises(ContentPublishError) as ctx:
             publish_content_release(
-                rel_unres, self.tmp_path / "fail_unres", publication_mode="public_eligible", font_search_dirs=[self.font_dir]
+                rel_unres,
+                self.tmp_path / "fail_unres",
+                publication_mode="public_eligible",
+                signing_keys=[self.prod_test_key],
+                font_search_dirs=[self.font_dir],
             )
         self.assertIn("FAILED CLOSED", str(ctx.exception))
 
@@ -592,6 +618,7 @@ class Phase5SchemaV2PublisherTests(TestCase):
                 rel_unres,
                 self.tmp_path / "fail_priv_mut",
                 publication_mode="public_eligible",
+                signing_keys=[self.prod_test_key],
                 include_private_preview_mutashabihat=True,
                 font_search_dirs=[self.font_dir],
             )
@@ -605,7 +632,11 @@ class Phase5SchemaV2PublisherTests(TestCase):
         )
         with self.assertRaises(ContentPublishError) as ctx2:
             publish_content_release(
-                rel_noattr, self.tmp_path / "fail_noattr", publication_mode="public_eligible", font_search_dirs=[self.font_dir]
+                rel_noattr,
+                self.tmp_path / "fail_noattr",
+                publication_mode="public_eligible",
+                signing_keys=[self.prod_test_key],
+                font_search_dirs=[self.font_dir],
             )
         self.assertIn("missing_attribution", str(ctx2.exception))
 
@@ -617,7 +648,11 @@ class Phase5SchemaV2PublisherTests(TestCase):
         # Empty approved Mutashabihat is explicitly distinguishable
         out_pub = self.tmp_path / "pub_empty_mut"
         rep = publish_content_release(
-            rel, out_pub, publication_mode="public_eligible", font_search_dirs=[self.font_dir]
+            rel,
+            out_pub,
+            publication_mode="public_eligible",
+            signing_keys=[self.prod_test_key],
+            font_search_dirs=[self.font_dir],
         )
         self.assertEqual(rep["mutashabihatStatus"], "empty_pending_scholarly_approval")
 
@@ -627,6 +662,7 @@ class Phase5SchemaV2PublisherTests(TestCase):
                 rel,
                 self.tmp_path / "pub_req_mut",
                 publication_mode="public_eligible",
+                signing_keys=[self.prod_test_key],
                 require_approved_mutashabihat=True,
                 font_search_dirs=[self.font_dir],
             )
@@ -634,7 +670,11 @@ class Phase5SchemaV2PublisherTests(TestCase):
         # private_development requires explicit flag
         with self.assertRaises(ContentPublishError):
             publish_content_release(
-                rel, self.tmp_path / "priv_denied", publication_mode="private_development", font_search_dirs=[self.font_dir]
+                rel,
+                self.tmp_path / "priv_denied",
+                publication_mode="private_development",
+                signing_keys=[self.dev_test_key],
+                font_search_dirs=[self.font_dir],
             )
 
         # private_development with private_preview Mutashabihat succeeds and is strictly labeled non-deployable
@@ -644,6 +684,7 @@ class Phase5SchemaV2PublisherTests(TestCase):
             out_priv,
             publication_mode="private_development",
             allow_private_development=True,
+            signing_keys=[self.dev_test_key],
             include_private_preview_mutashabihat=True,
             font_search_dirs=[self.font_dir],
         )
@@ -662,19 +703,31 @@ class Phase5SchemaV2PublisherTests(TestCase):
         repo_path = Path(__file__).resolve().parents[2] / "tmp_forbidden_publish"
         with self.assertRaises(ContentPublishError):
             publish_content_release(
-                rel, repo_path, publication_mode="public_eligible", font_search_dirs=[self.font_dir]
+                rel,
+                repo_path,
+                publication_mode="public_eligible",
+                signing_keys=[self.prod_test_key],
+                font_search_dirs=[self.font_dir],
             )
 
         # Refuse silently overwriting an immutable artifact path with tampered bytes
         out_dir = self.tmp_path / "immut_overwrite"
         rep = publish_content_release(
-            rel, out_dir, publication_mode="public_eligible", font_search_dirs=[self.font_dir]
+            rel,
+            out_dir,
+            publication_mode="public_eligible",
+            signing_keys=[self.prod_test_key],
+            font_search_dirs=[self.font_dir],
         )
         manifest_file = out_dir / rep["manifestPath"]
         manifest_file.write_bytes(b'{"tampered":true}')
         with self.assertRaises(ContentPublishError) as ctx:
             publish_content_release(
-                rel, out_dir, publication_mode="public_eligible", font_search_dirs=[self.font_dir]
+                rel,
+                out_dir,
+                publication_mode="public_eligible",
+                signing_keys=[self.prod_test_key],
+                font_search_dirs=[self.font_dir],
             )
         self.assertIn("silently overwrite", str(ctx.exception))
 
@@ -685,7 +738,11 @@ class Phase5SchemaV2PublisherTests(TestCase):
         )
         out1 = self.tmp_path / "frozen_before"
         rep1 = publish_content_release(
-            rel, out1, publication_mode="public_eligible", font_search_dirs=[self.font_dir]
+            rel,
+            out1,
+            publication_mode="public_eligible",
+            signing_keys=[self.prod_test_key],
+            font_search_dirs=[self.font_dir],
         )
 
         # Mutate live SourceVersion.rights_cleared and live MutashabihatPhrase.review_status AFTER publish
@@ -698,7 +755,11 @@ class Phase5SchemaV2PublisherTests(TestCase):
         # Re-publishing the SAME locked release must read FROZEN pins and produce byte-identical output!
         out2 = self.tmp_path / "frozen_after"
         rep2 = publish_content_release(
-            rel, out2, publication_mode="public_eligible", font_search_dirs=[self.font_dir]
+            rel,
+            out2,
+            publication_mode="public_eligible",
+            signing_keys=[self.prod_test_key],
+            font_search_dirs=[self.font_dir],
         )
         self.assertEqual(rep1["manifestSha256"], rep2["manifestSha256"])
         self.assertEqual((out1 / rep1["manifestPath"]).read_bytes(), (out2 / rep2["manifestPath"]).read_bytes())
@@ -709,6 +770,10 @@ class Phase5SchemaV2PublisherTests(TestCase):
         fx = self._build_fixture_corpus("hafs-cmd", rights_cleared=True, approve_mutashabihat=True)
         compose_standard_content_release(
             fx["corpus"], "2026-12-10-cmd-r1", require_public_rights=True, strict_corpus_counts=False
+        )
+        key_dir = self.tmp_path / "cmd_keys"
+        key_meta = generate_ed25519_keypair_files(
+            "test-cmd-dev-k1", "private_development", key_dir
         )
         out_dir = self.tmp_path / "cmd_out"
         stdout_buf = StringIO()
@@ -721,6 +786,8 @@ class Phase5SchemaV2PublisherTests(TestCase):
             "--publication-mode",
             "private_development",
             "--allow-private-development",
+            "--signing-key",
+            f"test-cmd-dev-k1:{key_meta['privateKeyPath']}",
             "--font-dir",
             str(self.font_dir),
             stdout=stdout_buf,
@@ -728,6 +795,8 @@ class Phase5SchemaV2PublisherTests(TestCase):
         parsed = json.loads(stdout_buf.getvalue())
         self.assertEqual(parsed["status"], "PASS")
         self.assertTrue((out_dir / "releases/2026-12-10-cmd-r1/manifest.json").is_file())
+        self.assertTrue((out_dir / "releases/2026-12-10-cmd-r1/manifest.sig.json").is_file())
+        self.assertTrue((out_dir / "channels/private-dev.sig.json").is_file())
         attr_pack_path = next(p["path"] for p in parsed["packs"] if p["packId"] == "source-attribution")
         attr_data = json.loads((out_dir / attr_pack_path).read_text("utf-8"))
         self.assertEqual(attr_data["packId"], "source-attribution")
@@ -777,6 +846,7 @@ class Phase5SchemaV2PublisherTests(TestCase):
                 self.tmp_path / "qpc_blocked_out",
                 publication_mode="private_development",
                 allow_private_development=True,
+                signing_keys=[self.dev_test_key],
                 font_search_dirs=[self.font_dir],
             )
         self.assertIn("qpc_v2_glyph", str(ctx.exception))

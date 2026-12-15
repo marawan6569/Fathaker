@@ -71,3 +71,11 @@ class RenderProfileError(QuranCoreError):
 
 class ContentPublishError(QuranCoreError):
     """Raised when schema-v2 content release publishing fails validation, rights, or immutability gates."""
+
+
+class SignatureVerificationError(QuranCoreError):
+    """Raised when detached Ed25519 signature creation, parsing, or verification fails."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code

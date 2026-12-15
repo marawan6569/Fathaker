@@ -7,12 +7,16 @@ from pathlib import Path
 
 from django.core.management.base import BaseCommand, CommandError
 
-from quran_core.exceptions import ContentPublishError, QuranCoreError
+from quran_core.exceptions import ContentPublishError, QuranCoreError, SignatureVerificationError
 from quran_core.models import ContentRelease, QuranCorpus
 from quran_core.safety import assert_disposable_database
 from quran_core.services.publisher import (
     compose_standard_content_release,
     publish_content_release,
+)
+from quran_core.services.signing import (
+    load_signing_key_file,
+    publication_mode_to_trust_domain,
 )
 
 
@@ -103,6 +107,32 @@ class Command(BaseCommand):
             action="store_true",
             help="Skip writing .gz/.br precompressed sidecars alongside canonical artifacts.",
         )
+        parser.add_argument(
+            "--signing-key",
+            action="append",
+            required=True,
+            help=(
+                "Detached Ed25519 signing key spec in '<keyId>:<privatePemPath>' format "
+                "(repeatable up to 4 keys for dual-signed key rotation; path must be outside Git)."
+            ),
+        )
+        parser.add_argument(
+            "--release-sequence",
+            type=int,
+            default=1,
+            help="Monotonic positive integer releaseSequence for the manifest (default: 1).",
+        )
+        parser.add_argument(
+            "--channel-sequence",
+            type=int,
+            default=None,
+            help="Explicit strictly monotonic channelSequence (defaults to prior+1).",
+        )
+        parser.add_argument(
+            "--published-at",
+            default=None,
+            help="Optional ISO-8601 UTC audit timestamp recorded in channel metadata.",
+        )
 
     def handle(self, *args, **options):
         assert_disposable_database()
@@ -128,12 +158,26 @@ class Command(BaseCommand):
                     require_public_rights=(pub_mode == "public_eligible"),
                 )
 
+            trust_domain = publication_mode_to_trust_domain(pub_mode)
+            signing_keys = []
+            for raw_spec in options["signing_key"]:
+                if ":" not in raw_spec:
+                    raise CommandError(
+                        f"Invalid --signing-key format '{raw_spec}'. Expected '<keyId>:<privatePemPath>'."
+                    )
+                kid, pem_path = raw_spec.split(":", 1)
+                signing_keys.append(load_signing_key_file(kid.strip(), trust_domain, Path(pem_path.strip())))
+
             font_dirs = [Path(p) for p in options["font_dir"]]
             report = publish_content_release(
                 release,
                 options["output_dir"],
                 publication_mode=pub_mode,
                 allow_private_development=allow_priv,
+                signing_keys=signing_keys,
+                release_sequence=options["release_sequence"],
+                channel_sequence=options["channel_sequence"],
+                published_at=options["published_at"],
                 font_search_dirs=font_dirs,
                 qul_root=options["qul_root"],
                 include_private_preview_mutashabihat=bool(options["include_private_preview_mutashabihat"]),
@@ -143,7 +187,7 @@ class Command(BaseCommand):
                 channel_name=options["channel"],
                 write_compressed_sidecars=not bool(options["no_sidecars"]),
             )
-        except (ContentPublishError, QuranCoreError) as exc:
+        except (ContentPublishError, SignatureVerificationError, QuranCoreError) as exc:
             raise CommandError(str(exc)) from exc
 
         self.stdout.write(json.dumps(report, ensure_ascii=False, indent=2))

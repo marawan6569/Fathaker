@@ -72,6 +72,7 @@ const contractsV2 = "../shared/contracts/v2/";
 const v2Entries = [
   ["ManifestV2", "validManifestV2", "manifest"],
   ["ChannelPointerV2", "validChannelV2", "channel"],
+  ["DetachedSignatureEnvelopeV2", "validDetachedSignatureV2", "signature"],
   ["QuranCorePackV2", "validQuranCorePackV2", "quran-core"],
   ["QuranScriptPackV2", "validQuranScriptPackV2", "quran-script"],
   ["MushafLayoutPackV2", "validMushafLayoutPackV2", "mushaf-layout"],

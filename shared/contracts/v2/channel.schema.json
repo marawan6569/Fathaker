@@ -7,21 +7,75 @@
   "required": [
     "schema",
     "channel",
+    "trustDomain",
+    "channelSequence",
     "activeReleaseId",
     "manifestPath",
     "manifestSha256",
+    "manifestSignaturePath",
     "publicationMode"
   ],
   "properties": {
     "schema": { "const": 2 },
-    "channel": { "type": "string", "minLength": 1, "maxLength": 64 },
-    "activeReleaseId": { "type": "string", "minLength": 1, "maxLength": 64 },
-    "previousReleaseId": { "type": ["string", "null"] },
+    "channel": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9._-]+$"
+    },
+    "trustDomain": { "enum": ["production", "private_development"] },
+    "channelSequence": { "type": "integer", "minimum": 1 },
+    "activeReleaseId": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-zA-Z0-9._-]+$"
+    },
+    "previousReleaseId": {
+      "type": ["string", "null"],
+      "maxLength": 64
+    },
     "manifestPath": {
       "type": "string",
       "pattern": "^releases/[a-zA-Z0-9._-]+/manifest\\.json$"
     },
     "manifestSha256": { "type": "string", "pattern": "^[a-f0-9]{64}$" },
-    "publicationMode": { "enum": ["public_eligible", "private_development"] }
+    "manifestSignaturePath": {
+      "type": "string",
+      "pattern": "^releases/[a-zA-Z0-9._-]+/manifest\\.sig\\.json$"
+    },
+    "publicationMode": { "enum": ["public_eligible", "private_development"] },
+    "publishedAt": {
+      "type": "string",
+      "minLength": 20,
+      "maxLength": 40
+    },
+    "rollbackAuthorization": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["authorized", "fromReleaseId", "toReleaseId", "reason", "incidentId"],
+      "properties": {
+        "authorized": { "const": true },
+        "fromReleaseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "toReleaseId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        },
+        "reason": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "incidentId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9._-]+$"
+        }
+      }
+    }
   }
 }
