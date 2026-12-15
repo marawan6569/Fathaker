@@ -1,6 +1,17 @@
 import { sveltekit } from "@sveltejs/kit/vite";
 import adapter from "@sveltejs/adapter-static";
 
+const v2ContentBase = process.env.FATHAKER_V2_CONTENT_BASE || "/content-v2";
+const connectSrc = ["self"];
+if (/^https?:\/\//.test(v2ContentBase)) {
+  try {
+    const origin = new URL(v2ContentBase).origin;
+    if (!connectSrc.includes(origin)) connectSrc.push(origin);
+  } catch {
+    /* Invalid URL ignored; strict 'self' remains. */
+  }
+}
+
 export default {
   build: { cssTarget: "chrome91" },
   define: {
@@ -9,7 +20,8 @@ export default {
     __FATHAKER_CONTENT_SCHEMA__: JSON.stringify(process.env.FATHAKER_CONTENT_SCHEMA || "v1"),
     __FATHAKER_CLIENT_MODE__: JSON.stringify(process.env.FATHAKER_CLIENT_MODE || "production"),
     __FATHAKER_V2_CHANNEL__: JSON.stringify(process.env.FATHAKER_V2_CHANNEL || "channels/public.json"),
-    __FATHAKER_V2_CONTENT_BASE__: JSON.stringify(process.env.FATHAKER_V2_CONTENT_BASE || "/content-v2"),
+    __FATHAKER_V2_CONTENT_BASE__: JSON.stringify(v2ContentBase),
+    __FATHAKER_V2_BUNDLED_CONTENT__: JSON.stringify(process.env.FATHAKER_BUNDLE_V2_CONTENT === "1"),
     __FATHAKER_V2_DB_NAME__: JSON.stringify(process.env.FATHAKER_V2_DB_NAME || "fathaker-product-v2"),
     __FATHAKER_V2_ASSET_CACHE__: JSON.stringify(process.env.FATHAKER_V2_ASSET_CACHE || "fathaker-product-v2-assets"),
     __FATHAKER_V2_TRUST_ROOTS__: process.env.FATHAKER_V2_TRUST_ROOTS_JSON || "undefined",
@@ -28,7 +40,7 @@ export default {
           "img-src": ["self", "data:", "https:"],
           "font-src": ["self", "data:"],
           "worker-src": ["self", "blob:"],
-          "connect-src": ["self"],
+          "connect-src": connectSrc,
           "media-src": ["self", "https:", "blob:"],
           "object-src": ["none"],
           "base-uri": ["self"],

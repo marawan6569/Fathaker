@@ -26,6 +26,24 @@ export class MushafFontManager {
   private loaded = new Map<string, { loadMs: number; pageBoundPage?: number }>();
   private inFlight = new Map<string, Promise<FontReadinessState>>();
   private failed = new Map<string, string>();
+  private assetCacheName: string | null = null;
+
+  setAssetCacheName(name: string | null): void {
+    this.assetCacheName = name;
+  }
+
+  private async tryReadCachedFont(url: string): Promise<ArrayBuffer | null> {
+    if (!this.assetCacheName || typeof caches === "undefined") return null;
+    try {
+      const cache = await caches.open(this.assetCacheName);
+      const pathname = new URL(url, typeof location !== "undefined" ? location.href : "https://localhost").pathname;
+      const match = (await cache.match(pathname)) ?? (await cache.match(url));
+      if (!match || !match.ok) return null;
+      return await match.arrayBuffer();
+    } catch {
+      return null;
+    }
+  }
 
   async ensureFont(
     family: string,
@@ -66,9 +84,14 @@ export class MushafFontManager {
         if (!url) {
           throw new Error(`Missing font asset URL for ${family}.`);
         }
-        const face = new FontFace(family, `url("${url}") format("${format}")`, {
-          display: "block",
-        });
+        // Prefer verified bytes already stored in Cache Storage so Capacitor Android/iOS
+        // load offline fonts (including OTA-updated font hashes) even without a Service Worker.
+        const cachedBytes = await this.tryReadCachedFont(url);
+        const face = cachedBytes
+          ? new FontFace(family, cachedBytes, { display: "block" })
+          : new FontFace(family, `url("${url}") format("${format}")`, {
+              display: "block",
+            });
         const timeoutMs = options.timeoutMs ?? 15000;
         const loadedFace = await Promise.race([
           face.load(),

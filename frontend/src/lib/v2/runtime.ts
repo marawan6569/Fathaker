@@ -55,6 +55,7 @@ declare const __FATHAKER_CONTENT_SCHEMA__: string;
 declare const __FATHAKER_CLIENT_MODE__: string;
 declare const __FATHAKER_V2_CHANNEL__: string;
 declare const __FATHAKER_V2_CONTENT_BASE__: string;
+declare const __FATHAKER_V2_BUNDLED_CONTENT__: boolean | undefined;
 declare const __FATHAKER_V2_DB_NAME__: string;
 declare const __FATHAKER_V2_ASSET_CACHE__: string;
 
@@ -82,6 +83,10 @@ export const V2_CONTENT_BASE =
   typeof __FATHAKER_V2_CONTENT_BASE__ !== "undefined"
     ? __FATHAKER_V2_CONTENT_BASE__
     : "/content-v2";
+
+export const V2_BUNDLED_CONTENT =
+  typeof __FATHAKER_V2_BUNDLED_CONTENT__ !== "undefined" &&
+  __FATHAKER_V2_BUNDLED_CONTENT__ === true;
 
 export const V2_DB_NAME =
   typeof __FATHAKER_V2_DB_NAME__ !== "undefined"
@@ -211,6 +216,9 @@ function notifyPersonalUpdated(): void {
 
 export function getV2Installer(): V2OfflineInstaller {
   if (!installerInstance) {
+    defaultFontManager.setAssetCacheName(V2_ASSET_CACHE);
+    const isNativeBundled =
+      V2_BUNDLED_CONTENT && Boolean(android()) && V2_CONTENT_BASE.startsWith("/");
     installerInstance = new V2OfflineInstaller({
       clientMode: CLIENT_MODE,
       contentBaseUrl: V2_CONTENT_BASE,
@@ -222,6 +230,7 @@ export function getV2Installer(): V2OfflineInstaller {
       serviceWorkerUrl: "/sw.js",
       requireServiceWorkerShell:
         typeof window !== "undefined" && !import.meta.env.DEV && !android(),
+      bundledLocalContent: isNativeBundled,
     });
     installerInstance.subscribe((snap) => {
       v2InstallState.set(snap);
@@ -676,7 +685,7 @@ export async function refreshV2(): Promise<void> {
   if (current.activeReleaseId && !get(v2PinnedReleaseId)) {
     await hydrateV2Provider(current.activeReleaseId, false);
   }
-  if (navigator.onLine || !current.readyOffline) {
+  if (navigator.onLine || !current.readyOffline || (V2_BUNDLED_CONTENT && Boolean(android()))) {
     const snap = await installer.installOrUpdate();
     if (snap.activeReleaseId && !get(v2PinnedReleaseId)) {
       await hydrateV2Provider(snap.activeReleaseId, false);

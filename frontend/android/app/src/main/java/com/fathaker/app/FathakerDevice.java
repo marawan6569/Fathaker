@@ -32,15 +32,42 @@ public class FathakerDevice extends Plugin {
         plugin.notifyListeners("keyboard", payload);
     }
 
-    // Android verifies the installed APK. Web initialization separately verifies the
-    // core object's digest, schema and references before the IndexedDB transaction.
+    // Android verifies the installed APK. Web initialization separately verifies every
+    // signed channel, manifest, pack, and font asset before atomic IndexedDB activation.
     @PluginMethod public void library(PluginCall call) {
+        String[] v2Channels = {
+            "public/content-v2/channels/private-dev.json",
+            "public/content-v2/channels/public.json"
+        };
+        for (String channelAsset : v2Channels) {
+            try (InputStream stream = getContext().getAssets().open(channelAsset);
+                 Scanner scan = new Scanner(stream, "UTF-8").useDelimiter("\\A")) {
+                JSObject ch = new JSObject(scan.next());
+                JSObject result = new JSObject();
+                result.put("schema", "v2");
+                result.put("bundled", true);
+                result.put("revision", ch.optString("releaseId", ""));
+                result.put("channelSequence", ch.optInt("channelSequence", 0));
+                call.resolve(result);
+                return;
+            } catch (Exception ignored) {
+                // Try next channel or legacy schema-v1 manifest.
+            }
+        }
         try (InputStream stream = getContext().getAssets().open("public/content/manifest.json");
              Scanner scan = new Scanner(stream, "UTF-8").useDelimiter("\\A")) {
             JSObject result = new JSObject();
+            result.put("schema", "v1");
+            result.put("bundled", true);
             result.put("revision", new JSObject(scan.next()).getString("sha256"));
             call.resolve(result);
-        } catch (Exception error) { call.reject("Packaged manifest unavailable", error); }
+        } catch (Exception error) {
+            JSObject result = new JSObject();
+            result.put("schema", "v2");
+            result.put("bundled", false);
+            result.put("revision", "");
+            call.resolve(result);
+        }
     }
 
     @PluginMethod public void share(PluginCall call) {

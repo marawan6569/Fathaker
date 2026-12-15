@@ -171,6 +171,8 @@ export interface V2InstallerConfig {
   lockName?: string;
   broadcastChannelName?: string;
   requireServiceWorkerShell?: boolean;
+  /** True only when `contentBaseUrl` serves signed core content bundled inside a native app package (no network needed). */
+  bundledLocalContent?: boolean;
   serviceWorkerUrl?: string;
   maxRetries?: number;
   retryBaseDelayMs?: number;
@@ -302,6 +304,7 @@ export class V2OfflineInstaller {
       | "lockName"
       | "broadcastChannelName"
       | "requireServiceWorkerShell"
+      | "bundledLocalContent"
       | "serviceWorkerUrl"
       | "maxRetries"
       | "retryBaseDelayMs"
@@ -338,6 +341,7 @@ export class V2OfflineInstaller {
       lockName: config.lockName ?? "fathaker-v2-content-install",
       broadcastChannelName: config.broadcastChannelName ?? "fathaker-v2-library",
       requireServiceWorkerShell: config.requireServiceWorkerShell ?? true,
+      bundledLocalContent: config.bundledLocalContent ?? false,
       serviceWorkerUrl: config.serviceWorkerUrl ?? "/sw-v2.js",
       maxRetries: config.maxRetries ?? 2,
       retryBaseDelayMs: config.retryBaseDelayMs ?? 300,
@@ -1195,6 +1199,7 @@ export class V2OfflineInstaller {
           ? (navigator as Navigator & { connection?: { saveData?: boolean } }).connection
           : undefined;
       if (
+        !this.cfg.bundledLocalContent &&
         !options.bypassSaveDataCheck &&
         typeof navigator !== "undefined" &&
         (!navigator.onLine || connection?.saveData)
@@ -1878,7 +1883,7 @@ export class V2OfflineInstaller {
 
     // If offline and active release is damaged while previous release is intact, optionally roll back offline
     const isOffline = typeof navigator !== "undefined" && !navigator.onLine;
-    if (isOffline) {
+    if (isOffline && !this.cfg.bundledLocalContent) {
       if (options.allowOfflineRollback && afterLocal.canRollbackOffline) {
         const rb = await this.rollbackToPreviousRelease({ useWebLocks: options.useWebLocks });
         if (rb.ok && rb.activeReleaseId) {
@@ -1888,6 +1893,15 @@ export class V2OfflineInstaller {
         }
       }
       return { ok: false, repaired: summary.rebuiltIndexesOffline, summary, snapshot: afterLocal };
+    }
+    // Even with bundled local content, honor explicit offline rollback before falling back to local re-verification
+    if (isOffline && this.cfg.bundledLocalContent && options.allowOfflineRollback && afterLocal.canRollbackOffline) {
+      const rb = await this.rollbackToPreviousRelease({ useWebLocks: options.useWebLocks });
+      if (rb.ok && rb.activeReleaseId) {
+        summary.rolledBackOfflineTo = rb.activeReleaseId;
+        this.emit({ lastRepairSummary: summary });
+        return { ok: true, repaired: true, summary, snapshot: this.snapshot };
+      }
     }
 
     // Online surgical repair: delete corrupted shell/packs/fonts and re-fetch ONLY what is missing/corrupted

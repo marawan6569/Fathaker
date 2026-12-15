@@ -83,13 +83,16 @@ if (fs.existsSync(channelFile)) {
 const dbName = clientMode === "production" ? "fathaker-product-pub-v2" : "fathaker-product-v2";
 const assetCacheName =
   clientMode === "production" ? "fathaker-product-pub-v2-assets" : "fathaker-product-v2-assets";
+const bundleV2Content = process.env.FATHAKER_BUNDLE_V2_CONTENT === "1";
+const v2ContentBase = process.env.FATHAKER_V2_CONTENT_BASE || "/content-v2";
 
 const env = {
   ...process.env,
   FATHAKER_CONTENT_SCHEMA: "v2",
   FATHAKER_CLIENT_MODE: clientMode,
   FATHAKER_V2_CHANNEL: channelPath,
-  FATHAKER_V2_CONTENT_BASE: "/content-v2",
+  FATHAKER_V2_CONTENT_BASE: v2ContentBase,
+  FATHAKER_BUNDLE_V2_CONTENT: bundleV2Content ? "1" : "0",
   FATHAKER_V2_DB_NAME: dbName,
   FATHAKER_V2_ASSET_CACHE: assetCacheName,
   FATHAKER_STATION_ENTRIES: JSON.stringify(stationEntries),
@@ -101,6 +104,8 @@ const identity = createHash("sha256")
   .update(env.FATHAKER_CONTENT_SCHEMA)
   .update(env.FATHAKER_CLIENT_MODE)
   .update(env.FATHAKER_V2_CHANNEL)
+  .update(env.FATHAKER_V2_CONTENT_BASE)
+  .update(env.FATHAKER_BUNDLE_V2_CONTENT)
   .update(env.FATHAKER_STATION_ENTRIES)
   .update(env.FATHAKER_NAVIGATION);
 
@@ -139,6 +144,67 @@ if (legacyMediaArg && fs.existsSync(path.resolve(legacyMediaArg))) {
     path.join(localMediaDir, "catalog.json"),
     JSON.stringify({ revision: null, navigation: {}, stations: {}, audio: {} }),
   );
+}
+
+// 4b. Optionally bundle the exact verified signed schema-v2 core release into `<outDir>/content-v2/`
+// for native Capacitor offline bootstrap (Strategy A). The app still runs full Ed25519 signature,
+// SHA-256, schema, compatibility, and atomic-activation checks on every bundled artifact.
+let bundledContentSummary = null;
+if (bundleV2Content) {
+  if (!fs.existsSync(channelFile)) {
+    throw new Error(`Cannot bundle V2 content: channel pointer missing at ${channelFile}`);
+  }
+  const channel = JSON.parse(fs.readFileSync(channelFile, "utf8"));
+  const channelSigPath = channelPath.replace(/\.json$/, ".sig.json");
+  const manifestRel = channel.manifestPath;
+  const manifestSigRel = manifestRel.replace(/\.json$/, ".sig.json");
+  const manifestAbs = path.join(contentRepoDir, manifestRel);
+  if (!fs.existsSync(manifestAbs)) {
+    throw new Error(`Cannot bundle V2 content: manifest missing at ${manifestAbs}`);
+  }
+  const manifest = JSON.parse(fs.readFileSync(manifestAbs, "utf8"));
+  if (clientMode === "production" && manifest.publicationMode !== "public_eligible") {
+    throw new Error(
+      `Refusing to bundle non-public release (${manifest.publicationMode}) into a production build.`,
+    );
+  }
+  const relPaths = new Set([channelPath, channelSigPath, manifestRel, manifestSigRel]);
+  for (const pack of manifest.packs || []) {
+    for (const art of pack.artifacts || []) {
+      if (art?.path) relPaths.add(art.path);
+    }
+  }
+  for (const asset of manifest.assets || []) {
+    if (asset?.path) relPaths.add(asset.path);
+  }
+  const bundledRoot = path.join(outDir, "content-v2");
+  fs.rmSync(bundledRoot, { recursive: true, force: true });
+  let bundledBytes = 0;
+  const copied = [];
+  for (const rel of [...relPaths].sort()) {
+    if (rel.includes("..") || rel.includes("QCF_SurahHeader_COLOR")) {
+      throw new Error(`Refusing unsafe/excluded bundled content path: ${rel}`);
+    }
+    const src = path.resolve(contentRepoDir, rel);
+    if (!src.startsWith(contentRepoDir + path.sep) || !fs.existsSync(src)) {
+      throw new Error(`Missing required signed content artifact for bundling: ${rel}`);
+    }
+    const dst = path.resolve(bundledRoot, rel);
+    if (!dst.startsWith(bundledRoot + path.sep)) {
+      throw new Error(`Bundled destination escapes content-v2 root: ${rel}`);
+    }
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(src, dst);
+    bundledBytes += fs.statSync(dst).size;
+    copied.push(rel);
+  }
+  bundledContentSummary = {
+    releaseId: manifest.releaseId,
+    publicationMode: manifest.publicationMode,
+    channelPath,
+    fileCount: copied.length,
+    uncompressedBytes: bundledBytes,
+  };
 }
 
 // 5. Generate verified Product Service Worker (`sw.js`) covering full SvelteKit shell + `/content-v2/assets/*`
@@ -407,6 +473,7 @@ console.log(
       stationRoutes: stationEntries.length,
       shellAssetCount: urls.length,
       shellTotalBytes,
+      bundledContent: bundledContentSummary,
     },
     null,
     2,
