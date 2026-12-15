@@ -620,6 +620,7 @@ export function observeV2Tabs(): () => void {
         setV2ReaderPreference(key, value),
       clearReadingPosition: () => clearV2ReadingPosition(),
       adoptActiveRelease: () => adoptActiveV2Release(),
+      hydrateProvider: (releaseId: string, forceReload = true) => hydrateV2Provider(releaseId, forceReload),
       rollback: () => rollbackV2(),
       verifyAndRepair: (opts?: Parameters<typeof verifyAndRepairV2>[0]) => verifyAndRepairV2(opts),
       runGc: (

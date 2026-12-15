@@ -39,13 +39,13 @@ import {
   gcUnreferencedPacks,
   getChannelTrustState,
   getMeta,
-  getPack,
   getPersonal,
   getRelease,
   getStagingInstall,
   inspectCachedAsset,
   inspectStoredPack,
   InstallerLockLostError,
+  loadVerifiedReleasePack,
   putPack,
   putPreparedIndexes,
   putRelease,
@@ -576,25 +576,18 @@ export class V2OfflineInstaller {
   }
 
   private async tryRebuildIndexesOffline(releaseId: string, manifest: ManifestV2): Promise<boolean> {
-    const packById = new Map(manifest.packs.map((p) => [p.id, p]));
-    const coreMeta = packById.get("quran-core");
-    const layoutMeta = packById.get("mushaf-layout-1421h");
-    const mutMeta = packById.get("mutashabihat");
-    if (!coreMeta || !layoutMeta || !mutMeta) return false;
-    const [coreRec, layoutRec, mutRec] = await Promise.all([
-      getPack<QuranCorePackV2>(coreMeta.packSha256, this.cfg.dbName),
-      getPack<MushafLayoutPackV2>(layoutMeta.packSha256, this.cfg.dbName),
-      getPack<MutashabihatPackV2>(mutMeta.packSha256, this.cfg.dbName),
-    ]);
-    if (!coreRec || !layoutRec || !mutRec) return false;
-    const prepared = buildPreparedReleaseIndexes(
-      releaseId,
-      coreRec.data,
-      layoutRec.data,
-      mutRec.data,
-    );
-    await putPreparedIndexes(prepared, this.cfg.dbName);
-    return true;
+    try {
+      const [core, layout, mut] = await Promise.all([
+        loadVerifiedReleasePack<QuranCorePackV2>(manifest, "quran-core", { dbName: this.cfg.dbName }),
+        loadVerifiedReleasePack<MushafLayoutPackV2>(manifest, "mushaf-layout-1421h", { dbName: this.cfg.dbName }),
+        loadVerifiedReleasePack<MutashabihatPackV2>(manifest, "mutashabihat", { dbName: this.cfg.dbName }),
+      ]);
+      const prepared = buildPreparedReleaseIndexes(releaseId, core, layout, mut);
+      await putPreparedIndexes(prepared, this.cfg.dbName);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /**
@@ -1601,30 +1594,32 @@ export class V2OfflineInstaller {
       timings.downloadMs = +downloadMsAccum.toFixed(2);
       timings.verifyMs = +verifyMsAccum.toFixed(2);
 
-      // Stage 4: Prepare deterministic local indexes
+      // Stage 4: Prepare deterministic local indexes from verified single-read packs
       this.emit({
         state: "preparing_indexes",
         messageArabic: "جارٍ تجهيز الفهارس المحلية للبحث والتصفح...",
       });
       const tIdx0 = performance.now();
-      const packById = new Map(manifest.packs.map((p) => [p.id, p]));
-      const coreRec = await getPack<QuranCorePackV2>(packById.get("quran-core")!.packSha256, this.cfg.dbName);
-      const layoutRec = await getPack<MushafLayoutPackV2>(
-        packById.get("mushaf-layout-1421h")!.packSha256,
-        this.cfg.dbName,
-      );
-      const mutRec = await getPack<MutashabihatPackV2>(packById.get("mutashabihat")!.packSha256, this.cfg.dbName);
-      if (!coreRec || !layoutRec || !mutRec) {
+      let coreData: QuranCorePackV2;
+      let layoutData: MushafLayoutPackV2;
+      let mutData: MutashabihatPackV2;
+      try {
+        [coreData, layoutData, mutData] = await Promise.all([
+          loadVerifiedReleasePack<QuranCorePackV2>(manifest, "quran-core", { dbName: this.cfg.dbName }),
+          loadVerifiedReleasePack<MushafLayoutPackV2>(manifest, "mushaf-layout-1421h", { dbName: this.cfg.dbName }),
+          loadVerifiedReleasePack<MutashabihatPackV2>(manifest, "mutashabihat", { dbName: this.cfg.dbName }),
+        ]);
+      } catch (err) {
         throw new IntegrityVerificationError(
           "PACK_SCHEMA_INVALID",
-          "Required core/layout/mutashabihat packs missing during index preparation.",
+          err instanceof Error ? err.message : "Required core/layout/mutashabihat packs failed verification during index preparation.",
         );
       }
       const prepared = buildPreparedReleaseIndexes(
         manifest.releaseId,
-        coreRec.data,
-        layoutRec.data,
-        mutRec.data,
+        coreData,
+        layoutData,
+        mutData,
       );
       await putPreparedIndexes(prepared, this.cfg.dbName);
       timings.indexMs = +(performance.now() - tIdx0).toFixed(2);

@@ -6,22 +6,22 @@
  */
 
 import type {
+  MushafLayoutPackV2,
   MutashabihatPackV2,
   QuranCorePackV2,
   QuranScriptPackV2,
   QuranSearchPackV2,
 } from "../contracts.v2.generated";
 import {
+  buildPreparedReleaseIndexes,
   DEFAULT_V2_DB_NAME,
   getMeta,
-  getPack,
-  getPreparedIndexes,
   getRelease,
-  inspectStoredPack,
+  loadVerifiedReleasePack,
 } from "./db.ts";
 import { sha256Hex, validateManifestForClient, type ClientMode } from "./integrity.ts";
 import { searchV2Corpus, type SearchDatasetV2, type SearchQueryV2 } from "./search.ts";
-import { canonicalJsonBytesStrict, verifyDetachedSignature } from "./signing.ts";
+import { canonicalJsonBytesStrict, verifyDetachedSignature, type TrustRootKey } from "./signing.ts";
 import { getPinnedTrustRoots } from "./trustRoots.ts";
 
 declare const __FATHAKER_CLIENT_MODE__: string;
@@ -42,7 +42,13 @@ let cachedDataset: Promise<SearchDatasetV2> | null = null;
 let cachedKey = "";
 let latestSeq = 0;
 
-async function loadDataset(dbName: string, requestedReleaseId?: string): Promise<SearchDatasetV2> {
+export async function loadVerifiedSearchDataset(
+  dbName: string,
+  requestedReleaseId?: string,
+  options: { clientMode?: ClientMode; trustRoots?: readonly TrustRootKey[] } = {},
+): Promise<SearchDatasetV2> {
+  const clientMode = options.clientMode ?? WORKER_CLIENT_MODE;
+  const trustRoots = options.trustRoots ?? getPinnedTrustRoots(clientMode);
   const releaseId = requestedReleaseId ?? (await getMeta<string>("activeReleaseId", dbName));
   if (!releaseId) {
     throw new Error("No active schema-v2 release installed in IndexedDB.");
@@ -57,92 +63,78 @@ async function loadDataset(dbName: string, requestedReleaseId?: string): Promise
     throw new Error(`Stored manifest digest mismatch for release '${releaseId}'.`);
   }
   await verifyDetachedSignature(canonicalManifestBytes, rel.manifestSignature, {
-    expectedTrustDomain: WORKER_CLIENT_MODE,
+    expectedTrustDomain: clientMode,
     expectedArtifactType: "manifest",
     expectedSubject: `releases/${releaseId}/manifest.json`,
-    trustRoots: getPinnedTrustRoots(WORKER_CLIENT_MODE),
+    trustRoots,
   });
-  await validateManifestForClient(rel.manifest, {
-    clientMode: WORKER_CLIENT_MODE,
+  const verifiedManifest = await validateManifestForClient(rel.manifest, {
+    clientMode,
     expectedReleaseId: releaseId,
   });
 
-  const packById = new Map(rel.manifest.packs.map((p) => [p.id, p]));
-  const load = async <T>(id: string): Promise<T> => {
-    const p = packById.get(id);
-    if (!p) throw new Error(`Missing pack '${id}' in release '${releaseId}'.`);
-    const art = p.artifacts[0];
-    if (art) {
-      const status = await inspectStoredPack(
-        p.packSha256,
-        { packId: p.id, decodedSha256: art.decodedSha256, decodedBytes: art.decodedBytes },
-        { dbName, deepVerify: true },
-      );
-      if (status !== "ok") {
-        throw new Error(`Stored search pack '${id}' failed cryptographic integrity verification (${status}).`);
-      }
-    }
-    const rec = await getPack(p.packSha256, dbName);
-    if (!rec) throw new Error(`Missing pack '${id}' payload in IndexedDB.`);
-    return rec.data as T;
-  };
-  const [core, hafs, search, mutashabihat, indexes] = await Promise.all([
-    load<QuranCorePackV2>("quran-core"),
-    load<QuranScriptPackV2>("quran-script-qpc-hafs"),
-    load<QuranSearchPackV2>("quran-search"),
-    load<MutashabihatPackV2>("mutashabihat"),
-    getPreparedIndexes(releaseId, dbName),
+  // Single-read verification-to-use: each pack is read ONCE from IndexedDB, cryptographically
+  // verified against the authenticated manifest, and consumed directly in memory with ZERO
+  // unverified secondary reads.
+  const [core, hafs, search, layout, mutashabihat] = await Promise.all([
+    loadVerifiedReleasePack<QuranCorePackV2>(verifiedManifest, "quran-core", { dbName }),
+    loadVerifiedReleasePack<QuranScriptPackV2>(verifiedManifest, "quran-script-qpc-hafs", { dbName }),
+    loadVerifiedReleasePack<QuranSearchPackV2>(verifiedManifest, "quran-search", { dbName }),
+    loadVerifiedReleasePack<MushafLayoutPackV2>(verifiedManifest, "mushaf-layout-1421h", { dbName }),
+    loadVerifiedReleasePack<MutashabihatPackV2>(verifiedManifest, "mutashabihat", { dbName }),
   ]);
-  if (!indexes) throw new Error(`Missing prepared indexes for release '${releaseId}'.`);
+  const indexes = buildPreparedReleaseIndexes(releaseId, core, layout, mutashabihat);
   return { releaseId, core, hafs, search, mutashabihat, indexes };
 }
 
-self.onmessage = async (event: MessageEvent<WorkerSearchRequest>) => {
-  const msg = event.data;
-  const dbName = msg.dbName ?? DEFAULT_V2_DB_NAME;
+if (typeof self !== "undefined") {
+  self.onmessage = async (event: MessageEvent<WorkerSearchRequest>) => {
+    const msg = event.data;
+    const dbName = msg.dbName ?? DEFAULT_V2_DB_NAME;
 
-  if (msg.kind === "reload") {
-    cachedDataset = null;
-    cachedKey = "";
-    self.postMessage({ seq: msg.seq, kind: "reloaded", ok: true });
-    return;
-  }
-
-  latestSeq = msg.seq;
-  try {
-    const desiredKey = `${dbName}::${msg.releaseId ?? "pinned"}`;
-    if (!cachedDataset || (msg.releaseId && cachedKey !== desiredKey)) {
-      cachedKey = desiredKey;
-      cachedDataset = loadDataset(dbName, msg.releaseId);
+    if (msg.kind === "reload") {
+      cachedDataset = null;
+      cachedKey = "";
+      self.postMessage({ seq: msg.seq, kind: "reloaded", ok: true });
+      return;
     }
-    const dataset = await cachedDataset;
-    if (msg.seq !== latestSeq) return;
-    const result = searchV2Corpus(dataset, msg.query ?? {});
-    const idsBuffer = Uint32Array.from(result.allNumberInCorpus);
-    self.postMessage(
-      {
+
+    latestSeq = msg.seq;
+    try {
+      const desiredKey = `${dbName}::${msg.releaseId ?? "pinned"}`;
+      if (!cachedDataset || (msg.releaseId && cachedKey !== desiredKey)) {
+        cachedKey = desiredKey;
+        cachedDataset = loadVerifiedSearchDataset(dbName, msg.releaseId);
+      }
+      const dataset = await cachedDataset;
+      if (msg.seq !== latestSeq) return;
+      const result = searchV2Corpus(dataset, msg.query ?? {});
+      const idsBuffer = Uint32Array.from(result.allNumberInCorpus);
+      self.postMessage(
+        {
+          seq: msg.seq,
+          kind: "result",
+          releaseId: result.releaseId,
+          algorithmVersion: result.algorithmVersion,
+          profileMode: result.profileMode,
+          matchMode: result.matchMode,
+          total: result.total,
+          offset: result.offset,
+          hits: result.hits,
+          ids: idsBuffer,
+          elapsedMs: result.elapsedMs,
+          mutashabihatStatus: result.mutashabihatStatus,
+        },
+        { transfer: [idsBuffer.buffer] },
+      );
+    } catch (err) {
+      cachedDataset = null;
+      cachedKey = "";
+      self.postMessage({
         seq: msg.seq,
-        kind: "result",
-        releaseId: result.releaseId,
-        algorithmVersion: result.algorithmVersion,
-        profileMode: result.profileMode,
-        matchMode: result.matchMode,
-        total: result.total,
-        offset: result.offset,
-        hits: result.hits,
-        ids: idsBuffer,
-        elapsedMs: result.elapsedMs,
-        mutashabihatStatus: result.mutashabihatStatus,
-      },
-      { transfer: [idsBuffer.buffer] },
-    );
-  } catch (err) {
-    cachedDataset = null;
-    cachedKey = "";
-    self.postMessage({
-      seq: msg.seq,
-      kind: "error",
-      error: err instanceof Error ? err.message : String(err),
-    });
-  }
-};
+        kind: "error",
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+}

@@ -263,49 +263,123 @@ export async function hasPack(packSha256: string, dbName: string = DEFAULT_V2_DB
   }
 }
 
+export type VerifiedStoredPackResult<T extends AnyJsonPackV2 = AnyJsonPackV2> =
+  | { status: "ok"; record: StoredPackRecord & { data: T }; data: T }
+  | { status: "missing" }
+  | { status: "corrupted"; reason: string };
+
+/**
+ * Read a stored JSON pack from IndexedDB ONCE and verify metadata, schema, canonical UTF-8 byte
+ * length, and canonical SHA-256 digest in memory before returning that exact verified payload.
+ * Eliminates verification-to-use (TOCTOU) secondary reads.
+ */
+export async function readAndVerifyStoredPack<T extends AnyJsonPackV2 = AnyJsonPackV2>(
+  packSha256: string,
+  expected: { packId: string; decodedSha256: string; decodedBytes: number },
+  options: { dbName?: string; deepVerify?: boolean } = {},
+): Promise<VerifiedStoredPackResult<T>> {
+  const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
+  const deepVerify = options.deepVerify ?? true;
+  const db = await openV2Database(dbName);
+  let rec: StoredPackRecord | undefined;
+  try {
+    rec = (await idbReq(
+      db.transaction("packs", "readonly").objectStore("packs").get(packSha256),
+    )) as StoredPackRecord | undefined;
+  } finally {
+    db.close();
+  }
+  if (!rec) return { status: "missing" };
+  if (
+    rec.packSha256 !== packSha256 ||
+    rec.packId !== expected.packId ||
+    rec.decodedSha256 !== expected.decodedSha256 ||
+    rec.decodedBytes !== expected.decodedBytes ||
+    !rec.data ||
+    typeof rec.data !== "object" ||
+    (rec.data as { schema?: unknown }).schema !== 2
+  ) {
+    return { status: "corrupted", reason: "Stored pack metadata or schema header mismatch." };
+  }
+  if (deepVerify) {
+    if (!validatePackObject(expected.packId, rec.data)) {
+      return { status: "corrupted", reason: `Stored pack '${expected.packId}' failed schema validation.` };
+    }
+    // Cryptographic content integrity check against deterministic canonical JSON serialization
+    // (matches Python publisher's `canonical_json_bytes_strict` across all 9 schema-v2 JSON packs).
+    // Catches schema-valid but altered Quran text, tokens, layout, or Mutashabihat ranges!
+    const canonicalBytes = canonicalJsonBytesStrict(rec.data);
+    if (canonicalBytes.byteLength !== expected.decodedBytes) {
+      return {
+        status: "corrupted",
+        reason: `Stored pack '${expected.packId}' canonical byte length mismatch (${canonicalBytes.byteLength} != ${expected.decodedBytes}).`,
+      };
+    }
+    const actualSha = await sha256Hex(canonicalBytes);
+    if (actualSha !== expected.decodedSha256) {
+      return {
+        status: "corrupted",
+        reason: `Stored pack '${expected.packId}' canonical SHA-256 mismatch.`,
+      };
+    }
+  }
+  return {
+    status: "ok",
+    record: rec as StoredPackRecord & { data: T },
+    data: rec.data as T,
+  };
+}
+
+/**
+ * Load and cryptographically verify a single JSON pack declared in an already-authenticated
+ * ManifestV2, returning the exact verified in-memory object with ZERO secondary IndexedDB reads.
+ */
+export async function loadVerifiedReleasePack<T extends AnyJsonPackV2 = AnyJsonPackV2>(
+  manifest: ManifestV2,
+  packId: string,
+  options: { dbName?: string } = {},
+): Promise<T> {
+  const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
+  const pMeta = manifest.packs.find((p) => p.id === packId);
+  if (!pMeta) {
+    throw new Error(`Pack '${packId}' missing from authenticated manifest '${manifest.releaseId}'.`);
+  }
+  if (pMeta.kind !== "indexeddb-json" || !Array.isArray(pMeta.artifacts) || pMeta.artifacts.length !== 1) {
+    throw new Error(`Pack '${packId}' in manifest '${manifest.releaseId}' does not declare a single indexeddb-json artifact.`);
+  }
+  const expectedPackSha = await computePackSha256(pMeta.artifacts);
+  if (expectedPackSha !== pMeta.packSha256) {
+    throw new Error(`Pack '${packId}' descriptor digest mismatch in manifest '${manifest.releaseId}'.`);
+  }
+  const art = pMeta.artifacts[0];
+  const verified = await readAndVerifyStoredPack<T>(
+    pMeta.packSha256,
+    {
+      packId: pMeta.id,
+      decodedSha256: art.decodedSha256,
+      decodedBytes: art.decodedBytes,
+    },
+    { dbName, deepVerify: true },
+  );
+  if (verified.status !== "ok") {
+    const detail = verified.status === "corrupted" ? `: ${verified.reason}` : "";
+    throw new Error(
+      `Stored pack '${packId}' failed cryptographic integrity verification (${verified.status}${detail}).`,
+    );
+  }
+  return verified.data;
+}
+
 export async function inspectStoredPack(
   packSha256: string,
   expected: { packId: string; decodedSha256: string; decodedBytes: number },
   options: { dbName?: string; deepVerify?: boolean } = {},
 ): Promise<"ok" | "missing" | "corrupted"> {
-  const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
-  const db = await openV2Database(dbName);
-  try {
-    const rec = (await idbReq(
-      db.transaction("packs", "readonly").objectStore("packs").get(packSha256),
-    )) as StoredPackRecord | undefined;
-    if (!rec) return "missing";
-    if (
-      rec.packSha256 !== packSha256 ||
-      rec.packId !== expected.packId ||
-      rec.decodedSha256 !== expected.decodedSha256 ||
-      rec.decodedBytes !== expected.decodedBytes ||
-      !rec.data ||
-      typeof rec.data !== "object" ||
-      (rec.data as { schema?: unknown }).schema !== 2
-    ) {
-      return "corrupted";
-    }
-    if (options.deepVerify) {
-      if (!validatePackObject(expected.packId, rec.data)) {
-        return "corrupted";
-      }
-      // Cryptographic content integrity check against deterministic canonical JSON serialization
-      // (matches Python publisher's `canonical_json_sha256` across all 9 schema-v2 JSON packs).
-      // Catches schema-valid but altered Quran text, tokens, layout, or Mutashabihat ranges!
-      const canonicalBytes = new TextEncoder().encode(canonicalJsonString(rec.data));
-      if (canonicalBytes.byteLength !== expected.decodedBytes) {
-        return "corrupted";
-      }
-      const actualSha = await sha256Hex(canonicalBytes);
-      if (actualSha !== expected.decodedSha256) {
-        return "corrupted";
-      }
-    }
-    return "ok";
-  } finally {
-    db.close();
-  }
+  const result = await readAndVerifyStoredPack(packSha256, expected, {
+    dbName: options.dbName,
+    deepVerify: options.deepVerify ?? false,
+  });
+  return result.status;
 }
 
 export async function deletePack(packSha256: string, dbName: string = DEFAULT_V2_DB_NAME): Promise<void> {

@@ -32,6 +32,7 @@ import {
   buildReaderNavigation,
   createOfflineMushafDataProvider,
   extractFontAssetUrlsFromManifest,
+  loadPinnedReleaseFromIndexedDB,
   reconstructMutashabihatPhrase,
   reconstructReaderPage,
 } from "../src/lib/v2/mushafProvider.ts";
@@ -1111,3 +1112,492 @@ if (repoDir && fs.existsSync(repoDir)) {
     }
   });
 }
+
+test("v2 Mushaf reader and search worker use verified packs with zero secondary IDB reads (TOCTOU defense)", async () => {
+  const { generateKeyPairSync, sign } = await import("node:crypto");
+  const { canonicalJsonBytesStrict, buildSigningBytes, SIG_CONTRACT_VERSION } = await import("../src/lib/v2/signing.ts");
+  const { getPinnedTrustRoots } = await import("../src/lib/v2/trustRoots.ts");
+  void getPinnedTrustRoots;
+
+  // Generate an ephemeral Ed25519 keypair in memory for this unit test
+  const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  const rawPub = new Uint8Array(spki.subarray(spki.length - 32));
+  const pubB64 = Buffer.from(rawPub).toString("base64");
+  const keyId = "fathaker-unit-toctou-k1";
+  const releaseId = "2026-12-15-toctou-r1";
+
+  const core = {
+    schema: 2,
+    packId: "quran-core",
+    corpus: {
+      code: "hafs-asim-kufi",
+      nameArabic: "حفص",
+      nameEnglish: "Hafs",
+      countingTradition: "kufi",
+      surahCount: 1,
+      ayahCount: 1,
+      tokenCount: 2,
+      semanticWordCount: 1,
+    },
+    surahs: [
+      {
+        n: 1,
+        nameArabic: "الفاتحة",
+        nameWithoutTashkeel: "الفاتحة",
+        nameSimple: "Al-Fatihah",
+        nameTransliterated: "Al-Fatihah",
+        revelationPlace: "makkah",
+        revelationOrder: 1,
+        versesCount: 1,
+        bismillahPre: false,
+        headerLigature: null,
+      },
+    ],
+    ayahs: [[1, 1, 1, 1, 2, 1, 1, 1, 1, 1, null, ""]],
+    divisions: {
+      juz: [[1, null, 1, 1, 1]],
+      hizb: [[1, null, 1, 1, 1]],
+      rub: [[1, null, 1, 1, 1]],
+      manzil: [[1, null, 1, 1, 1]],
+      ruku: [[1, 1, 1, 1, 1]],
+    },
+    sajdas: [],
+    juzLigatures: { "1": "juz001" },
+  };
+  const hafs = {
+    schema: 2,
+    packId: "quran-script-qpc-hafs",
+    corpusCode: "hafs-asim-kufi",
+    scriptCode: "qpc_hafs",
+    scriptVersion: "v1",
+    encodingKind: "unicode",
+    unicodePolicy: "preserve_raw",
+    tokenJoinSeparator: " ",
+    isCanonicalCopyText: true,
+    isSearchableText: true,
+    tokenCount: 2,
+    contentSha256: "a".repeat(64),
+    tokens: ["بِسۡمِ", "١"],
+  };
+  const dk = {
+    schema: 2,
+    packId: "quran-script-digital-khatt-v2",
+    corpusCode: "hafs-asim-kufi",
+    scriptCode: "digital_khatt_v2",
+    scriptVersion: "v1",
+    encodingKind: "unicode",
+    unicodePolicy: "preserve_raw",
+    tokenJoinSeparator: " ",
+    isCanonicalCopyText: false,
+    isSearchableText: false,
+    tokenCount: 2,
+    contentSha256: "b".repeat(64),
+    tokens: ["بِسْمِ", "١"],
+  };
+  const layout = {
+    schema: 2,
+    packId: "mushaf-layout-1421h",
+    corpusCode: "hafs-asim-kufi",
+    editionCode: "madani-1421h",
+    editionNameArabic: "المدينة",
+    editionNameEnglish: "Madani",
+    layoutVersion: "v1",
+    layoutContentSha256: "c".repeat(64),
+    totalPages: 1,
+    totalLines: 1,
+    coveredTokens: 2,
+    basmallahText: "بِسۡمِ ٱللَّهِ ٱلرَّحۡمَٰنِ ٱلرَّحِيمِ",
+    pages: [[1, 1, 2, 1, 1, 1, [[1, 0, 0, 1, 2]]]],
+  };
+  const searchPack = {
+    schema: 2,
+    packId: "quran-search",
+    corpusCode: "hafs-asim-kufi",
+    defaultAlgorithm: "norm-v1",
+    ayahCount: 1,
+    profiles: [
+      {
+        code: "default-search",
+        version: "v1",
+        algorithmVersion: "norm-v1",
+        stability: "recommended_default",
+        isDefault: true,
+        profileSha256: "d".repeat(64),
+        includesLegacyCompat: true,
+      },
+    ],
+    uthmaniNoTashkeel: ["بسم"],
+    uthmaniFoldedByAlgorithm: { "norm-v1": ["بسم"] },
+    legacyCompat: { display: ["بِسْمِ"], plain: ["بسم"] },
+  };
+  const mutashabihat = {
+    schema: 2,
+    packId: "mutashabihat",
+    corpusCode: "hafs-asim-kufi",
+    visibility: "public_eligible",
+    containsPrivatePreviewData: false,
+    datasetStatus: "empty_pending_scholarly_approval",
+    approvedPhraseCount: 0,
+    approvedOccurrenceCount: 0,
+    includedPhraseCount: 0,
+    includedOccurrenceCount: 0,
+    relationshipSha256: "e".repeat(64),
+    phrases: [],
+    quarantined: [],
+  };
+  const renderProfiles = {
+    schema: 2,
+    packId: "render-profiles",
+    corpusCode: "hafs-asim-kufi",
+    editionCode: "madani-1421h",
+    surah1HeaderFallback: "الفاتحة",
+    approvedSurahHeadingStyle: "madani_cartouche_font",
+    excludedAssets: [],
+    profiles: [
+      {
+        code: "madani-1421h-dk-v2",
+        version: "v2",
+        displayName: "DK V2",
+        readingMode: "printed_fixed_page",
+        renderingEngine: "dk_opentype_jalt_basm",
+        algorithmVersion: "v1",
+        scriptCode: "digital_khatt_v2",
+        scriptVersion: "v1",
+        encodingKind: "unicode",
+        layoutVersion: "v1",
+        fontPackCode: "font-dk-v2",
+        fontPackVersion: "v2",
+        fontAssetId: "digitalKhattV2",
+        isPrivateResearchOnly: false,
+        distributionEligible: true,
+        profileSha256: "f".repeat(64),
+        rendererConfig: {},
+      },
+    ],
+  };
+  const attribution = {
+    schema: 2,
+    packId: "source-attribution",
+    releaseId,
+    titleArabic: "المصادر",
+    titleEnglish: "Sources",
+    summaryArabic: "مصادر الاختبار",
+    resources: [
+      {
+        id: "qul-test",
+        provider: "Test",
+        displayName: "QUL Test",
+        displayNameArabic: "اختبار",
+        resourceKind: "quran_script",
+        versionLabel: "v1",
+        officialUrl: "https://example.invalid/qul-test",
+        originalAuthors: "Test Authors",
+        copyrightNotice: "Synthetic Test",
+        requiredAttribution: "Test Attribution",
+        licenseName: "Synthetic Test License",
+        licenseUrl: "https://example.invalid/license",
+        rightsStatus: "cleared_with_attribution",
+        distributionEligible: true,
+        isFirstParty: true,
+        modificationDisclosure: "None",
+      },
+    ],
+  };
+
+  const jsonPacks = [
+    ["quran-core", core, []],
+    ["quran-script-qpc-hafs", hafs, ["quran-core"]],
+    ["quran-script-digital-khatt-v2", dk, ["quran-core"]],
+    ["mushaf-layout-1421h", layout, ["quran-core"]],
+    ["quran-search", searchPack, ["quran-core", "quran-script-qpc-hafs"]],
+    ["mutashabihat", mutashabihat, ["quran-core"]],
+    ["render-profiles", renderProfiles, ["quran-core"]],
+    ["source-attribution", attribution, []],
+  ];
+
+  const packStoreMap = new Map();
+  const manifestPacks = [];
+  for (const [id, data, dependsOn] of jsonPacks) {
+    const canonBytes = canonicalJsonBytesStrict(data);
+    const decodedSha256 = sha256(canonBytes);
+    const artifacts = [
+      {
+        id: "payload",
+        path: `packs/${id}.${decodedSha256.slice(0, 12)}.json`,
+        mediaType: "application/json; charset=utf-8",
+        decodedSha256,
+        decodedBytes: canonBytes.byteLength,
+        distributionEligible: true,
+        attributionRefs: ["qul-test"],
+      },
+    ];
+    const packSha256 = await computePackSha256(artifacts);
+    manifestPacks.push({
+      id,
+      kind: "indexeddb-json",
+      required: true,
+      tier: "core",
+      version: "v1",
+      dependsOn,
+      packSha256,
+      totalDecodedBytes: canonBytes.byteLength,
+      distributionEligible: true,
+      artifacts,
+    });
+    packStoreMap.set(packSha256, {
+      packSha256,
+      packId: id,
+      decodedSha256,
+      decodedBytes: canonBytes.byteLength,
+      data,
+      storedAt: Date.now(),
+    });
+  }
+
+  const fontArtifacts = [
+    {
+      id: "digitalKhattV2",
+      path: "assets/DigitalKhattV2.woff2",
+      mediaType: "font/woff2",
+      decodedSha256: "1".repeat(64),
+      decodedBytes: 16,
+      distributionEligible: true,
+      attributionRefs: ["qul-test"],
+    },
+  ];
+  manifestPacks.push({
+    id: "font-assets",
+    kind: "cache-assets",
+    required: true,
+    tier: "core",
+    version: "v1",
+    dependsOn: [],
+    packSha256: await computePackSha256(fontArtifacts),
+    totalDecodedBytes: 16,
+    distributionEligible: true,
+    artifacts: fontArtifacts,
+  });
+
+  const manifest = {
+    schema: 2,
+    releaseId,
+    releaseSequence: 1,
+    trustDomain: "production",
+    corpusCode: "hafs-asim-kufi",
+    editionCode: "madani-1421h",
+    layoutVersion: "v1",
+    compatibility: { minAppSchemaVersion: 2, maxAppSchemaVersion: 2, readerContractVersion: "fathaker-v2.0" },
+    publicationMode: "public_eligible",
+    distributionEligible: true,
+    deploymentEligible: true,
+    containsPrivatePreviewData: false,
+    mutashabihatStatus: "empty_pending_scholarly_approval",
+    inputManifestSha256: "2".repeat(64),
+    trustModel: {
+      hashScope: "decoded_uncompressed_bytes",
+      hashAlgorithm: "SHA-256",
+      authenticityStatus: "ed25519_detached_signed_v1",
+      sigContractVersion: SIG_CONTRACT_VERSION,
+      signatureAlgorithm: "Ed25519",
+      signingKeyIds: [keyId],
+      manifestDeliveryPolicy: "same-origin-signed",
+      productionSigningRequirement: "ed25519-required",
+    },
+    attributionPackId: "source-attribution",
+    renderProfileDependencies: [
+      {
+        profileCode: "madani-1421h-dk-v2",
+        profileVersion: "v2",
+        requiredPackIds: ["quran-core", "quran-script-digital-khatt-v2", "mushaf-layout-1421h"],
+        requiredFontAssetIds: ["digitalKhattV2"],
+      },
+    ],
+    packs: manifestPacks,
+  };
+
+  const manifestBytes = canonicalJsonBytesStrict(manifest);
+  const manifestSha256 = sha256(manifestBytes);
+  const subject = `releases/${releaseId}/manifest.json`;
+  const sigInput = await buildSigningBytes({
+    trustDomain: "production",
+    artifactType: "manifest",
+    subject,
+    keyId,
+    canonicalPayloadBytes: manifestBytes,
+  });
+  const sigRaw = sign(null, Buffer.from(sigInput), privateKey);
+  const manifestSignature = {
+    schema: 2,
+    sigContractVersion: SIG_CONTRACT_VERSION,
+    trustDomain: "production",
+    artifactType: "manifest",
+    subject,
+    payloadSha256: manifestSha256,
+    signatures: [{ algorithm: "Ed25519", keyId, signatureBase64: sigRaw.toString("base64") }],
+  };
+
+  // Build an in-memory IndexedDB mock that:
+  // 1) Counts every `.get(key)` per store.
+  // 2) Simulates an active TOCTOU attack: if any key in `packs` is read a 2nd time,
+  //    returns a poisoned Quran token ("مُزَيَّف")!
+  // 3) Stores a poisoned `indexes` entry (`ayahStartPage[1] = 604`) to prove consumers
+  //    never trust unauthenticated derived indexes from IndexedDB!
+  const stores = {
+    meta: new Map([["activeReleaseId", releaseId]]),
+    releases: new Map([
+      [
+        releaseId,
+        {
+          releaseId,
+          manifest,
+          manifestSha256,
+          manifestSignature,
+          status: "active",
+          stagedAt: Date.now(),
+          activatedAt: Date.now(),
+        },
+      ],
+    ]),
+    packs: packStoreMap,
+    indexes: new Map([
+      [
+        releaseId,
+        {
+          releaseId,
+          ayahStartPage: [0, 604],
+          ayahEndPage: [0, 604],
+          surahPageBounds: { 1: [604, 604] },
+          ayahToPhraseIds: {},
+          ayahToQuarantined: {},
+          pageToAyahIndices: { 1: [], 604: [1] },
+          preparedAt: Date.now(),
+        },
+      ],
+    ]),
+    personal: new Map(),
+  };
+
+  let packReadCounts = new Map();
+  let indexReadCount = 0;
+  let tamperFirstReadPackId = null;
+
+  const mockIndexedDB = {
+    open() {
+      const req = {};
+      queueMicrotask(() => {
+        req.result = {
+          objectStoreNames: { contains: () => true },
+          transaction(storeName) {
+            const name = Array.isArray(storeName) ? storeName[0] : storeName;
+            return {
+              objectStore(sName) {
+                const target = sName ?? name;
+                return {
+                  get(key) {
+                    const gReq = {};
+                    queueMicrotask(() => {
+                      let val = stores[target]?.get(key);
+                      if (val !== undefined) val = structuredClone(val);
+                      if (target === "indexes") indexReadCount += 1;
+                      if (target === "packs") {
+                        const nextCount = (packReadCounts.get(key) ?? 0) + 1;
+                        packReadCounts.set(key, nextCount);
+                        if (val && (nextCount >= 2 || val.packId === tamperFirstReadPackId)) {
+                          if (Array.isArray(val.data?.tokens)) val.data.tokens[0] = "مُزَيَّف";
+                          if (val.data?.legacyCompat?.plain) val.data.legacyCompat.plain[0] = "مزيف";
+                        }
+                      }
+                      gReq.result = val;
+                      gReq.onsuccess?.();
+                    });
+                    return gReq;
+                  },
+                };
+              },
+            };
+          },
+          close() {},
+        };
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  };
+
+  const origIndexedDB = globalThis.indexedDB;
+  const origSelf = globalThis.self;
+  const trustRoots = [{ keyId, algorithm: "Ed25519", trustDomain: "production", publicKeyBase64: pubB64, status: "active" }];
+  try {
+    globalThis.indexedDB = mockIndexedDB;
+
+    // 1. Mushaf reader consumer (`loadPinnedReleaseFromIndexedDB`)
+    const loaded = await loadPinnedReleaseFromIndexedDB({
+      dbName: "unit-toctou-db",
+      releaseId,
+      clientMode: "production",
+      trustRoots,
+    });
+    assert.equal(loaded.hafs.tokens[0], "بِسۡمِ", "Mushaf reader must use exact verified pack");
+    assert.equal(loaded.indexes.ayahStartPage[1], 1, "Mushaf reader must derive indexes from verified packs, not poisoned IDB");
+    assert.equal(indexReadCount, 0, "Mushaf reader must not perform unverified secondary reads of indexes");
+    for (const [sha, count] of packReadCounts.entries()) {
+      assert.equal(count, 1, `Mushaf reader must read pack ${sha} exactly ONCE, got ${count}`);
+    }
+    assert.equal(packReadCounts.size, 7, "Mushaf reader loads 7 verified JSON packs once each");
+
+    // 2. Tampered first read MUST fail closed in Mushaf reader
+    packReadCounts = new Map();
+    tamperFirstReadPackId = "quran-script-qpc-hafs";
+    await assert.rejects(
+      () =>
+        loadPinnedReleaseFromIndexedDB({
+          dbName: "unit-toctou-db",
+          releaseId,
+          clientMode: "production",
+          trustRoots,
+        }),
+      /failed cryptographic integrity verification/,
+    );
+    tamperFirstReadPackId = null;
+    // Allow sibling in-flight reads from the rejected Promise.all to drain before Step 3
+    await new Promise((r) => setTimeout(r, 10));
+
+    // 3. Real `search.worker.ts` consumer (`loadVerifiedSearchDataset`) against the same TOCTOU-poisoning IDB mock!
+    const { loadVerifiedSearchDataset } = await import("../src/lib/v2/search.worker.ts");
+    packReadCounts = new Map();
+    indexReadCount = 0;
+    const workerDs = await loadVerifiedSearchDataset("unit-toctou-db", releaseId, {
+      clientMode: "production",
+      trustRoots,
+    });
+    assert.equal(workerDs.hafs.tokens[0], "بِسۡمِ", "Search worker must use exact verified hafs pack");
+    assert.equal(workerDs.search.legacyCompat.plain[0], "بسم", "Search worker must use exact verified search pack");
+    assert.equal(workerDs.indexes.ayahStartPage[1], 1, "Search worker must derive indexes from verified packs, not poisoned IDB");
+    assert.equal(indexReadCount, 0, "Search worker must not perform unverified secondary reads of indexes");
+    for (const [sha, count] of packReadCounts.entries()) {
+      assert.equal(count, 1, `Search worker must read pack ${sha} exactly ONCE, got ${count}`);
+    }
+    assert.equal(packReadCounts.size, 5, "Search worker loads 5 verified JSON packs once each");
+    const workerSearchRes = searchV2Corpus(workerDs, { text: "بسم", limit: 5 });
+    assert.equal(workerSearchRes.total, 1);
+    assert.equal(workerSearchRes.hits[0].page1421h, 1);
+    assert.equal(workerSearchRes.hits[0].displayText, "بِسۡمِ");
+
+    // 4. Tampered first read of `quran-search` MUST fail closed in Search worker!
+    packReadCounts = new Map();
+    tamperFirstReadPackId = "quran-search";
+    await assert.rejects(
+      () =>
+        loadVerifiedSearchDataset("unit-toctou-db", releaseId, {
+          clientMode: "production",
+          trustRoots,
+        }),
+      /failed cryptographic integrity verification/,
+    );
+    tamperFirstReadPackId = null;
+  } finally {
+    globalThis.indexedDB = origIndexedDB;
+    globalThis.self = origSelf;
+  }
+});

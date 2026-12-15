@@ -42,14 +42,13 @@ import type {
   SurahNavItem,
 } from "../mushaf/types";
 import {
+  buildPreparedReleaseIndexes,
   DEFAULT_LEASE_TTL_MS,
   DEFAULT_V2_DB_NAME,
   formatClientLeaseLockName,
   getMeta,
-  getPack,
-  getPreparedIndexes,
   getRelease,
-  inspectStoredPack,
+  loadVerifiedReleasePack,
   updateClientLease,
   type PreparedReleaseIndexes,
 } from "./db.ts";
@@ -567,6 +566,12 @@ export function buildReaderManifest(loaded: OfflineLoadedRelease): ReaderManifes
   };
 }
 
+declare const __FATHAKER_CLIENT_MODE__: string;
+const DEFAULT_PROVIDER_CLIENT_MODE: ClientMode =
+  typeof __FATHAKER_CLIENT_MODE__ !== "undefined" && __FATHAKER_CLIENT_MODE__ === "private_development"
+    ? "private_development"
+    : "production";
+
 export async function loadPinnedReleaseFromIndexedDB(
   options: {
     dbName?: string;
@@ -588,8 +593,9 @@ export async function loadPinnedReleaseFromIndexedDB(
     throw new Error(`Release '${targetReleaseId}' metadata missing in IndexedDB.`);
   }
 
-  // Authenticate stored manifest against pinned Ed25519 trust roots BEFORE presenting Quran text!
-  const effectiveMode: ClientMode = options.clientMode ?? relRec.manifest.trustDomain;
+  // Authenticate stored manifest against pinned Ed25519 trust roots BEFORE trusting any pack digest.
+  // Never default trustDomain from untrusted stored manifest data.
+  const effectiveMode: ClientMode = options.clientMode ?? DEFAULT_PROVIDER_CLIENT_MODE;
   const effectiveRoots = options.trustRoots ?? getPinnedTrustRoots(effectiveMode);
   if (!relRec.manifestSignature) {
     throw new Error(`Release '${targetReleaseId}' is missing its detached Ed25519 manifestSignature.`);
@@ -605,64 +611,41 @@ export async function loadPinnedReleaseFromIndexedDB(
     expectedSubject: `releases/${targetReleaseId}/manifest.json`,
     trustRoots: effectiveRoots,
   });
-  await validateManifestForClient(relRec.manifest, {
+  const verifiedManifest = await validateManifestForClient(relRec.manifest, {
     clientMode: effectiveMode,
     expectedReleaseId: targetReleaseId,
   });
 
-  const AUTHORITATIVE_VERIFY = new Set([
-    "quran-core",
-    "quran-script-qpc-hafs",
-    "quran-script-digital-khatt-v2",
-    "mushaf-layout-1421h",
-    "mutashabihat",
+  // Single-read verification-to-use: each pack is read ONCE from IndexedDB, cryptographically
+  // verified against the authenticated manifest, and returned directly in memory with ZERO
+  // secondary reads.
+  const [core, hafs, dk, layout, mutashabihat, renderProfiles, attribution] = await Promise.all([
+    loadVerifiedReleasePack<QuranCorePackV2>(verifiedManifest, "quran-core", { dbName }),
+    loadVerifiedReleasePack<QuranScriptPackV2>(verifiedManifest, "quran-script-qpc-hafs", { dbName }),
+    loadVerifiedReleasePack<QuranScriptPackV2>(verifiedManifest, "quran-script-digital-khatt-v2", { dbName }),
+    loadVerifiedReleasePack<MushafLayoutPackV2>(verifiedManifest, "mushaf-layout-1421h", { dbName }),
+    loadVerifiedReleasePack<MutashabihatPackV2>(verifiedManifest, "mutashabihat", { dbName }),
+    loadVerifiedReleasePack<RenderProfilesPackV2>(verifiedManifest, "render-profiles", { dbName }),
+    loadVerifiedReleasePack<SourceAttributionPackV2>(verifiedManifest, "source-attribution", { dbName }),
   ]);
-  const packById = new Map(relRec.manifest.packs.map((p) => [p.id, p]));
-  const loadPack = async <T>(id: string): Promise<T> => {
-    const pMeta = packById.get(id);
-    if (!pMeta) throw new Error(`Pack '${id}' missing from manifest '${targetReleaseId}'.`);
-    const art = pMeta.artifacts[0];
-    if (AUTHORITATIVE_VERIFY.has(id) && art) {
-      const status = await inspectStoredPack(
-        pMeta.packSha256,
-        {
-          packId: pMeta.id,
-          decodedSha256: art.decodedSha256,
-          decodedBytes: art.decodedBytes,
-        },
-        { dbName, deepVerify: true },
-      );
-      if (status !== "ok") {
-        throw new Error(`Stored Quran pack '${id}' failed cryptographic integrity verification (${status}).`);
-      }
-    }
-    const rec = await getPack(pMeta.packSha256, dbName);
-    if (!rec) throw new Error(`Pack '${id}' (${pMeta.packSha256}) missing in IndexedDB.`);
-    return rec.data as T;
-  };
 
-  const [core, hafs, dk, layout, mutashabihat, renderProfiles, attribution, indexes] = await Promise.all([
-    loadPack<QuranCorePackV2>("quran-core"),
-    loadPack<QuranScriptPackV2>("quran-script-qpc-hafs"),
-    loadPack<QuranScriptPackV2>("quran-script-digital-khatt-v2"),
-    loadPack<MushafLayoutPackV2>("mushaf-layout-1421h"),
-    loadPack<MutashabihatPackV2>("mutashabihat"),
-    loadPack<RenderProfilesPackV2>("render-profiles"),
-    loadPack<SourceAttributionPackV2>("source-attribution"),
-    getPreparedIndexes(targetReleaseId, dbName),
-  ]);
-  if (!indexes) {
-    throw new Error(`Prepared local indexes missing for release '${targetReleaseId}'.`);
-  }
+  // Derive navigation/Mutashabihat lookup indexes deterministically from the exact verified packs
+  // in memory rather than trusting an unauthenticated secondary read from IndexedDB.
+  const indexes = buildPreparedReleaseIndexes(targetReleaseId, core, layout, mutashabihat);
 
   let radioCatalog: RadioCatalogPackV2 | null = null;
-  if (packById.has("radio-catalog")) {
-    radioCatalog = await loadPack<RadioCatalogPackV2>("radio-catalog").catch(() => null);
+  const radioMeta = verifiedManifest.packs.find((p) => p.id === "radio-catalog");
+  if (radioMeta) {
+    if (radioMeta.required) {
+      radioCatalog = await loadVerifiedReleasePack<RadioCatalogPackV2>(verifiedManifest, "radio-catalog", { dbName });
+    } else {
+      radioCatalog = await loadVerifiedReleasePack<RadioCatalogPackV2>(verifiedManifest, "radio-catalog", { dbName }).catch(() => null);
+    }
   }
 
   return {
     releaseId: targetReleaseId,
-    manifest: relRec.manifest,
+    manifest: verifiedManifest,
     core,
     hafs,
     dk,
@@ -672,7 +655,7 @@ export async function loadPinnedReleaseFromIndexedDB(
     radioCatalog,
     attribution,
     indexes,
-    fontUrls: extractFontAssetUrlsFromManifest(relRec.manifest, baseUrl),
+    fontUrls: extractFontAssetUrlsFromManifest(verifiedManifest, baseUrl),
   };
 }
 

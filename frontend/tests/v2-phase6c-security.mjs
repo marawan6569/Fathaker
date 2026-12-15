@@ -963,9 +963,213 @@ try {
   assert.equal(dualEngineBrowser.nobleFallbackReconcileOk, true);
   report.gates.S11_dualEngineBrowserCompatibility = { status: "PASS", ...dualEngineBrowser };
 
-  // Check zero console/page errors across S1..S11
+  // =========================================================================
+  // S13: Verification-to-Use Single-Read Integrity (Mushaf Reader & Search Worker)
+  // =========================================================================
+  // 1) Poison IndexedDB `indexes` store (ayahStartPage[1] = 604, empty pageToAyahIndices[1]).
+  // 2) Instrument IDBObjectStore.prototype.get so any 2nd read of a pack returns poisoned "مُزَيَّف".
+  // 3) Re-hydrate MushafProvider and assert EVERY pack is read ONCE (count === 1), zero unverified
+  //    `indexes` reads occur, canonical "بِسۡمِ" renders on page 1, and ayahToPage["1:1"] === 1.
+  // 4) Switch OFFLINE, open `/verses/search/`, and assert the real Search Web Worker ignores the
+  //    poisoned `indexes` store and returns canonical "بِسۡمِ" with page1421h === 1 completely offline.
+  // 5) Tamper `quran-search` in IndexedDB and assert the real Search Web Worker fails closed.
+  const vtuMushaf = await page.evaluate(async () => {
+    const h = window.__FATHAKER_V2_PRODUCT__;
+    const dbName = h.dbName;
+    const activeId = h.getInstallState().activeReleaseId;
+
+    // Poison derived `indexes` store in IndexedDB
+    const db = await new Promise((res, rej) => {
+      const req = indexedDB.open(dbName, 1);
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error);
+    });
+    const idxRec = await new Promise((res, rej) => {
+      const req = db.transaction("indexes", "readonly").objectStore("indexes").get(activeId);
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error);
+    });
+    const origIdxRec = structuredClone(idxRec);
+    idxRec.ayahStartPage[1] = 604;
+    idxRec.pageToAyahIndices[1] = [];
+    await new Promise((res, rej) => {
+      const tx = db.transaction("indexes", "readwrite");
+      tx.objectStore("indexes").put(idxRec);
+      tx.oncomplete = res;
+      tx.onerror = () => rej(tx.error);
+    });
+    db.close();
+
+    // Instrument IDBObjectStore.prototype.get to count reads and poison any hypothetical 2nd read!
+    const packReadCounts = {};
+    let indexReadCount = 0;
+    const origGet = IDBObjectStore.prototype.get;
+    IDBObjectStore.prototype.get = function patchedGet(key) {
+      const storeName = this.name;
+      const req = origGet.call(this, key);
+      if (storeName === "indexes") {
+        indexReadCount += 1;
+      } else if (storeName === "packs") {
+        const k = String(key);
+        packReadCounts[k] = (packReadCounts[k] || 0) + 1;
+        const readNum = packReadCounts[k];
+        if (readNum >= 2) {
+          // Active TOCTOU attack: poison the 2nd read!
+          const origDesc = Object.getOwnPropertyDescriptor(IDBRequest.prototype, "result");
+          Object.defineProperty(req, "result", {
+            configurable: true,
+            get() {
+              const val = origDesc.get.call(this);
+              if (val && val.data && Array.isArray(val.data.tokens)) {
+                const clone = structuredClone(val);
+                clone.data.tokens[0] = "مُزَيَّف";
+                return clone;
+              }
+              return val;
+            },
+          });
+        }
+      }
+      return req;
+    };
+
+    try {
+      const prov = await h.hydrateProvider(activeId, true);
+      if (!prov) throw new Error("hydrateProvider returned null on valid signed release");
+      const page1 = await prov.getPage(1);
+      const nav = await prov.getNavigation();
+      const firstTok = page1.lines.find((l) => l.t === "ayah")?.tokens[0]?.h ?? null;
+      return {
+        packReadCounts,
+        maxPackReadCount: Math.max(0, ...Object.values(packReadCounts)),
+        uniquePacksRead: Object.keys(packReadCounts).length,
+        indexReadCount,
+        firstTok,
+        ayah1Page: nav.ayahToPage["1:1"],
+        origIdxPresent: Boolean(origIdxRec),
+      };
+    } finally {
+      IDBObjectStore.prototype.get = origGet;
+    }
+  });
+
+  assert.equal(vtuMushaf.maxPackReadCount, 1, `Mushaf reader must read every pack ONCE (no secondary reads): ${JSON.stringify(vtuMushaf)}`);
+  assert.ok(vtuMushaf.uniquePacksRead >= 7, `Expected >=7 packs read once, got ${vtuMushaf.uniquePacksRead}`);
+  assert.equal(vtuMushaf.indexReadCount, 0, "Mushaf reader must derive indexes from verified packs without trusting IDB indexes");
+  assert.equal(vtuMushaf.firstTok, "بِسۡمِ", "Mushaf reader must render exact verified Quran text");
+  assert.equal(vtuMushaf.ayah1Page, 1, "Mushaf reader must derive page 1 from verified packs even when IDB indexes are poisoned");
+
+  // Now verify the real Search Web Worker OFFLINE with poisoned IDB `indexes` store!
+  await context.setOffline(true);
+  await page.goto(BASE + "/verses/search/", { waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#search-text", { timeout: 15000 });
+  await page.waitForFunction(
+    () => Boolean(window.__FATHAKER_V2_PRODUCT__?.getInstallState?.()?.activeReleaseId),
+    null,
+    { timeout: 15000 },
+  );
+  await page.fill("#search-text", "الرحمن الرحيم");
+  await page.press("#search-text", "Enter");
+  await page.waitForFunction(
+    () => Number(document.querySelector("#results")?.getAttribute("data-count") || "0") >= 1 &&
+      document.querySelectorAll(".verse-card").length >= 1,
+    null,
+    { timeout: 15000 },
+  );
+  const offlineSearchCheck = await page.evaluate(() => {
+    const firstCard = document.querySelector(".verse-card");
+    const href = firstCard?.querySelector("a[href*='/verses/mushaf/']")?.getAttribute("href") || "";
+    return {
+      firstVerseKey: firstCard?.getAttribute("data-verse-key") || "",
+      hasCanonicalBism: (firstCard?.textContent || "").includes("بِسۡمِ"),
+      hasForgedText: (firstCard?.textContent || "").includes("مُزَيَّف"),
+      firstResultHref: href,
+    };
+  });
+  assert.equal(offlineSearchCheck.firstVerseKey, "1:1", "Offline search worker must return canonical 1:1");
+  assert.equal(offlineSearchCheck.hasCanonicalBism, true, "Offline search worker must return canonical بِسۡمِ");
+  assert.equal(offlineSearchCheck.hasForgedText, false, "Offline search worker must never return forged text");
+  assert.ok(
+    offlineSearchCheck.firstResultHref.includes("#p=1") ||
+      offlineSearchCheck.firstResultHref.includes("page=1") ||
+      offlineSearchCheck.firstResultHref.includes("#S1V1"),
+    `Offline search worker must derive page 1 from verified packs (not poisoned 604), got href=${offlineSearchCheck.firstResultHref}`,
+  );
+
+  // Tamper `quran-search` in IndexedDB (schema-valid edit) and verify real Search Worker fails closed!
+  const searchTamperCheck = await page.evaluate(async () => {
+    const h = window.__FATHAKER_V2_PRODUCT__;
+    const dbName = h.dbName;
+    const activeId = h.getInstallState().activeReleaseId;
+    const db = await new Promise((res, rej) => {
+      const req = indexedDB.open(dbName, 1);
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error);
+    });
+    const rel = await new Promise((res, rej) => {
+      const req = db.transaction("releases", "readonly").objectStore("releases").get(activeId);
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error);
+    });
+    const searchMeta = rel.manifest.packs.find((p) => p.id === "quran-search");
+    const searchRec = await new Promise((res, rej) => {
+      const req = db.transaction("packs", "readonly").objectStore("packs").get(searchMeta.packSha256);
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error);
+    });
+    searchRec.data.legacyCompat.plain[0] = "مزيف";
+    await new Promise((res, rej) => {
+      const tx = db.transaction("packs", "readwrite");
+      tx.objectStore("packs").put(searchRec);
+      tx.oncomplete = res;
+      tx.onerror = () => rej(tx.error);
+    });
+    db.close();
+    return { tamperedPackSha: searchMeta.packSha256 };
+  });
+
+  // Reload search page offline -> fresh worker startup MUST reject tampered `quran-search` pack!
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await page.waitForSelector("#search-text", { timeout: 15000 });
+  await page.waitForFunction(
+    () => Boolean(window.__FATHAKER_V2_PRODUCT__?.getInstallState?.()?.activeReleaseId),
+    null,
+    { timeout: 15000 },
+  );
+  await page.fill("#search-text", "مزيف");
+  await page.press("#search-text", "Enter");
+  await page.waitForTimeout(1000);
+  const tamperedSearchRejected = await page.evaluate(() => ({
+    cardCount: document.querySelectorAll(".verse-card").length,
+    hasForgedResult: (document.querySelector("#results")?.textContent || "").includes("بِسۡمِ"),
+  }));
+  assert.equal(tamperedSearchRejected.cardCount, 0, "Search worker MUST NOT render result cards from tampered quran-search pack");
+  assert.equal(tamperedSearchRejected.hasForgedResult, false, "Search worker MUST NOT return results from tampered quran-search pack");
+
+  // Reconnect online and surgically repair `quran-search` + `indexes`
+  await context.setOffline(false);
+  await page.goto(BASE + "/", { waitUntil: "domcontentloaded" });
+  await page.waitForFunction(() => Boolean(window.__FATHAKER_V2_PRODUCT__), null, { timeout: 15000 });
+  const repairAfterS13 = await page.evaluate(() => window.__FATHAKER_V2_PRODUCT__.verifyAndRepair());
+  assert.equal(repairAfterS13.ok, true, "Surgical repair after S13 tampering must succeed");
+  assert.equal(repairAfterS13.snapshot.readyOffline, true);
+
+  report.gates.S13_verificationToUseSingleReadIntegrity = {
+    status: "PASS",
+    mushafSingleRead: vtuMushaf,
+    offlineSearchWithPoisonedIndexes: offlineSearchCheck,
+    tamperedSearchPackSha: searchTamperCheck.tamperedPackSha,
+    tamperedSearchRejected,
+    repairedOk: repairAfterS13.ok,
+  };
+
+  // Check zero console/page errors across S1..S11 & S13
   const unexpectedErrors = consoleErrors.filter(
-    (msg) => !msg.includes("404") && !msg.includes("403") && !msg.includes("Failed to load resource"),
+    (msg) =>
+      !msg.includes("404") &&
+      !msg.includes("403") &&
+      !msg.includes("Failed to load resource") &&
+      !msg.includes("failed cryptographic integrity verification"),
   );
   assert.equal(unexpectedErrors.length, 0, `Unexpected browser errors: ${JSON.stringify(unexpectedErrors)}`);
 
@@ -1023,7 +1227,7 @@ try {
   report.allPassed = true;
   fs.mkdirSync(path.dirname(OUT_JSON), { recursive: true });
   fs.writeFileSync(OUT_JSON, JSON.stringify(report, null, 2) + "\n", "utf8");
-  console.log("PASS: ALL 12 / 12 Phase 6C real-browser adversarial security gates PASSED!");
+  console.log("PASS: ALL 13 / 13 Phase 6C real-browser adversarial security gates PASSED!");
   console.log(JSON.stringify(report.gates, null, 2));
 } finally {
   await browser.close();
