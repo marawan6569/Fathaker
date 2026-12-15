@@ -5,8 +5,8 @@
 | Subphase | Scope | Status |
 |---|---|---|
 | **6A — Product Integration, Feature Parity & Unified Search** | Integrate Quran Core, MushafReader, Search Worker, Mutashabihat, Radio, Audio, Favorites/Bookmarks, Offline Installer, Sources & Credits into actual SvelteKit product (`:4200`); resolve all 24-surface UI/UX regressions; implement partial-diacritic exact highlighting and unified Uthmani + Imla'i default search | **OWNER ACCEPTED — CLOSED** (checkpointed on `origin/v2` @ `925a94e`; `main` unchanged; public deployment NOT authorized) |
-| **6B — Offline Reliability & Content Lifecycle (Revised Scope)** | Production `main` local-storage audit; zero stray v1 DB; atomic install/activation; resumable pack+font recovery; safe updates & offline rollback; cross-tab pinning, Web-Lock-backed live leases & atomic GC; storage quota management; missing/corrupted asset self-healing; app-shell/release compatibility; real POSIX `SIGKILL` mid-install & mid-update recovery *(schema-v1 migration removed per owner)* | **IMPLEMENTED — AWAITING OWNER REVIEW** (local commits only; NOT pushed; NOT deployed; Phase 6C NOT started) |
-| **6C — Security & Publishing** | Ed25519 manifest/channel signing, pinned public keys, replay/rollback policy, PG DB-level immutability, Capacitor `tar` remediation | **NOT STARTED (Deferred)** |
+| **6B — Offline Reliability & Content Lifecycle (Revised Scope)** | Production `main` local-storage audit; zero stray v1 DB; atomic install/activation; resumable pack+font recovery; safe updates & offline rollback; cross-tab pinning, Web-Lock-backed live leases & atomic GC; storage quota management; missing/corrupted asset self-healing (incl. canonical pack SHA-256); atomic multi-tab personal writes; fenced fallback locks across IDB & async Cache Storage GC; app-shell/release compatibility; real POSIX `SIGKILL` mid-install & mid-update recovery *(schema-v1 migration removed per owner)* | **OWNER ACCEPTED — CLOSED** (checkpointed on `origin/v2`; `main` unchanged; public deployment NOT authorized) |
+| **6C — Security & Publishing** | Ed25519 manifest/channel signing, pinned public keys, replay/rollback policy, PG DB-level immutability, Capacitor `tar` remediation | **READY — NOT STARTED** (awaiting separate authorization) |
 | **6D — Mobile & Platform Qualification** | Capacitor Android APK, embedded WebView, native Media3 background audio, physical Android/iOS, live screen-reader audit | **NOT STARTED (Deferred)** |
 | **6E — Release Candidate** | Final SEO/sitemap qualification, release cohesion, deployment & rollback runbooks | **NOT STARTED (Deferred)** |
 
@@ -178,9 +178,22 @@ Existing services (`4195`, `4196`, `4197`) remain preserved untouched.
 
 ---
 
-## Phase 6B — Offline Reliability & Content Lifecycle (Revised Scope — IMPLEMENTED, Awaiting Owner Review)
+## Phase 6B — Offline Reliability & Content Lifecycle (Revised Scope — OWNER ACCEPTED — CLOSED)
 
-Started from closed Phase 6A checkpoint `925a94e5146ca45a9062c4e43f9787e0c634372c` (`origin/v2`). Local commits only — **NOT pushed**, **NOT deployed**, **`main` untouched**, **Phase 6C NOT started**, and **real external Quran audio verification remains DEFERRED BY OWNER** until the future Dedicated Fathaker Recitation System.
+Started from closed Phase 6A checkpoint `925a94e5146ca45a9062c4e43f9787e0c634372c` (`origin/v2`). **OWNER ACCEPTED — CLOSED** and checkpointed on `origin/v2` — **NOT deployed publicly**, **`main` untouched (`fc5c3b3aba3b5133faa396701731f66426c08c0b`)**, **Phase 6C READY — NOT STARTED**, and **real external Quran audio verification remains DEFERRED BY OWNER** until the future Dedicated Fathaker Recitation System.
+
+### Phase 6B Commit Ledger on `v2` (from `925a94e5146ca45a9062c4e43f9787e0c634372c`)
+
+| Commit | Change |
+|---|---|
+| `b63a771` | Harden schema-v2 offline lifecycle, Web-Lock-backed live leases, atomic GC, quota management, self-healing, SW verify/repair, and zero stray v1 DB |
+| `430857a` | Add 10-gate Phase 6B real-browser reliability, lease/GC, corruption, and POSIX `SIGKILL` qualification suite |
+| `12e335c` | Document revised Phase 6B offline reliability, production `main` audit, and owner-review checkpoint |
+| `818a3aa` | Enforce canonical JSON pack SHA-256 (`9/9` byte-exact), atomic `mutatePersonal()`, anti-resurrection fallbacks, and fenced fallback locks |
+| `4308987` | Add Gates 11–14 (schema-valid Quran diacritic mutation, concurrent personal writes, Cache Storage OTF GC, fallback lock fencing) |
+| `af1224e` | Record Phase 6B pre-closure verification and 3-tier qualification transparency matrix |
+| `5b18758` | Fence async Cache Storage GC (`canDeleteUnreferencedAsset()`) against mid-GC fallback lock expiry and newly referenced assets |
+| Closing commit | Final Phase 6B owner acceptance closure, portable review archive reference, and Phase 6C readiness (resolve exact SHA with `git rev-parse HEAD`). |
 
 ### 1. Scope Simplification & Production Website (`main`) Local Storage Audit
 
@@ -229,7 +242,7 @@ Per owner clarification, the development schema-v1 SPA has never been publicly r
     - Gate 11 (Pre-closure — Stored Quran content integrity: single-diacritic schema-valid same-byte-length mutation `بِسۡمِ → بَسۡمِ` in `quran-script-qpc-hafs` caught via deterministic canonical JSON SHA-256 [`9/9` packs byte-exact to publisher `decodedSha256`] & surgically repaired with `9/10` packs reused, restoring canonical `بِسۡمِ`): **PASS**
     - Gate 12 (Pre-closure — Concurrent multi-tab personal writes via single-tx atomic `mutatePersonal()` merge without loss; deleted favorite ayah, deleted bookmark, removed liked station, and cleared reading position are NEVER resurrected by production `localStorage` on reload): **PASS**
     - Gate 13 (Pre-closure — Cache Storage asset lifecycle GC: `R1-otf` `DigitalKhattV2.otf` preserved while leased by Tab A [`5` assets] and reclaimed from Cache Storage once Tab A closes [`deletedAssets: 1`], keeping all `4` active/rollback WOFF2 assets intact): **PASS**
-    - Gate 14 (Pre-closure — Fallback IndexedDB lock fencing: expired holder `stale-owner-A` rejected atomically with `InstallerLockLostError` on BOTH fenced `commitActiveRelease()` and fenced `gcUnreferencedPacks()` leaving `activeReleaseId` and orphan pack/Cache asset untouched, while active owner `active-owner-B` succeeds): **PASS**
+    - Gate 14 (Pre-closure + final check — Fallback IndexedDB lock fencing across BOTH IDB and async Cache Storage deletion: expired holder `stale-owner-A` rejected atomically with `InstallerLockLostError` on fenced `commitActiveRelease()` & `gcUnreferencedPacks()`; mid-Cache-GC expiring owner `expiring-gc-owner-C` rejected by `canDeleteUnreferencedAsset()` with `InstallerLockLostError` before `cache.delete(req)` after newer installer `newer-installer-owner-D` takes over, keeping the asset intact until `newer-installer-owner-D` runs fenced GC): **PASS**
 
 ### 3. Qualification Methodology & Transparency Classification
 
@@ -249,4 +262,13 @@ Per owner clarification, the development schema-v1 SPA has never been publicly r
 - `tests/v2-product-integration.mjs` on `http://127.0.0.1:4200/`: **7 / 7 PASS** (offline reload `79.2 ms`, `0` overflow, controlled `/tone.wav` audio continuity; real external Quran audio remains **DEFERRED BY OWNER**)
 - Backend Django suite: **REUSED (Phase 5)** (`0` backend files modified)
 
-Interactive Phase 6B section, transparency matrix & captures live at `http://127.0.0.1:4195/#p6b` (`http://127.0.0.1:4200/` updated with pre-closure verified Phase 6B build). **Awaiting owner acceptance before pushing or starting Phase 6C.**
+Interactive Phase 6B section, transparency matrix & captures live at `http://127.0.0.1:4195/#p6b` (`http://127.0.0.1:4200/` updated with final Phase 6B build). Portable Phase 6B review archive path, size, and SHA-256 recorded in gitignored `HANDOFF.local.md`.
+
+### 5. Readiness for Phase 6C (READY — NOT Started; Awaiting Separate Authorization)
+
+Phase 6B is **OWNER ACCEPTED — CLOSED** and checkpointed on `origin/v2`. A new agent resuming for **Phase 6C — Security & Publishing** should start from `origin/v2`, preserve the accepted Phase 6A & 6B implementations untouched, keep real external Quran audio deferred for the future Dedicated Fathaker Recitation System, and address:
+1. Detached Ed25519 manifest and channel pointer signing, pinned client verification key(s), anti-replay/rollback protection, and publisher key-rotation/revocation runbook.
+2. PostgreSQL DB-level immutability enforcement (triggers/constraints + restricted DB roles) for locked releases and canonical corpus tables beyond Django ORM guards.
+3. Capacitor CLI `tar` build-dependency security audit and remediation.
+
+Do NOT start Phase 6C, merge into `main`, or deploy publicly until separately authorized by the owner.
