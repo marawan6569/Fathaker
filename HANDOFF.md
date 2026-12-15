@@ -2,6 +2,30 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
+## Priority 10 · Quran Core Engine — Phase 6B Offline Reliability & Content Lifecycle (Revised Scope — IMPLEMENTED, Awaiting Owner Review)
+
+**Status:** **IMPLEMENTED — AWAITING OWNER REVIEW** on local `v2` above Phase 6A checkpoint `925a94e5146ca45a9062c4e43f9787e0c634372c` (**NOT pushed** to `origin/v2`, **NOT merged** into `main`, **NOT publicly deployed**, **Phase 6C NOT started**). See [Quran Core Phase 6 Integration](docs/v2/quran-core-phase6.md).
+
+**Scope Simplification & Production Website (`main` @ `fc5c3b3`) Audit:**
+- Removed development schema-v1 → schema-v2 user-data migration, migration journals, legacy downloaded-audio migration, migration conflict resolution, and migration fault-injection tests per owner clarification.
+- Inspected deployed production `main` (`fc5c3b3aba3b5133faa396701731f66426c08c0b`): stores **ONLY 3 `localStorage` keys** (`fathaker-theme`, `fathaker-reading-page`, `fathaker_liked_radios`) and zero IndexedDB/Cache/SW/sessionStorage/custom user cookies.
+- Eliminated all stray `fathaker-library-v1` DB opens from the schema-v2 product (`stations.ts`, `+layout.svelte`, `verses/mushaf/+page.svelte`, `المكتبة/+page.svelte`), consolidated all user-owned state into `V2_DB_NAME`'s `personal` store (`personalSchemaVersion: 1`) independent of content releases, and preserved lightweight non-destructive read-only fallback for the 3 real production `localStorage` keys.
+- Real external Quran audio verification remains **DEFERRED BY OWNER** until the future Dedicated Fathaker Recitation System; existing audio architecture preserved untouched.
+
+**Implemented Hardening (`frontend/src/lib/v2/{db,integrity,installer,mushafProvider,runtime}.ts`, `frontend/scripts/build-v2-product.mjs`, `frontend/src/routes/المكتبة/+page.svelte`, `verses/search/+page.svelte`, `frontend/tests/v2-phase6b-reliability.mjs`):**
+- Atomic activation (`status !== "staged"` guard, atomic `stagingInstall` clear, serialized `installOrUpdate` task queueing, reset counters on `resolving_release`).
+- Per-pack & per-font resumable downloads with exact byte reuse across multi-stage interruptions.
+- Cross-tab tab-level release pinning (`v2PinnedReleaseId` shared across `MushafProvider` & `search.worker.ts`, non-disruptive `v2PendingReleaseId`), atomic `updateClientLease()`, **Web-Lock-backed instant live leases** (`navigator.locks.query()` + heartbeat + `pagehide`/`beforeunload` + TTL fallback), and **atomic IndexedDB lease lock fallback** (`meta.installerLock`) when `navigator.locks` is unavailable.
+- Single-transaction reference-aware atomic GC (`gcUnreferencedPacks` protecting `activeReleaseId`, `previousReleaseId`, live leases, and active `stagingInstall`; never touching `personal`).
+- Storage quota headroom checks with automatic pre-download orphan reclamation & best-effort `navigator.storage.persist()`.
+- Deep integrity & surgical self-healing: real Web Crypto SHA-256 verification on cached fonts (detecting same-size 1-byte flips), AJV schema verification on stored IDB packs (`validatePackObject`), offline zero-network derived index rebuild, SW `"verify"` / SHA-256 `"repair"` / `"meta"` / `shellUpdateWaiting`, and lock-protected offline rollback (`verifyAndRepair`, `/المكتبة/` UI rollback button).
+- Full app-shell & release compatibility (`minAppSchemaVersion`/`maxAppSchemaVersion` + `SUPPORTED_READER_CONTRACTS = {"fathaker-v2.0"}`).
+
+**Verified Qualification (All PASS):**
+- `frontend/tests/v2-phase6b-reliability.mjs`: **10 / 10 real-Chromium gates PASS** (`databases === ["fathaker-product-v2"]` [0 stray v1 DB]; 2-stage mid-font + mid-pack resume reusing 5/10 packs; `R1→R2` reusing 8/10 packs + 100% offline UI rollback `R2→R1` preserving all personal data; 3-release `R1→R2→R3` cross-tab pinning + instant lease reclaim on tab close; Web Locks ON & OFF IDB lock fallback; quota exhaustion + orphan reclamation; 7a–7e corruption self-healing; schema & reader-contract incompatibility rejection; real POSIX `SIGKILL` mid-initial-install → 5/10 packs reused → dead-server offline boot `287.9 ms`; real POSIX `SIGKILL` mid-update `R1→R2` + dead server → intact `R1` offline boot `334.13 ms` with 100% user data intact → resume `R2` reusing 9/10 packs).
+- Full regressions: `npm run check` (`0` errors/`0` warnings), `npm test` with full-corpus oracles (`20/20` PASS), `npm run build` PASS, `npm run test:pwa` & `WEB_LOCKS=1 npm run test:pwa` PASS, `tests/v2-public-failclosed.mjs` PASS, `tests/v2-product-integration.mjs` (`7/7` PASS, offline reload `91.6 ms`, `0` overflow). Backend tests REUSED from Phase 5 (`0` backend files modified).
+- Live private preview updated at `http://127.0.0.1:4200/` and interactive report extended at `http://127.0.0.1:4195/#p6b`.
+
 ## Priority 9 · Quran Core Engine — Phase 6A Product Integration, Feature Parity & Unified Search (OWNER ACCEPTED — CLOSED, Checkpointed on `origin/v2`)
 
 **Status:** **OWNER ACCEPTED — CLOSED** on `v2` (pushed to `origin/v2`; **NOT merged into `main`**, **NOT publicly deployed**, **Phase 6B–6E NOT started**). See [Quran Core Phase 6 Integration](docs/v2/quran-core-phase6.md).

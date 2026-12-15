@@ -4,8 +4,8 @@
 
 | Subphase | Scope | Status |
 |---|---|---|
-| **6A — Product Integration, Feature Parity & Unified Search** | Integrate Quran Core, MushafReader, Search Worker, Mutashabihat, Radio, Audio, Favorites/Bookmarks, Offline Installer, Sources & Credits into actual SvelteKit product (`:4200`); resolve all 24-surface UI/UX regressions; implement partial-diacritic exact highlighting and unified Uthmani + Imla'i default search | **OWNER ACCEPTED — CLOSED** (checkpointed on `origin/v2`; `main` unchanged; public deployment NOT authorized) |
-| **6B — Migration & Offline Reliability** | Full schema-v1 user-data migration, idempotent journals, multi-tab leases, GC safety, storage-pressure eviction, incomplete-install `SIGKILL` | **READY — NOT STARTED** (awaiting separate authorization) |
+| **6A — Product Integration, Feature Parity & Unified Search** | Integrate Quran Core, MushafReader, Search Worker, Mutashabihat, Radio, Audio, Favorites/Bookmarks, Offline Installer, Sources & Credits into actual SvelteKit product (`:4200`); resolve all 24-surface UI/UX regressions; implement partial-diacritic exact highlighting and unified Uthmani + Imla'i default search | **OWNER ACCEPTED — CLOSED** (checkpointed on `origin/v2` @ `925a94e`; `main` unchanged; public deployment NOT authorized) |
+| **6B — Offline Reliability & Content Lifecycle (Revised Scope)** | Production `main` local-storage audit; zero stray v1 DB; atomic install/activation; resumable pack+font recovery; safe updates & offline rollback; cross-tab pinning, Web-Lock-backed live leases & atomic GC; storage quota management; missing/corrupted asset self-healing; app-shell/release compatibility; real POSIX `SIGKILL` mid-install & mid-update recovery *(schema-v1 migration removed per owner)* | **IMPLEMENTED — AWAITING OWNER REVIEW** (local commits only; NOT pushed; NOT deployed; Phase 6C NOT started) |
 | **6C — Security & Publishing** | Ed25519 manifest/channel signing, pinned public keys, replay/rollback policy, PG DB-level immutability, Capacitor `tar` remediation | **NOT STARTED (Deferred)** |
 | **6D — Mobile & Platform Qualification** | Capacitor Android APK, embedded WebView, native Media3 background audio, physical Android/iOS, live screen-reader audit | **NOT STARTED (Deferred)** |
 | **6E — Release Candidate** | Final SEO/sitemap qualification, release cohesion, deployment & rollback runbooks | **NOT STARTED (Deferred)** |
@@ -178,11 +178,63 @@ Existing services (`4195`, `4196`, `4197`) remain preserved untouched.
 
 ---
 
-## Readiness for Phase 6B (NOT Started — Awaiting Separate Authorization)
+## Phase 6B — Offline Reliability & Content Lifecycle (Revised Scope — IMPLEMENTED, Awaiting Owner Review)
 
-Phase 6A is **CLOSED**. A new agent resuming for **Phase 6B — Migration & Offline Reliability** should start from `origin/v2`, preserve the accepted Phase 6A product experience and audio architecture untouched, and address:
-1. Full schema-v1 → schema-v2 user-data migration (favorites, bookmarks, reading positions, preferences, downloaded-audio compatibility) with idempotent migration journals.
-2. Multi-tab release pinning, lease-expiry GC safety, and concurrent background activation consistency.
-3. Real storage-pressure eviction recovery and abrupt `SIGKILL` interruption during an incomplete installation (mid-IDB write and between Cache Storage write and IDB activation).
+Started from closed Phase 6A checkpoint `925a94e5146ca45a9062c4e43f9787e0c634372c` (`origin/v2`). Local commits only — **NOT pushed**, **NOT deployed**, **`main` untouched**, **Phase 6C NOT started**, and **real external Quran audio verification remains DEFERRED BY OWNER** until the future Dedicated Fathaker Recitation System.
 
-Do NOT start Phase 6B, merge into `main`, or deploy publicly until separately authorized by the owner.
+### 1. Scope Simplification & Production Website (`main`) Local Storage Audit
+
+Per owner clarification, the development schema-v1 SPA has never been publicly released, so development schema-v1 → schema-v2 user-data migration, migration journals/recovery, legacy downloaded-audio migration, migration conflict resolution, and migration fault-injection tests were removed from Phase 6B.
+
+**Audit of the actual currently deployed production website (`main` @ `fc5c3b3aba3b5133faa396701731f66426c08c0b`):**
+- **IndexedDB / Cache Storage / Service Workers / `sessionStorage` / custom user cookies:** **None** (only Django admin `__session` / `csrftoken`).
+- **`localStorage` keys (exact inventory — 3 keys total):**
+  1. `fathaker-theme` (`"light"` | `"dark"`) — `static/brand/theme.js`
+  2. `fathaker-reading-page` (`"1"`..`"604"`) — `static/verses/js/mushaf.js`
+  3. `fathaker_liked_radios` (JSON array of station slugs) — `static/radio/js/radios.js`, `static/radio/js/radio_detail.js`
+
+**Resulting cleanup (zero speculative migration machinery):**
+- Eliminated all stray opens of `fathaker-library-v1` when `IS_V2_PRODUCT === true` across `stations.ts`, `+layout.svelte`, `verses/mushaf/+page.svelte`, and `المكتبة/+page.svelte`.
+- Consolidated 100% of user-owned data (`favorites`, `favoriteStations`, `bookmarks`, `readingPosition`, `theme`, `showMutashabihat`, `fontScale`, `paused`, `audioPreferences`) into `V2_DB_NAME`'s isolated `personal` store tagged with `personalSchemaVersion: 1` (independent of content releases and ready for future versioned upgrades when genuinely needed).
+- Retained lightweight non-destructive read-only fallback for the 3 real production `main` `localStorage` keys when the corresponding V2 `personal` key is unset. Verified `indexedDB.databases() === ["fathaker-product-v2"]` (0 stray v1 DBs).
+
+### 2. Implemented Hardening Across All 10 Revised Phase 6B Areas
+
+1. **Atomic installation & activation (`db.ts`, `installer.ts`):** `commitActiveRelease()` enforces `targetRel.status !== "staged"` and atomically clears `meta.stagingInstall` inside the same strict-durability IndexedDB transaction (`stagingReq.onsuccess` ordering verified). `installOrUpdate()` serializes concurrent callers via `activeTaskPromise` and resets transfer counters on `resolving_release`.
+2. **Resumable downloads & interrupted install recovery (`installer.ts`, `db.ts`):** Per-pack AND per-font artifact verification during `checking_existing_packs` accurately reuses completed fonts & JSON packs across multi-stage drops, while recording `meta.stagingInstall` for clean interrupted-state reporting on restart.
+3. **Safe content updates without losing user-owned data (`runtime.ts`, `stations.ts`, `المكتبة/+page.svelte`):** All personal state isolated in `personal` store with cross-tab `BroadcastChannel` sync; unchanged content-addressed packs (`8/10`, `9,016,883 B`) reused across `R1 → R2`.
+4. **Previous-release preservation & offline rollback (`installer.ts`, `runtime.ts`, `المكتبة/+page.svelte`):** `rollbackToPreviousRelease()` executes under the installer lock, deep-verifies (`AJV` + font `SHA-256`) the rollback target first, commits atomically offline, and exposes a clean UI control in `/المكتبة/` only when an intact previous release exists.
+5. **Cross-tab installer coordination & release leases (`db.ts`, `mushafProvider.ts`, `runtime.ts`, `verses/search/+page.svelte`):**
+   - `runtime.ts` pins each open tab (`v2PinnedReleaseId`) across both `MushafProvider` and `search.worker.ts` without hijacking active tabs when another tab activates a new release (`v2PendingReleaseId` surfaced cleanly).
+   - `updateClientLease()` executes atomically in a single strict-durability transaction; `MushafProvider` holds a **Web-Lock-backed live lease** (`fathaker-v2-lease:<db>:<tabId>`) plus periodic heartbeat and `pagehide`/`beforeunload` cleanup so tab close or `SIGKILL` is detected immediately via `navigator.locks.query()` (with TTL fallback when Web Locks are unavailable).
+   - Cross-tab installer coordination uses `navigator.locks.request()` when available and falls back to an **atomic IndexedDB lease lock** (`meta.installerLock` with heartbeat renewal & stale-lock takeover) when Web Locks are absent.
+6. **Reference-aware atomic garbage collection (`db.ts`):** `gcUnreferencedPacks()` computes the full protection set (`activeReleaseId`, `previousReleaseId`, live `clientLeases`, and active `stagingInstall`) and performs all IDB deletions inside ONE atomic `readwrite` transaction, never touching `personal` or app-shell caches.
+7. **Storage quota management (`installer.ts`):** `ensureStorageQuotaForDownload()` checks headroom, automatically reclaims unreferenced/expired packs via reference-aware GC before failing, optionally reclaims an unleased `previousReleaseId` only under genuine update shortage, cleanly enters `insufficient_storage` preserving `activeReleaseId` & `personal`, and requests best-effort `navigator.storage.persist()` after verified installation.
+8. **Missing or corrupted asset self-healing (`db.ts`, `installer.ts`, `build-v2-product.mjs`):**
+   - `inspectStoredPack()` validates metadata + optional AJV schema (`validatePackObject`); `inspectCachedAsset()` validates **real Web Crypto SHA-256** on cached font binaries (catching same-size 1-byte bit flips).
+   - Missing/corrupted derived `indexes` rebuild locally **offline with 0 network requests**.
+   - `verifyAndRepair()` surgically re-downloads ONLY corrupted/missing packs, fonts, or SW shell entries (`sw.js` `"verify"` & SHA-256-checking `"repair"`), and supports safe offline rollback to an intact `previousReleaseId` when active release is damaged offline.
+9. **App-shell & content-release compatibility (`integrity.ts`, `installer.ts`, `build-v2-product.mjs`):** Enforces both `minAppSchemaVersion`/`maxAppSchemaVersion` AND `SUPPORTED_READER_CONTRACTS` (`"fathaker-v2.0"`), embeds `appSchemaVersion` / `readerContractVersion` in `sw.js` (`"meta"` query), and observes `reg.waiting` (`shellUpdateWaiting`) without forced `skipWaiting()`.
+10. **Real browser termination & offline recovery qualification (`frontend/tests/v2-phase6b-reliability.mjs`):** All **10 / 10 real-Chromium gates PASS** against the real integrated V2 product (`analysis/phase6b_reliability_qualification.json`):
+    - Gate 1 (Atomic install, zero stray v1 DB, production `main` 3-key `localStorage` fallback): **PASS**
+    - Gate 2 (2-stage mid-font + mid-pack network drop & resume reusing 5/10 packs / `3,190,137 B`): **PASS**
+    - Gate 3 (`R1 → R2` reusing 8/10 packs + 100% offline UI rollback `R2 → R1` with all user data intact): **PASS**
+    - Gate 4 (3-release `R1 → R2 → R3` cross-tab pinning, live Web-Lock lease protection, instant reclaim on tab close): **PASS**
+    - Gate 5 (Dual-tab coordination with Web Locks ON & OFF → atomic IDB lock fallback): **PASS**
+    - Gate 6 (Quota exhaustion clean handling + pre-download orphan reclamation): **PASS**
+    - Gate 7 (7a offline index rebuild, 7b same-size font bit-flip SHA-256 repair, 7c IDB pack corruption repair, 7d SW shell tamper repair, 7e offline damaged-active fallback rollback): **PASS**
+    - Gate 8 (SW `meta`, `minAppSchemaVersion: 99` & `readerContractVersion: "fathaker-v99.0"` clean rejection): **PASS**
+    - Gate 9 (Real POSIX `SIGKILL` mid-initial-install → 5/10 packs reused → dead-server offline Mushaf boot in `287.9 ms`): **PASS**
+    - Gate 10 (Real POSIX `SIGKILL` mid-update `R1 → R2` + dead server → intact `R1` offline boot in `334.13 ms` with 100% user data preserved → server restart resumes `R2` reusing 9/10 packs, downloading only 1 pack): **PASS**
+
+### 3. Regression & Compatibility Verification (Post-Phase 6B)
+
+- `npm run check`: **PASS** (`0` errors, `0` warnings)
+- `npm test` (with full-corpus 604p / 83,668 tokens / 296 text oracles / 604 page oracles / 43 historical page scenarios / unified Uthmani+Imla'i / diacritic-aware highlighting / Phase 6B contract checks): **20 / 20 PASS**
+- `npm run build` (neutral v1): **PASS**
+- `npm run test:pwa` & `WEB_LOCKS=1 npm run test:pwa`: **PASS**
+- `tests/v2-public-failclosed.mjs`: **PASS** (hard rejection in `production` mode)
+- `tests/v2-product-integration.mjs` on `http://127.0.0.1:4200/`: **7 / 7 PASS** (offline reload `91.6 ms`, `0` overflow, controlled `/tone.wav` audio continuity; real external Quran audio remains **DEFERRED BY OWNER**)
+- Backend Django suite: **REUSED (Phase 5)** (`0` backend files modified)
+
+Interactive Phase 6B section & captures live at `http://127.0.0.1:4195/#p6b` (`http://127.0.0.1:4200/` updated with Phase 6B build). **Awaiting owner review before pushing or starting Phase 6C.**
