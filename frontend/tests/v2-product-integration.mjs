@@ -462,9 +462,35 @@ try {
   const rHamdKasra = await runAndInspectSearch("الحمدِ", 0, null);
   assert.equal(rHamdKasra.count, 0, `Expected 0 hits for الحمدِ, got ${rHamdKasra.count}`);
 
+  // 4h. Unified Uthmani + Imla'i default search (NO profile switch required!)
+  const rSalatDefault = await runAndInspectSearch("الصلاة", 61, "2:3");
+  assert.equal(rSalatDefault.count, 61);
+  assert.deepEqual(rSalatDefault.marks, ["ٱلصَّلَوٰةَ"]);
+  const rSalatUthmani = await runAndInspectSearch("الصلوٰة", 61, "2:3");
+  assert.equal(rSalatUthmani.count, 61);
+  assert.deepEqual(rSalatUthmani.marks, ["ٱلصَّلَوٰةَ"]);
+  const rSalatPartial = await runAndInspectSearch("صلا", 80, "2:3");
+  assert.deepEqual(rSalatPartial.marks, ["صَّلَوٰ"]);
+  const rSalatKasra = await runAndInspectSearch("الصَّلَاةِ", 16, "2:45");
+  assert.equal(rSalatKasra.count, 16);
+  const rZakatDefault = await runAndInspectSearch("الزكاة", 28, "2:43");
+  assert.equal(rZakatDefault.count, 28);
+  assert.deepEqual(rZakatDefault.marks, ["ٱلزَّكَوٰةَ"]);
+  const rHayatDefault = await runAndInspectSearch("الحياة", 64, "2:85");
+  assert.equal(rHayatDefault.count, 64);
+  assert.deepEqual(rHayatDefault.marks, ["ٱلۡحَيَوٰةِ"]);
+  const rRibaDefault = await runAndInspectSearch("الربا", 7, "2:275");
+  assert.equal(rRibaDefault.count, 7);
+  assert.deepEqual(rRibaDefault.marks, ["ٱلرِّبَوٰاْ", "ٱلرِّبَوٰاْۗ", "ٱلرِّبَوٰاْۚ"]);
+  const rKitabDefault = await runAndInspectSearch("الكتاب", 162, "2:2");
+  assert.equal(rKitabDefault.count, 162);
+  assert.deepEqual(rKitabDefault.marks, ["ٱلۡكِتَٰبُ"]);
+
   results.metrics.singleCharBaMs = rSingleBa.ms;
   results.metrics.singleCharBaKasraMs = rBaKasra.ms;
+  results.metrics.unifiedSalatMs = rSalatDefault.ms;
   results.gates.diacriticPartialSearchAndExactHighlight = "PASS";
+  results.gates.unifiedUthmaniImlaeiSearch = "PASS";
 
   results.gates.searchParityAndSnapshot = "PASS";
   results.metrics.searchLatencyMs = searchMs;

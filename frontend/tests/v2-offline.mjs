@@ -560,23 +560,73 @@ test("v2 diacritic-aware partial search, Quranic orthography, and exact substrin
   expectExact("كـَلَّاۚ", "كَ", ["كـَ"]); // visual kashida vowel attaches to ك
   expectExact("۞ وَقَالَ ٱرۡكَبُواْ", "وقال", ["وَقَالَ"], { matchMode: "prefix" }); // leading Rub el Hizb skipped
 
-  // 5. legacy_compat orthographic boundary policy: whole-word projection vs explicit unmapped partial word
+  // 5. Verified token + character orthographic alignment (Imla'i -> Canonical Uthmani) & refusal to fabricate
   const salatAyah = "وَيُقِيمُونَ ٱلصَّلَوٰةَ وَمِمَّا";
-  const salatLegacyPlain = "ويقيمون الصلاة ومما";
+  const salatLegacyDisp = "وَيُقِيمُونَ الصَّلَاةَ وَمِمَّا";
   const salatWhole = resolveDisplayMatchRanges(salatAyah, "الصلاة", {
-    profileMode: "legacy_compat",
-    legacyPlainText: salatLegacyPlain,
+    profileMode: "uthmani_folded",
+    algorithmVersion: "norm-v1",
+    legacyDisplayText: salatLegacyDisp,
   });
-  assert.equal(salatWhole.mapping, "word_orthographic");
+  assert.equal(salatWhole.mapping, "token_orthographic");
   assert.deepEqual(salatWhole.ranges.map(([s, e]) => salatAyah.slice(s, e)), ["ٱلصَّلَوٰةَ"]);
 
-  // Partial-word divergent Imla'i "صلا" cannot map safely to Uthmani "ٱلصَّلَوٰةَ" -> explicit unmapped, NOT fake whole-word
+  // Partial-word verified Quranic orthographic alignment (وٰ <-> ا): "صلا" -> "صَّلَوٰ", "صلاة" -> "صَّلَوٰةَ"
   const salatPartial = resolveDisplayMatchRanges(salatAyah, "صلا", {
-    profileMode: "legacy_compat",
-    legacyPlainText: salatLegacyPlain,
+    profileMode: "uthmani_folded",
+    algorithmVersion: "norm-v1",
+    legacyDisplayText: salatLegacyDisp,
   });
-  assert.equal(salatPartial.mapping, "unmapped");
-  assert.deepEqual(salatPartial.ranges, []);
+  assert.equal(salatPartial.mapping, "char_orthographic");
+  assert.deepEqual(salatPartial.ranges.map(([s, e]) => salatAyah.slice(s, e)), ["صَّلَوٰ"]);
+  const salatStem = resolveDisplayMatchRanges(salatAyah, "صلاة", {
+    profileMode: "uthmani_folded",
+    algorithmVersion: "norm-v1",
+    legacyDisplayText: salatLegacyDisp,
+  });
+  assert.equal(salatStem.mapping, "char_orthographic");
+  assert.deepEqual(salatStem.ranges.map(([s, e]) => salatAyah.slice(s, e)), ["صَّلَوٰةَ"]);
+
+  // Explicit partial-diacritic constraint preserved across Imla'i orthographic projection
+  const salatKasraMismatch = resolveDisplayMatchRanges(salatAyah, "الصَّلَاةِ", {
+    profileMode: "uthmani_folded",
+    algorithmVersion: "norm-v1",
+    legacyDisplayText: salatLegacyDisp,
+  });
+  assert.deepEqual(salatKasraMismatch.ranges, []);
+
+  // Split-token vocative alignment (يَا أَيُّهَا <-> يَٰٓأَيُّهَا) & dagger-alif partial alignment (كتاب <-> كِتَٰبُ)
+  const yaAyah = "يَٰٓأَيُّهَا ٱلَّذِينَ ءَامَنُواْ";
+  const yaImlaei = "يَا أَيُّهَا الَّذِينَ آمَنُوا";
+  const yaRes = resolveDisplayMatchRanges(yaAyah, "يا أيها الذين آمنوا", {
+    legacyDisplayText: yaImlaei,
+  });
+  assert.equal(yaRes.mapping, "token_orthographic");
+  assert.deepEqual(yaRes.ranges.map(([s, e]) => yaAyah.slice(s, e)), [yaAyah]);
+  const kitabRes = resolveDisplayMatchRanges("ذَٰلِكَ ٱلۡكِتَٰبُ", "كتاب", {
+    legacyDisplayText: "ذَٰلِكَ الْكِتَابُ",
+  });
+  assert.equal(kitabRes.mapping, "char_orthographic");
+  assert.deepEqual(kitabRes.ranges.map(([s, e]) => "ذَٰلِكَ ٱلۡكِتَٰبُ".slice(s, e)), ["كِتَٰبُ"]);
+
+  // Explicit आ (U+0622) highlights full ءَامَنُواْ (not stranding ءَ)
+  const amanuRes = resolveDisplayMatchRanges("ٱلَّذِينَ ءَامَنُواْ", "آمنوا", {
+    legacyDisplayText: "الَّذِينَ آمَنُوا",
+  });
+  assert.deepEqual(amanuRes.ranges.map(([s, e]) => "ٱلَّذِينَ ءَامَنُواْ".slice(s, e)), ["ءَامَنُواْ"]);
+
+  // Sukun vs KFGQPC Sifr Mustadir separation: وْ matches قَوۡمِ (U+06E1) and MUST NOT match أُوْلَٰٓئِكَ (U+0652 silent zero)
+  expectExact("أُوْلَٰٓئِكَ عَلَىٰ هُدٗى", "وْ", []);
+  expectExact("قَوۡمِ نُوحٖ", "وْ", ["وۡ"]);
+  // Pasted KFGQPC text containing both U+06E1 and U+0652 still matches cleanly
+  expectExact("لَا تُفۡسِدُواْ فِي ٱلۡأَرۡضِ", "تُفۡسِدُواْ", ["تُفۡسِدُواْ"]);
+
+  // Never fabricate a range when an unverified partial-word pair has no valid Quranic orthographic rule
+  const unmappedSynthetic = resolveDisplayMatchRanges("قَلَمٌ كَبِيرٌ", "شم", {
+    legacyDisplayText: "شَمْسٌ كَبِيرٌ",
+  });
+  assert.equal(unmappedSynthetic.mapping, "unmapped");
+  assert.deepEqual(unmappedSynthetic.ranges, []);
 });
 
 // Optional full-corpus verification against private published schema-v2 repository!
@@ -787,7 +837,12 @@ if (repoDir && fs.existsSync(repoDir)) {
       assert.equal(qFatihaRange.hits[0].verseKey, "1:1");
       assert.equal(qFatihaRange.hits[6].verseKey, "1:7");
       const qBaqarahPrefix = searchV2Corpus(searchDs, { surah: 2, text: "يا أيها الذين آمنوا", matchMode: "prefix", limit: 50 });
-      assert.equal(qBaqarahPrefix.total, 0); // Uthmani spells يَٰٓأَيُّهَا -> يايها without space
+      assert.equal(qBaqarahPrefix.total, 11); // Unified default transparently aligns Imla'i "يا أيها" <-> Uthmani "يَٰٓأَيُّهَا"
+      assert.equal(qBaqarahPrefix.hits[0].verseKey, "2:104");
+      assert.deepEqual(
+        qBaqarahPrefix.hits[0].matchRanges.map(([s, e]) => qBaqarahPrefix.hits[0].displayText.slice(s, e)),
+        ["يَٰٓأَيُّهَا ٱلَّذِينَ ءَامَنُواْ"],
+      );
       const qBaqarahPrefixNorm = searchV2Corpus(searchDs, { surah: 2, text: "الذين", matchMode: "prefix", limit: 50 });
       assert.ok(qBaqarahPrefixNorm.total >= 5);
       assert.ok(qBaqarahPrefixNorm.hits.every((h) => h.surahNumber === 2));
@@ -907,6 +962,86 @@ if (repoDir && fs.existsSync(repoDir)) {
         assert.equal(parts.map((p) => p.text).join(""), hit.displayText);
         assert.ok(parts.some((p) => p.kind !== ""), `Expected highlight on ${hit.verseKey}`);
       }
+      // 10. Unified Uthmani + Imla'i default search (norm-v1) — full-corpus orthographic coverage, deduplication & false-positive checks
+      const assertUnifiedPair = (imlaeiQ, uthmaniQ, expectedCount, expectedFirstKey, expectedFirstHighlight) => {
+        const rI = searchV2Corpus(searchDs, { text: imlaeiQ, limit: 20 });
+        const rU = searchV2Corpus(searchDs, { text: uthmaniQ, limit: 20 });
+        assert.equal(rI.total, expectedCount, `Unified "${imlaeiQ}" count mismatch`);
+        assert.equal(rU.total, expectedCount, `Unified "${uthmaniQ}" count mismatch`);
+        assert.deepEqual(rI.allNumberInCorpus, rU.allNumberInCorpus, `Uthmani/Imla'i ID parity failed for ${imlaeiQ} / ${uthmaniQ}`);
+        assert.equal(new Set(rI.allNumberInCorpus).size, rI.allNumberInCorpus.length, `Duplicates found for ${imlaeiQ}`);
+        assert.equal(rI.hits[0].verseKey, expectedFirstKey, `First key mismatch for ${imlaeiQ}`);
+        assert.deepEqual(
+          rI.hits[0].matchRanges.map(([s, e]) => rI.hits[0].displayText.slice(s, e)),
+          expectedFirstHighlight,
+          `Highlight mismatch for ${imlaeiQ}`,
+        );
+      };
+
+      assertUnifiedPair("الصلاة", "الصلوٰة", 61, "2:3", ["ٱلصَّلَوٰةَ"]);
+      assertUnifiedPair("الزكاة", "الزكوٰة", 28, "2:43", ["ٱلزَّكَوٰةَ"]);
+      assertUnifiedPair("الحياة", "الحيوٰة", 64, "2:85", ["ٱلۡحَيَوٰةِ"]);
+      assertUnifiedPair("الكتاب", "الكتب", 162, "2:2", ["ٱلۡكِتَٰبُ"]);
+      assertUnifiedPair("العالمين", "العلمين", 61, "1:2", ["ٱلۡعَٰلَمِينَ"]);
+      assertUnifiedPair("القرآن", "القرءان", 50, "2:185", ["ٱلۡقُرۡءَانُ"]);
+
+      // الربا (7 total incl. الربانيون substring in 5:44/5:63), الرِّبَا (5 exact), الرحمن (48), السماوات (183)
+      const qRiba = searchV2Corpus(searchDs, { text: "الربا", limit: 10 });
+      assert.equal(qRiba.total, 7);
+      assert.equal(qRiba.hits[0].verseKey, "2:275");
+      assert.deepEqual(
+        qRiba.hits[0].matchRanges.map(([s, e]) => qRiba.hits[0].displayText.slice(s, e)),
+        ["ٱلرِّبَوٰاْ", "ٱلرِّبَوٰاْۗ", "ٱلرِّبَوٰاْۚ"],
+      );
+      const qRibaVocal = searchV2Corpus(searchDs, { text: "الرِّبَا", limit: 10 });
+      assert.equal(qRibaVocal.total, 5);
+      assert.deepEqual(qRibaVocal.hits.map((h) => h.verseKey), ["2:275", "2:276", "2:278", "3:130", "4:161"]);
+
+      const qRahman = searchV2Corpus(searchDs, { text: "الرحمن", limit: 10 });
+      assert.equal(qRahman.total, 48);
+      assert.equal(qRahman.hits[0].verseKey, "1:1");
+      assert.equal(qRahman.hits[0].matchRangeMapping, "exact");
+
+      const qSamawat = searchV2Corpus(searchDs, { text: "السماوات", limit: 10 });
+      assert.equal(qSamawat.total, 183);
+      assert.equal(qSamawat.hits[0].verseKey, "2:33");
+
+      // Partial-word orthographic alignment & explicit diacritics on Imla'i queries
+      const qSalaPartial = searchV2Corpus(searchDs, { text: "صلا", limit: 5 });
+      assert.equal(qSalaPartial.hits[0].verseKey, "2:3");
+      assert.equal(qSalaPartial.hits[0].matchRangeMapping, "char_orthographic");
+      assert.deepEqual(qSalaPartial.hits[0].matchRanges.map(([s, e]) => qSalaPartial.hits[0].displayText.slice(s, e)), ["صَّلَوٰ"]);
+
+      const qKitabPartial = searchV2Corpus(searchDs, { text: "كتاب", limit: 5 });
+      assert.equal(qKitabPartial.hits[0].verseKey, "2:2");
+      assert.equal(qKitabPartial.hits[0].matchRangeMapping, "char_orthographic");
+      assert.deepEqual(qKitabPartial.hits[0].matchRanges.map(([s, e]) => qKitabPartial.hits[0].displayText.slice(s, e)), ["كِتَٰبُ"]);
+
+      const qSalatKasra = searchV2Corpus(searchDs, { text: "الصَّلَاةِ", limit: 20 });
+      const qSalatFatha = searchV2Corpus(searchDs, { text: "الصَّلَاةَ", limit: 50 });
+      assert.equal(qSalatKasra.total, 16);
+      assert.equal(qSalatFatha.total, 44);
+      assert.ok(!qSalatKasra.hits.some((h) => h.verseKey === "2:3"), "الصَّلَاةِ must exclude 2:3 الصَّلَاةَ");
+      assert.ok(qSalatFatha.hits.some((h) => h.verseKey === "2:3"), "الصَّلَاةَ must include 2:3");
+
+      // False-positive prevention: الصلاة must NOT match صَلَوَٰتٞ-only ayahs (2:157, 23:9), and on 2:238 highlights ONLY ٱلصَّلَوٰةِ (NOT ٱلصَّلَوَٰتِ);
+      // وْ must NOT match 2:5 أُوْلَٰٓئِكَ (Sifr Mustadir)
+      const qSalatAll = searchV2Corpus(searchDs, { text: "الصلاة", limit: 100 });
+      assert.ok(!qSalatAll.hits.some((h) => h.verseKey === "2:157" || h.verseKey === "23:9"), "الصلاة must not falsely match صلوات-only ayahs");
+      const hit238 = qSalatAll.hits.find((h) => h.verseKey === "2:238");
+      assert.ok(hit238, "2:238 contains وَٱلصَّلَوٰةِ ٱلۡوُسۡطَىٰ");
+      assert.deepEqual(
+        hit238.matchRanges.map(([s, e]) => hit238.displayText.slice(s, e)),
+        ["ٱلصَّلَوٰةِ"],
+        "2:238 must highlight ONLY ٱلصَّلَوٰةِ, never ٱلصَّلَوَٰتِ",
+      );
+      const qWawSukunS2 = searchV2Corpus(searchDs, { text: "وْ", surah: 2, limit: 20 });
+      assert.ok(!qWawSukunS2.hits.some((h) => h.verseKey === "2:5"), "وْ must NOT conflate phonetic sukun with KFGQPC Sifr Mustadir on 2:5 أُوْلَٰٓئِكَ");
+
+      // Combined structural filter + unified Imla'i + deduplicated pagination
+      const qSalatBaqarah = searchV2Corpus(searchDs, { text: "الصلاة", surah: 2, limit: 20 });
+      assert.ok(qSalatBaqarah.total >= 6 && qSalatBaqarah.hits.every((h) => h.surahNumber === 2));
+
       // Also verify legacy_compat Imla'i "الصلاة" highlights canonical Uthmani displayText without mutating it
       const qImlaeiSalat = searchV2Corpus(searchDs, {
         text: "الصلاة",
@@ -915,10 +1050,10 @@ if (repoDir && fs.existsSync(repoDir)) {
         limit: 5,
       });
       assert.equal(qImlaeiSalat.total, 61);
-      assert.equal(qImlaeiSalat.hits[0].matchRangeMapping, "word_orthographic");
+      assert.equal(qImlaeiSalat.hits[0].matchRangeMapping, "token_orthographic");
       const salatParts = sliceHighlightParts(qImlaeiSalat.hits[0].displayText, qImlaeiSalat.hits[0].matchRanges);
       assert.equal(salatParts.map((p) => p.text).join(""), qImlaeiSalat.hits[0].displayText);
-      assert.ok(salatParts.some((p) => p.kind !== ""), "Expected word-projected highlight for Imla'i الصلاة");
+      assert.ok(salatParts.some((p) => p.kind !== ""), "Expected token-projected highlight for Imla'i الصلاة");
     }
   });
 }
