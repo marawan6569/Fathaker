@@ -1578,33 +1578,58 @@ try {
       const activeAfterStale = (await api.installer.reconcile()).activeReleaseId;
       const orphanAssetStillThere = Boolean(await cache.match(orphanAssetUrl));
 
-      // 5. Legitimate owner B runs fenced GC -> MUST succeed and clean up orphan!
-      const ownerBGc = await api.runGc({ expectedLockOwnerId: "active-owner-B" });
-      const orphanAssetAfterOwnerB = Boolean(await cache.match(orphanAssetUrl));
+      // 5. Mid-Cache-GC lock-expiry race: release B, then owner C holds a short lock that passes the IDB transaction,
+      //    then expires BEFORE async Cache Storage deletion while newer installer owner D takes over
+      //    -> owner C MUST abort with InstallerLockLostError and MUST NOT delete the Cache Storage asset!
       await api.releaseFallbackLock("active-owner-B");
+      const acquiredC = await api.acquireFallbackLock("expiring-gc-owner-C", 120);
+      let midCacheGcErrorName = null;
+      try {
+        await api.runGc({
+          expectedLockOwnerId: "expiring-gc-owner-C",
+          beforeAssetDelete: async () => {
+            // Wait for owner C's lock to expire AFTER the IDB transaction committed, then let owner D take over!
+            await new Promise((r) => setTimeout(r, 200));
+            const tookOver = await api.acquireFallbackLock("newer-installer-owner-D", 10_000);
+            if (!tookOver) throw new Error("Expected owner D to take over expired lock C");
+          },
+        });
+      } catch (err) {
+        midCacheGcErrorName = err?.name || String(err);
+      }
+      const orphanAssetSurvivedMidCacheExpiry = Boolean(await cache.match(orphanAssetUrl));
+
+      // 6. Legitimate owner D runs fenced GC -> MUST succeed and clean up orphan!
+      const ownerDGc = await api.runGc({ expectedLockOwnerId: "newer-installer-owner-D" });
+      const orphanAssetAfterOwnerD = Boolean(await cache.match(orphanAssetUrl));
+      await api.releaseFallbackLock("newer-installer-owner-D");
 
       return {
         acquiredA,
         acquiredB,
+        acquiredC,
         activationErrorName,
         gcErrorName,
+        midCacheGcErrorName,
         activeAfterStale,
         orphanAssetStillThere,
-        ownerBGcDeletedPacks: ownerBGc.deletedPacks,
-        ownerBGcDeletedAssets: ownerBGc.deletedAssets,
-        orphanAssetAfterOwnerB,
+        orphanAssetSurvivedMidCacheExpiry,
+        ownerDGcDeletedAssets: ownerDGc.deletedAssets,
+        orphanAssetAfterOwnerD,
       };
     });
 
     assert.equal(g14.acquiredA, true);
     assert.equal(g14.acquiredB, true);
+    assert.equal(g14.acquiredC, true);
     assert.equal(g14.activationErrorName, "InstallerLockLostError");
     assert.equal(g14.gcErrorName, "InstallerLockLostError");
+    assert.equal(g14.midCacheGcErrorName, "InstallerLockLostError", "Expired GC owner MUST abort before async Cache Storage deletion");
     assert.equal(g14.activeAfterStale, "2026-12-10-p5-r1", "Expired lock holder MUST NOT flip activeReleaseId");
     assert.equal(g14.orphanAssetStillThere, true, "Expired lock holder MUST NOT delete Cache Storage assets");
-    assert.ok(g14.ownerBGcDeletedPacks >= 1);
-    assert.ok(g14.ownerBGcDeletedAssets >= 1);
-    assert.equal(g14.orphanAssetAfterOwnerB, false);
+    assert.equal(g14.orphanAssetSurvivedMidCacheExpiry, true, "Asset MUST survive mid-Cache-GC lock expiry");
+    assert.ok(g14.ownerDGcDeletedAssets >= 1);
+    assert.equal(g14.orphanAssetAfterOwnerD, false);
 
     results.gates.gate14FallbackLockFencing = { status: "PASS", ...g14 };
     await context.close();

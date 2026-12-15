@@ -617,7 +617,12 @@ export function observeV2Tabs(): () => void {
       adoptActiveRelease: () => adoptActiveV2Release(),
       rollback: () => rollbackV2(),
       verifyAndRepair: (opts?: Parameters<typeof verifyAndRepairV2>[0]) => verifyAndRepairV2(opts),
-      runGc: (opts?: Parameters<typeof runV2GarbageCollection>[0] & { expectedLockOwnerId?: string }) =>
+      runGc: (
+        opts?: Parameters<typeof runV2GarbageCollection>[0] & {
+          expectedLockOwnerId?: string;
+          beforeAssetDelete?: (pathname: string) => Promise<void>;
+        },
+      ) =>
         gcUnreferencedPacks({
           dbName: V2_DB_NAME,
           assetCacheName: V2_ASSET_CACHE,
@@ -625,6 +630,7 @@ export function observeV2Tabs(): () => void {
           leaseTtlMs: opts?.leaseTtlMs ?? DEFAULT_LEASE_TTL_MS,
           includePreviousRelease: opts?.includePreviousRelease ?? false,
           expectedLockOwnerId: opts?.expectedLockOwnerId,
+          beforeAssetDelete: opts?.beforeAssetDelete,
         }),
       acquireFallbackLock: (ownerId: string, ttlMs?: number) =>
         acquireInstallerLock(ownerId, { dbName: V2_DB_NAME, ttlMs }),

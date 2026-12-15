@@ -975,6 +975,81 @@ export async function listActiveClientLeases(
  * NEVER touches `personal` store or packs referenced by activeReleaseId, live client leases,
  * active staging installs, or (by default) previousReleaseId.
  */
+async function canDeleteUnreferencedAsset(
+  pathname: string,
+  options: {
+    dbName: string;
+    baseUrl: string;
+    leaseTtlMs: number;
+    expectedLockOwnerId?: string;
+    heldLeaseLocks: Set<string> | null;
+  },
+): Promise<"delete" | "skip_referenced" | "lock_lost"> {
+  const db = await openV2Database(options.dbName);
+  try {
+    const tx = db.transaction(["meta", "releases"], "readonly");
+    const done = idbTxDone(tx);
+    const metaStore = tx.objectStore("meta");
+    const relStore = tx.objectStore("releases");
+
+    const activeReq = metaStore.get("activeReleaseId");
+    const prevReq = metaStore.get("previousReleaseId");
+    const leasesReq = metaStore.get("clientLeases");
+    const stagingReq = metaStore.get("stagingInstall");
+    const lockReq = metaStore.get("installerLock");
+    const allRelReq = relStore.getAll();
+
+    let verdict: "delete" | "skip_referenced" | "lock_lost" = "delete";
+    allRelReq.onsuccess = () => {
+      const now = Date.now();
+      if (options.expectedLockOwnerId) {
+        const lock = lockReq.result as InstallerLeaseLock | undefined;
+        if (!lock || lock.ownerId !== options.expectedLockOwnerId || lock.expiresAt <= now) {
+          verdict = "lock_lost";
+          return;
+        }
+      }
+      const protectedIds = new Set<string>();
+      const activeId = activeReq.result as string | undefined;
+      const prevId = prevReq.result as string | undefined;
+      const leases = (leasesReq.result as Record<string, ClientLease> | undefined) ?? {};
+      const staging = stagingReq.result as StagingInstallRecord | undefined;
+      if (activeId) protectedIds.add(activeId);
+      if (prevId) protectedIds.add(prevId);
+      if (staging && now - staging.updatedAt < options.leaseTtlMs) {
+        protectedIds.add(staging.releaseId);
+      }
+      for (const lease of Object.values(leases)) {
+        const lockAlive =
+          !lease.hasWebLock ||
+          options.heldLeaseLocks === null ||
+          options.heldLeaseLocks.has(formatClientLeaseLockName(options.dbName, lease.tabId));
+        if (now - lease.updatedAt < options.leaseTtlMs && lockAlive) {
+          protectedIds.add(lease.releaseId);
+        }
+      }
+      const allReleases = (allRelReq.result as StoredReleaseRecord[]) ?? [];
+      for (const rel of allReleases) {
+        if (!protectedIds.has(rel.releaseId)) continue;
+        for (const pack of rel.manifest.packs) {
+          if (pack.kind !== "cache-assets") continue;
+          for (const art of pack.artifacts) {
+            const normPath = new URL(`${options.baseUrl}/${art.path}`, "http://127.0.0.1").pathname;
+            if (normPath === pathname) {
+              verdict = "skip_referenced";
+              return;
+            }
+          }
+        }
+      }
+    };
+    await done;
+    return verdict;
+  } finally {
+    db.close();
+  }
+}
+
 export async function gcUnreferencedPacks(options: {
   dbName?: string;
   assetCacheName?: string;
@@ -982,6 +1057,8 @@ export async function gcUnreferencedPacks(options: {
   leaseTtlMs?: number;
   includePreviousRelease?: boolean;
   expectedLockOwnerId?: string;
+  /** Optional hook invoked right before each Cache Storage asset deletion (for deterministic race tests). */
+  beforeAssetDelete?: (pathname: string) => Promise<void>;
 } = {}): Promise<{
   deletedPacks: number;
   deletedReleases: number;
@@ -1117,6 +1194,26 @@ export async function gcUnreferencedPacks(options: {
     for (const req of keys) {
       const pathname = new URL(req.url).pathname;
       if (!referencedAssetUrls.has(pathname)) {
+        if (options.beforeAssetDelete) {
+          await options.beforeAssetDelete(pathname);
+        }
+        // Re-verify fallback lock ownership AND current protected release references immediately
+        // before deleting from Cache Storage so an expired GC owner can never delete an asset
+        // that became referenced by a newer installer after the IDB transaction committed!
+        const refreshedHeldLocks = await queryHeldLeaseLockNames();
+        const verdict = await canDeleteUnreferencedAsset(pathname, {
+          dbName,
+          baseUrl,
+          leaseTtlMs,
+          expectedLockOwnerId: options.expectedLockOwnerId,
+          heldLeaseLocks: refreshedHeldLocks,
+        });
+        if (verdict === "lock_lost") {
+          throw new InstallerLockLostError();
+        }
+        if (verdict === "skip_referenced") {
+          continue;
+        }
         await cache.delete(req);
         deletedAssets += 1;
       }
