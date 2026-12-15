@@ -864,8 +864,79 @@ class Phase2ReleasePinningAdminAndSafetyTests(TestCase):
                 call_command("build_quran_search_profiles")
 
     def test_script_integrity_validator_detects_raw_sql_tampering_and_missing_tokens(self):
-        # Tamper a single stored TokenScriptText via raw SQL (the documented DB-level boundary)
+        import datetime
+        from django.db import IntegrityError, transaction
+
         tst = TokenScriptText.objects.filter(script_variant=self.sv_hafs, token__location="1:1:1").first()
+        if connection.vendor == "postgresql":
+            # Phase 6C PostgreSQL DB-level triggers block raw SQL tampering on validated ScriptVariant!
+            with self.assertRaises(IntegrityError):
+                with transaction.atomic():
+                    with connection.cursor() as cur:
+                        cur.execute(
+                            "UPDATE quran_core_tokenscripttext SET text_raw = %s WHERE id = %s",
+                            ["TAMPERED", tst.id],
+                        )
+            with self.assertRaises(IntegrityError):
+                with transaction.atomic():
+                    with connection.cursor() as cur:
+                        cur.execute("DELETE FROM quran_core_tokenscripttext WHERE id = %s", [tst.id])
+
+            # Still verify the Python integrity validator itself against a staged (unfrozen) variant
+            staged_src = SourceVersion.objects.create(
+                resource=self.sv_hafs.source_version.resource,
+                version_label="staged-tamper-check-v1",
+                upstream_updated_on=datetime.date(2026, 12, 15),
+                archive_filename="staged-tamper.zip",
+                archive_sha256="7" * 64,
+                extracted_filename="staged-tamper.json",
+                extracted_sha256="8" * 64,
+            )
+            staged_sv = ScriptVariant.objects.create(
+                corpus=self.corpus,
+                code="qpc_hafs",
+                version="staged-tamper-check",
+                display_name="Staged Integrity Check",
+                encoding_kind="unicode",
+                unicode_policy="preserve_raw",
+                token_join_separator=" ",
+                is_canonical_copy_text=True,
+                is_searchable_text=True,
+                source_version=staged_src,
+                token_count=self.sv_hafs.token_count,
+                content_sha256=self.sv_hafs.content_sha256,
+                validation_status="staged",
+                is_active=False,
+            )
+            for orig in TokenScriptText.objects.filter(script_variant=self.sv_hafs).order_by("token__global_token_index"):
+                TokenScriptText.objects.create(
+                    script_variant=staged_sv, token=orig.token, text_raw=orig.text_raw
+                )
+            staged_tst = TokenScriptText.objects.filter(script_variant=staged_sv, token__location="1:1:1").first()
+            with connection.cursor() as cur:
+                cur.execute(
+                    "UPDATE quran_core_tokenscripttext SET text_raw = %s WHERE id = %s",
+                    ["TAMPERED", staged_tst.id],
+                )
+            report = validate_script_variant_integrity(
+                staged_sv,
+                source_json_path=self.root / "qpc-hafs-word-by-word.json",
+                strict_expected_counts=False,
+            )
+            self.assertEqual(report["status"], "FAIL")
+            codes = {e["code"] for e in report["errors"]}
+            self.assertIn("CONTENT_DIGEST_MISMATCH", codes)
+            self.assertIn("SOURCE_VS_STORED_MISMATCH", codes)
+
+            with connection.cursor() as cur:
+                cur.execute("DELETE FROM quran_core_tokenscripttext WHERE id = %s", [staged_tst.id])
+            report2 = validate_script_variant_integrity(staged_sv, strict_expected_counts=False)
+            self.assertEqual(report2["status"], "FAIL")
+            self.assertIn("MISSING_CANONICAL_TOKENS", {e["code"] for e in report2["errors"]})
+            self.assertEqual(report2["counts"]["missing_tokens"], 1)
+            return
+
+        # SQLite (no PG triggers): validator detects raw SQL tampering & missing tokens
         with connection.cursor() as cur:
             cur.execute(
                 "UPDATE quran_core_tokenscripttext SET text_raw = %s WHERE id = %s",

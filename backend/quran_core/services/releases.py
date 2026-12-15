@@ -431,10 +431,14 @@ def publish_release(
     strict_corpus_counts: bool = True,
 ) -> ContentRelease:
     """Freeze inputs, compute deterministic manifest SHA-256, and transition approved -> published."""
-    if release.status != "approved":
+    # Acquire row-level FOR UPDATE lock before reading pinned inputs so concurrent PostgreSQL
+    # transactions attempting to mutate pins or pinned content serialize cleanly against publication.
+    locked_release = ContentRelease.objects.select_for_update().get(pk=release.pk)
+    if locked_release.status != "approved":
         raise ReleaseLifecycleError(
-            f"Release '{release.release_id}' must be 'approved' before publication (current: '{release.status}')."
+            f"Release '{locked_release.release_id}' must be 'approved' before publication (current: '{locked_release.status}')."
         )
+    release.status = locked_release.status
     report = validate_release_integrity(
         release,
         require_public_rights=require_public_rights,
