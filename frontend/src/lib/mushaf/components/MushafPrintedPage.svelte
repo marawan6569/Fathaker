@@ -29,7 +29,12 @@
     playingVerseKey?: string | null;
     selectedTokenGlobalIndex?: number | null;
     activePhraseId?: number | null;
+    immersiveActive?: boolean;
+    pageTurnDirection?: "next" | "prev" | null;
+    pageTurnSeq?: number;
     onSelectToken?: (token: ReaderToken) => void;
+    onLongPressToken?: (token: ReaderToken) => void;
+    shouldSuppressTouchClick?: () => boolean;
     onCopyUnicode?: (text: string, tokenCount: number) => void;
     onFallbackToFlexible?: () => void;
     onLineMetrics?: (metrics: LineFitMetric[], fitMs: number) => void;
@@ -49,7 +54,12 @@
     playingVerseKey = null,
     selectedTokenGlobalIndex = null,
     activePhraseId = null,
+    immersiveActive = false,
+    pageTurnDirection = null,
+    pageTurnSeq = 0,
     onSelectToken,
+    onLongPressToken,
+    shouldSuppressTouchClick,
     onCopyUnicode,
     onFallbackToFlexible,
     onLineMetrics,
@@ -59,6 +69,67 @@
   let linesHostEl = $state<HTMLElement | null>(null);
   let lineElements = new Map<number, HTMLElement>();
   let fitRunId = 0;
+
+  let longPressTimer: ReturnType<typeof setTimeout> | undefined;
+  let longPressStartX = 0;
+  let longPressStartY = 0;
+
+  function clearWordLongPress() {
+    if (longPressTimer !== undefined) {
+      clearTimeout(longPressTimer);
+      longPressTimer = undefined;
+    }
+  }
+
+  function handleWordTouchStart(event: TouchEvent, token: ReaderToken) {
+    if (!immersiveActive || token.k !== "w") return;
+    if (event.touches.length !== 1) {
+      clearWordLongPress();
+      return;
+    }
+    const touch = event.touches[0];
+    longPressStartX = touch.clientX;
+    longPressStartY = touch.clientY;
+    clearWordLongPress();
+    longPressTimer = setTimeout(() => {
+      longPressTimer = undefined;
+      try {
+        navigator.vibrate?.(12);
+      } catch {
+        /* ignore vibration unsupported */
+      }
+      if (onLongPressToken) {
+        onLongPressToken(token);
+      } else {
+        onSelectToken?.(token);
+      }
+    }, 420);
+  }
+
+  function handleWordTouchMove(event: TouchEvent) {
+    if (longPressTimer === undefined) return;
+    if (event.touches.length !== 1) {
+      clearWordLongPress();
+      return;
+    }
+    const touch = event.touches[0];
+    if (
+      Math.abs(touch.clientX - longPressStartX) > 10 ||
+      Math.abs(touch.clientY - longPressStartY) > 10
+    ) {
+      clearWordLongPress();
+    }
+  }
+
+  function handleWordTouchEnd() {
+    clearWordLongPress();
+  }
+
+  let turnAnimClass = $derived(
+    pageTurnDirection && pageTurnSeq > 0
+      ? `mushaf-v2-turn-${pageTurnDirection}-${pageTurnSeq % 2}`
+      : "",
+  );
 
   let activeFontFamily = $derived(
     renderer === "qpc_v2_research"
@@ -137,19 +208,22 @@
     onLineMetrics?.(metrics, fitMs);
   }
 
-  // Re-run fitting ONLY when page, renderer, font readiness, or jalt preference changes
-  // (NEVER re-runs on word selection or highlight changes — zero layout shift!).
+  // Re-run fitting ONLY when page, renderer, font readiness, jalt, or immersive layout changes
+  // (NEVER re-runs on word selection, highlight changes, or overlay reveal — zero layout shift!).
   $effect(() => {
     void pageData.page;
     void renderer;
     void enableJalt;
+    void immersiveActive;
     if (isFontReadyForPage) {
       void runOpenTypeFitPass();
     }
   });
 
   onMount(() => {
-    if (typeof ResizeObserver === "undefined" || !linesHostEl) return;
+    if (typeof ResizeObserver === "undefined" || !linesHostEl) {
+      return () => clearWordLongPress();
+    }
     let lastWidth = linesHostEl.clientWidth;
     const ro = new ResizeObserver((entries) => {
       const nextWidth = Math.round(entries[0]?.contentRect.width ?? 0);
@@ -159,7 +233,10 @@
       }
     });
     ro.observe(linesHostEl);
-    return () => ro.disconnect();
+    return () => {
+      clearWordLongPress();
+      ro.disconnect();
+    };
   });
 
   function handleCopy(event: ClipboardEvent) {
@@ -193,6 +270,7 @@
 
   function handleTokenActivate(token: ReaderToken) {
     if (token.k !== "w") return;
+    if (shouldSuppressTouchClick?.()) return;
     onSelectToken?.(token);
   }
 
@@ -310,7 +388,7 @@
   {:else}
     <div
       bind:this={linesHostEl}
-      class="mushaf-v2-lines"
+      class={`mushaf-v2-lines ${turnAnimClass}`}
       data-renderer={renderer}
       data-page={pageData.page}
     >
@@ -381,6 +459,13 @@
                   aria-pressed={isSelectedToken}
                   aria-label={`${tok.h} — الآية ${toArabicDigits(tok.s)}:${toArabicDigits(tok.a)} الكلمة ${toArabicDigits(tok.w)}${isHighlighted ? ` · متشابهات (${toArabicDigits(mutSpans.length)})` : ""}`}
                   onclick={() => handleTokenActivate(tok)}
+                  ontouchstart={(e) => handleWordTouchStart(e, tok)}
+                  ontouchmove={handleWordTouchMove}
+                  ontouchend={handleWordTouchEnd}
+                  ontouchcancel={clearWordLongPress}
+                  oncontextmenu={(e) => {
+                    if (immersiveActive) e.preventDefault();
+                  }}
                   onkeydown={(e) => handleTokenKeydown(e, tok)}
                   onkeyup={(e) => handleTokenKeyup(e, tok)}
                 >{displayTokenText(tok)}</span>

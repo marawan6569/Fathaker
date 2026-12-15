@@ -19,6 +19,9 @@
     fontScale: number;
     enableJalt: boolean;
     dark: boolean;
+    immersiveEligible?: boolean;
+    immersiveActive?: boolean;
+    onToggleImmersive?: () => void;
     onGoPage: (page: number) => void;
     onGoSurah: (surahNumber: number) => void;
     onGoAyah: (surahNumber: number, ayahNumber: number) => void;
@@ -47,6 +50,9 @@
     fontScale,
     enableJalt,
     dark,
+    immersiveEligible = false,
+    immersiveActive = false,
+    onToggleImmersive,
     onGoPage,
     onGoSurah,
     onGoAyah,
@@ -180,6 +186,23 @@
       <span>الجزء {toArabicDigits(currentJuz)}</span>
       <i class="fa-chevron-down" aria-hidden="true"></i>
     </button>
+
+    {#if immersiveEligible && onToggleImmersive}
+      <button
+        type="button"
+        class="ds-chip mushaf-v2-immersive-toggle"
+        class:active={immersiveActive}
+        aria-pressed={immersiveActive}
+        data-testid="mushaf-immersive-toggle"
+        aria-label={immersiveActive
+          ? "الخروج من القراءة الكاملة وإظهار القوائم الدائمة"
+          : "تفعيل القراءة الكاملة للمصحف"}
+        title={immersiveActive ? "إظهار القوائم الدائمة" : "القراءة الكاملة"}
+        onclick={onToggleImmersive}
+      >
+        <span>{immersiveActive ? "إظهار القوائم" : "ملء الشاشة"}</span>
+      </button>
+    {/if}
 
     <details class="ds-reader-settings">
       <summary class="ds-icon-button" aria-label="إعدادات القراءة" title="إعدادات القراءة">

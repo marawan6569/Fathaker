@@ -21,6 +21,7 @@ import com.getcapacitor.BridgeActivity;
 public class MainActivity extends BridgeActivity {
     private static final int REQ_POST_NOTIFICATIONS = 4101;
     private boolean darkBars;
+    private boolean immersiveMode;
     private boolean lastImeVisible;
     private boolean notificationPermissionRequested;
 
@@ -29,7 +30,9 @@ public class MainActivity extends BridgeActivity {
         darkBars = dark;
         Window window = getWindow();
         if (window == null) return;
-        int surface = dark ? 0xff16322d : 0xffffffff;
+        int surface = immersiveMode
+            ? (dark ? 0xff16322d : 0xfffffcf3)
+            : (dark ? 0xff16322d : 0xffffffff);
         // Edge-to-edge surface behind transparent status/navigation bars across API 24-36.
         window.getDecorView().setBackgroundColor(surface);
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) {
@@ -44,7 +47,27 @@ public class MainActivity extends BridgeActivity {
         if (controller != null) {
             controller.setAppearanceLightStatusBars(!dark);
             controller.setAppearanceLightNavigationBars(!dark);
+            if (immersiveMode) {
+                controller.setSystemBarsBehavior(
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                );
+                controller.hide(WindowInsetsCompat.Type.systemBars());
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars());
+            }
         }
+    }
+
+    public void setImmersiveMode(boolean enabled, Boolean darkOverride) {
+        immersiveMode = enabled;
+        if (darkOverride != null) darkBars = darkOverride;
+        applySystemBars(darkBars);
+        View content = findViewById(android.R.id.content);
+        if (content != null) ViewCompat.requestApplyInsets(content);
+    }
+
+    public boolean isImmersiveMode() {
+        return immersiveMode;
     }
 
     public boolean isImeVisible() {
@@ -82,17 +105,25 @@ public class MainActivity extends BridgeActivity {
         int nightMask = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
         applySystemBars(nightMask == Configuration.UI_MODE_NIGHT_YES);
 
-        // Unified edge-to-edge system bar, display cutout, and IME inset handling (API 24-36).
+        // Unified edge-to-edge system bar, display cutout, immersive reading, and IME inset handling (API 24-36).
         View content = findViewById(android.R.id.content);
         if (content != null) {
             ViewCompat.setOnApplyWindowInsetsListener(content, (view, insets) -> {
+                Insets cutout = insets.getInsets(WindowInsetsCompat.Type.displayCutout());
                 Insets sys = insets.getInsets(
                     WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
                 );
                 Insets ime = insets.getInsets(WindowInsetsCompat.Type.ime());
                 boolean imeVisible = insets.isVisible(WindowInsetsCompat.Type.ime());
-                int bottom = imeVisible ? Math.max(sys.bottom, ime.bottom) : sys.bottom;
-                view.setPadding(sys.left, sys.top, sys.right, bottom);
+                if (immersiveMode) {
+                    // Preserve cutout safety so Quran text never collides with punch-hole/notch
+                    // while maximizing vertical reading height when system bars are hidden.
+                    int bottom = imeVisible ? Math.max(cutout.bottom, ime.bottom) : cutout.bottom;
+                    view.setPadding(cutout.left, cutout.top, cutout.right, bottom);
+                } else {
+                    int bottom = imeVisible ? Math.max(sys.bottom, ime.bottom) : sys.bottom;
+                    view.setPadding(sys.left, sys.top, sys.right, bottom);
+                }
                 if (imeVisible != lastImeVisible) {
                     lastImeVisible = imeVisible;
                     FathakerDevice.notifyKeyboard(imeVisible);
@@ -112,7 +143,7 @@ public class MainActivity extends BridgeActivity {
                     "  if (dialog) { dialog.close(); return true; }" +
                     "  const menu = document.querySelector('details[open]');" +
                     "  if (menu) { menu.open = false; return true; }" +
-                    "  const dismiss = document.querySelector('[data-mushaf-dismiss-selection], .mushaf-actionbar-close, .mushaf-inspector-close');" +
+                    "  const dismiss = document.querySelector('[data-mushaf-dismiss-selection], .mushaf-v2-ayah-close, .mushaf-actionbar-close, .mushaf-inspector-close');" +
                     "  if (dismiss instanceof HTMLElement && dismiss.offsetParent !== null) { dismiss.click(); return true; }" +
                     "  return false;" +
                     "})()",

@@ -23,7 +23,15 @@
     setV2Theme,
   } from "../lib/v2/runtime";
   import "./shell.css";
-  afterNavigate(() => closePopovers());
+  afterNavigate(() => {
+    closePopovers();
+    if (typeof document !== "undefined" && !page.url.pathname.includes("/verses/mushaf/")) {
+      document.documentElement.classList.remove("mushaf-immersive", "mushaf-chrome-visible");
+      if (native) {
+        void android()?.Plugins?.FathakerDevice?.immersive?.({ enabled: false, dark });
+      }
+    }
+  });
   let native = $state(false);
   let theme = $state("system");
   let systemDark = $state(false);

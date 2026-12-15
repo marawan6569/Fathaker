@@ -12,6 +12,7 @@ interface NativePlatform {
       library(): Promise<{revision: string}>;
       share(options: {url: string}): Promise<void>;
       systemBars?(options: {dark: boolean}): Promise<void>;
+      immersive?(options: {enabled: boolean; dark?: boolean}): Promise<{enabled: boolean}>;
       keyboard?(): Promise<{visible: boolean}>;
       addListener?(event: "keyboard", handler: (state: {visible: boolean}) => void): Promise<{remove(): Promise<void>}> | {remove(): Promise<void>};
     };

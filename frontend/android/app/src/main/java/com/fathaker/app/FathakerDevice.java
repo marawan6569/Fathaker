@@ -93,6 +93,24 @@ public class FathakerDevice extends Plugin {
         });
     }
 
+    @PluginMethod public void immersive(PluginCall call) {
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        Boolean dark = call.hasOption("dark") ? Boolean.TRUE.equals(call.getBoolean("dark", false)) : null;
+        if (!(getActivity() instanceof MainActivity)) {
+            JSObject result = new JSObject();
+            result.put("enabled", false);
+            call.resolve(result);
+            return;
+        }
+        MainActivity activity = (MainActivity) getActivity();
+        activity.runOnUiThread(() -> {
+            activity.setImmersiveMode(enabled, dark);
+            JSObject result = new JSObject();
+            result.put("enabled", activity.isImmersiveMode());
+            call.resolve(result);
+        });
+    }
+
     @PluginMethod public void keyboard(PluginCall call) {
         boolean visible = (getActivity() instanceof MainActivity)
             && ((MainActivity) getActivity()).isImeVisible();

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
+  import { android } from "../../platform";
   import {
     extractCanonicalUnicodeAyah,
     formatReaderHash,
@@ -175,8 +176,38 @@
   let juzFontReady = $state(syncInit.startJuzReady);
 
   let pageRequestSeq = 0;
+  let viewportWidth = $state(typeof window !== "undefined" ? window.innerWidth : 1024);
+  let viewportHeight = $state(typeof window !== "undefined" ? window.innerHeight : 768);
+  let isNativeApp = $state(typeof window !== "undefined" ? Boolean(android()) : false);
+  let immersiveUserExited = $state(false);
+  let chromeVisible = $state(false);
+  let pageTurnDirection = $state<"next" | "prev" | null>(null);
+  let pageTurnSeq = $state(0);
+
   let touchStartX = 0;
   let touchStartY = 0;
+  let touchActive = false;
+  let touchMoved = false;
+  let touchMulti = false;
+  let touchEdgeZone = false;
+  let touchStartedInControl = false;
+  let touchLongPressed = false;
+  let lastTouchEndTs = 0;
+  let autoHideTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const EDGE_GESTURE_MARGIN_PX = 28;
+  const SWIPE_THRESHOLD_PX = 56;
+  const SWIPE_AXIS_RATIO = 1.45;
+  const TAP_MAX_MOVE_PX = 12;
+  const AUTO_HIDE_MS = 3000;
+
+  let immersiveEligible = $derived(
+    variant === "product" &&
+      mode === "printed" &&
+      (isNativeApp || viewportWidth <= 767 || viewportHeight <= 540),
+  );
+
+  let immersiveActive = $derived(immersiveEligible && !immersiveUserExited);
 
   let activePrintedFontState = $derived(
     printedRenderer === "qpc_v2_research" ? qpcFontState : dkFontState,
@@ -504,6 +535,95 @@
     }
   }
 
+  function clearAutoHideTimer() {
+    if (autoHideTimer !== undefined) {
+      clearTimeout(autoHideTimer);
+      autoHideTimer = undefined;
+    }
+  }
+
+  function hasBlockingOverlayOpen(): boolean {
+    if (selectedVerseKey !== null) return true;
+    if (typeof document === "undefined") return false;
+    if (document.querySelector("dialog[open]")) return true;
+    if (
+      document.querySelector(
+        ".site-header details[open], .mushaf-v2-product-toolbar details[open]",
+      )
+    ) {
+      return true;
+    }
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      (active.tagName === "INPUT" ||
+        active.tagName === "SELECT" ||
+        active.tagName === "TEXTAREA") &&
+      active.closest(".site-header, .mushaf-v2-product-toolbar, .mushaf-v2-immersive-bottom")
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function scheduleAutoHide() {
+    clearAutoHideTimer();
+    if (!immersiveActive || !chromeVisible) return;
+    if (hasBlockingOverlayOpen()) return;
+    autoHideTimer = setTimeout(() => {
+      autoHideTimer = undefined;
+      if (immersiveActive && chromeVisible && !hasBlockingOverlayOpen()) {
+        chromeVisible = false;
+      }
+    }, AUTO_HIDE_MS);
+  }
+
+  function toggleImmersiveMode() {
+    if (!immersiveEligible) return;
+    if (immersiveActive) {
+      immersiveUserExited = true;
+      chromeVisible = true;
+      clearAutoHideTimer();
+      announce("تم إظهار القوائم الدائمة");
+    } else {
+      immersiveUserExited = false;
+      chromeVisible = false;
+      clearAutoHideTimer();
+      announce("تم تفعيل وضع القراءة الكاملة");
+    }
+  }
+
+  function navigateStep(delta: 1 | -1, pushHistory = false) {
+    const total = navigation?.totalPages ?? 604;
+    const target = currentPage + delta;
+    if (target < 1 || target > total) return;
+    pageTurnDirection = delta > 0 ? "next" : "prev";
+    pageTurnSeq += 1;
+    void loadPage(target, { pushHistory });
+  }
+
+  $effect(() => {
+    if (typeof document === "undefined") return;
+    const active = immersiveActive;
+    const showChrome = active && chromeVisible;
+    document.documentElement.classList.toggle("mushaf-immersive", active);
+    document.documentElement.classList.toggle("mushaf-chrome-visible", showChrome);
+    if (isNativeApp) {
+      void android()?.Plugins?.FathakerDevice?.immersive?.({ enabled: active, dark });
+    }
+  });
+
+  $effect(() => {
+    void immersiveActive;
+    void chromeVisible;
+    void selectedVerseKey;
+    if (immersiveActive && chromeVisible) {
+      scheduleAutoHide();
+    } else {
+      clearAutoHideTimer();
+    }
+  });
+
   function handleKeydown(event: KeyboardEvent) {
     if (
       event.altKey ||
@@ -514,39 +634,141 @@
     ) {
       return;
     }
-    if (variant === "product" && event.key === "Escape" && selectedAyah) {
-      clearSelection();
-      return;
+    if (variant === "product" && event.key === "Escape") {
+      if (selectedAyah) {
+        clearSelection();
+        return;
+      }
+      if (immersiveActive && chromeVisible) {
+        chromeVisible = false;
+        return;
+      }
     }
     // Natural Arabic RTL keyboard navigation: ArrowLeft = Next page, ArrowRight = Previous page
     if (event.key === "ArrowLeft" && currentPage < (navigation?.totalPages ?? 604)) {
       event.preventDefault();
-      void loadPage(currentPage + 1);
+      navigateStep(1, variant === "product");
     } else if (event.key === "ArrowRight" && currentPage > 1) {
       event.preventDefault();
-      void loadPage(currentPage - 1);
+      navigateStep(-1, variant === "product");
     }
   }
 
   function handleTouchStart(event: TouchEvent) {
-    touchStartX = event.touches[0].clientX;
-    touchStartY = event.touches[0].clientY;
+    if (event.touches.length !== 1) {
+      touchMulti = true;
+      touchActive = false;
+      return;
+    }
+    const touch = event.touches[0];
+    touchStartX = touch.clientX;
+    touchStartY = touch.clientY;
+    touchActive = true;
+    touchMoved = false;
+    touchMulti = false;
+    touchLongPressed = false;
+    const vw = typeof window !== "undefined" ? window.innerWidth : 412;
+    touchEdgeZone =
+      touchStartX < EDGE_GESTURE_MARGIN_PX || touchStartX > vw - EDGE_GESTURE_MARGIN_PX;
+    touchStartedInControl =
+      event.target instanceof Element &&
+      Boolean(
+        event.target.closest(
+          "button, a, input, select, textarea, summary, dialog, .mushaf-v2-ayah-bar",
+        ),
+      );
+  }
+
+  function handleTouchMove(event: TouchEvent) {
+    if (event.touches.length !== 1) {
+      touchMulti = true;
+      touchActive = false;
+      return;
+    }
+    if (!touchActive) return;
+    const touch = event.touches[0];
+    if (
+      Math.abs(touch.clientX - touchStartX) > TAP_MAX_MOVE_PX ||
+      Math.abs(touch.clientY - touchStartY) > TAP_MAX_MOVE_PX
+    ) {
+      touchMoved = true;
+    }
+  }
+
+  function handleTouchCancel() {
+    touchActive = false;
+    touchMoved = false;
+    touchMulti = false;
+    touchLongPressed = false;
   }
 
   function handleTouchEnd(event: TouchEvent) {
-    const endX = event.changedTouches[0].clientX;
-    const endY = event.changedTouches[0].clientY;
-    const dx = touchStartX - endX;
-    const dy = endY - touchStartY;
-    if (Math.abs(dx) > 54 && Math.abs(dx) > Math.abs(dy) * 1.3) {
-      // Match approved Fathaker Mushaf swipe convention:
-      // swipe left (start > end, dx > 0) -> next page; swipe right (dx < 0) -> previous page.
-      const step = Math.sign(dx);
-      const target = currentPage + step;
-      if (target >= 1 && target <= (navigation?.totalPages ?? 604)) {
-        void loadPage(target);
+    lastTouchEndTs = Date.now();
+    if (!touchActive || touchMulti) {
+      touchActive = false;
+      touchMulti = false;
+      return;
+    }
+    touchActive = false;
+    if (touchStartedInControl || touchLongPressed) {
+      touchLongPressed = false;
+      return;
+    }
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+    const deltaX = touch.clientX - touchStartX;
+    const deltaY = touch.clientY - touchStartY;
+    const absX = Math.abs(deltaX);
+    const absY = Math.abs(deltaY);
+
+    if (!touchEdgeZone && absX >= SWIPE_THRESHOLD_PX && absX > absY * SWIPE_AXIS_RATIO) {
+      // Owner-verified RTL physical Mushaf page turn:
+      // finger LEFT -> RIGHT (deltaX > 0) advances to next page (50 -> 51);
+      // finger RIGHT -> LEFT (deltaX < 0) returns to previous page (50 -> 49).
+      navigateStep(deltaX > 0 ? 1 : -1, variant === "product");
+      return;
+    }
+
+    if (
+      immersiveActive &&
+      !touchMoved &&
+      absX <= TAP_MAX_MOVE_PX &&
+      absY <= TAP_MAX_MOVE_PX
+    ) {
+      if (selectedVerseKey !== null) {
+        clearSelection();
+      } else {
+        chromeVisible = !chromeVisible;
       }
     }
+  }
+
+  function handleStageClick(event: MouseEvent) {
+    if (!immersiveActive) return;
+    if (Date.now() - lastTouchEndTs < 650) return;
+    if (
+      event.target instanceof Element &&
+      event.target.closest(
+        ".mushaf-v2-word, .mushaf-v2-ayah-bar, button, a, input, select, textarea, summary, dialog",
+      )
+    ) {
+      return;
+    }
+    if (selectedVerseKey !== null) {
+      clearSelection();
+    } else {
+      chromeVisible = !chromeVisible;
+    }
+  }
+
+  function handleLongPressToken(token: ReaderToken) {
+    touchLongPressed = true;
+    lastTouchEndTs = Date.now();
+    void selectToken(token, true, true);
+  }
+
+  function shouldSuppressTouchClick(): boolean {
+    return immersiveActive && Date.now() - lastTouchEndTs < 650;
   }
 
   function toggleTheme() {
@@ -589,9 +811,62 @@
         void loadPage(targetPage, { focusVerseKey: targetVerse });
       }
     };
+    const syncViewport = () => {
+      if (typeof window === "undefined") return;
+      viewportWidth = window.innerWidth;
+      viewportHeight = window.innerHeight;
+      isNativeApp = Boolean(android());
+    };
+    syncViewport();
+
+    const onControlInteract = (event: Event) => {
+      if (!immersiveActive || !chromeVisible) return;
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        target.closest(
+          ".site-header, .mobile-navigation, .mushaf-v2-product-toolbar, .mushaf-v2-immersive-bottom, .mushaf-v2-ayah-bar, dialog",
+        )
+      ) {
+        scheduleAutoHide();
+      }
+    };
+
+    const onOverlayStateChange = () => {
+      if (!immersiveActive || !chromeVisible) return;
+      scheduleAutoHide();
+    };
+
+    let overlayObserver: MutationObserver | undefined;
+    if (typeof document !== "undefined" && typeof MutationObserver !== "undefined") {
+      overlayObserver = new MutationObserver(() => {
+        if (immersiveActive && chromeVisible) {
+          scheduleAutoHide();
+        }
+      });
+      overlayObserver.observe(document.body, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ["open"],
+      });
+    }
+
     if (typeof window !== "undefined") {
+      window.addEventListener("resize", syncViewport);
+      window.addEventListener("orientationchange", syncViewport);
       window.addEventListener("hashchange", onHashChange);
       window.addEventListener("popstate", onHashChange);
+    }
+    if (typeof document !== "undefined") {
+      document.addEventListener("pointerdown", onControlInteract, { passive: true, capture: true });
+      document.addEventListener("click", onControlInteract, { passive: true, capture: true });
+      document.addEventListener("input", onControlInteract, { passive: true, capture: true });
+      document.addEventListener("change", onControlInteract, { passive: true, capture: true });
+      document.addEventListener("focusin", onControlInteract, { passive: true, capture: true });
+      document.addEventListener("focusout", onOverlayStateChange, { passive: true, capture: true });
+      document.addEventListener("toggle", onOverlayStateChange, true);
+      document.addEventListener("close", onOverlayStateChange, true);
     }
 
     void (async () => {
@@ -619,10 +894,28 @@
 
     return () => {
       clearTimeout(statusTimer);
+      clearAutoHideTimer();
       themeObserver?.disconnect();
+      overlayObserver?.disconnect();
       if (typeof window !== "undefined") {
+        window.removeEventListener("resize", syncViewport);
+        window.removeEventListener("orientationchange", syncViewport);
         window.removeEventListener("hashchange", onHashChange);
         window.removeEventListener("popstate", onHashChange);
+      }
+      if (typeof document !== "undefined") {
+        document.removeEventListener("pointerdown", onControlInteract, true);
+        document.removeEventListener("click", onControlInteract, true);
+        document.removeEventListener("input", onControlInteract, true);
+        document.removeEventListener("change", onControlInteract, true);
+        document.removeEventListener("focusin", onControlInteract, true);
+        document.removeEventListener("focusout", onOverlayStateChange, true);
+        document.removeEventListener("toggle", onOverlayStateChange, true);
+        document.removeEventListener("close", onOverlayStateChange, true);
+        document.documentElement.classList.remove("mushaf-immersive", "mushaf-chrome-visible");
+      }
+      if (isNativeApp) {
+        void android()?.Plugins?.FathakerDevice?.immersive?.({ enabled: false, dark });
       }
     };
   });
@@ -633,11 +926,26 @@
 <div
   class="mushaf-v2-root"
   class:is-product={variant === "product"}
+  class:is-immersive={immersiveActive}
   data-reading-mode={mode}
+  data-immersive={immersiveActive ? "true" : "false"}
+  data-chrome-visible={!immersiveActive || chromeVisible ? "true" : "false"}
   data-theme={dark ? "dark" : "light"}
   dir="rtl"
   lang="ar"
 >
+  {#if immersiveActive && !chromeVisible}
+    <button
+      type="button"
+      class="mushaf-v2-sr-reveal"
+      data-testid="mushaf-sr-reveal"
+      onclick={() => {
+        chromeVisible = true;
+      }}
+    >
+      إظهار أدوات التنقل في المصحف
+    </button>
+  {/if}
   {#if loadError}
     <div class="mushaf-v2-font-error" role="alert">
       <h2>تعذّر تحميل بيانات المصحف</h2>
@@ -661,6 +969,9 @@
       {fontScale}
       {enableJalt}
       {dark}
+      {immersiveEligible}
+      {immersiveActive}
+      onToggleImmersive={toggleImmersiveMode}
       onGoPage={(p) => void loadPage(p, { pushHistory: variant === "product" })}
       onGoSurah={handleGoSurah}
       onGoAyah={handleGoAyah}
@@ -681,12 +992,17 @@
     />
 
     <div class="mushaf-v2-workspace" class:is-product={variant === "product"}>
+      <!-- svelte-ignore a11y_click_events_have_key_events -->
+      <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
       <div
         class="mushaf-v2-stage"
         role="region"
         aria-label="صفحة القراءة"
+        onclick={handleStageClick}
         ontouchstart={handleTouchStart}
+        ontouchmove={handleTouchMove}
         ontouchend={handleTouchEnd}
+        ontouchcancel={handleTouchCancel}
       >
         {#if pageData}
           {#if mode === "printed"}
@@ -704,7 +1020,12 @@
               {playingVerseKey}
               selectedTokenGlobalIndex={variant === "harness" ? (selectedToken?.g ?? null) : null}
               {activePhraseId}
+              {immersiveActive}
+              {pageTurnDirection}
+              {pageTurnSeq}
               onSelectToken={(tok) => void selectToken(tok, true, true)}
+              onLongPressToken={handleLongPressToken}
+              {shouldSuppressTouchClick}
               onCopyUnicode={(_txt, n) =>
                 announce(`تم نسخ ${toArabicDigits(n)} كلمة`)}
               onFallbackToFlexible={() => void changeMode("flexible")}
@@ -850,36 +1171,38 @@
     </div>
 
     {#if variant === "product"}
-      {#if productActions}
-        {@render productActions({ currentPage, currentSurahNumber, mode, selectedAyah })}
-      {/if}
-
       {#if statusMessage}
-        <p role="status" aria-live="polite" class="ds-reading-message">{statusMessage}</p>
+        <p role="status" aria-live="polite" class="ds-reading-message mushaf-v2-floating-status">{statusMessage}</p>
       {/if}
 
-      <div class="ds-page-navigation mushaf-v2-product-nav" role="navigation" aria-label="التنقل بين الصفحات">
-        <button
-          type="button"
-          class="ds-button ds-secondary ds-page-nav-btn"
-          aria-label="الصفحة السابقة"
-          disabled={currentPage <= 1}
-          onclick={() => void loadPage(currentPage - 1, { pushHistory: true })}
-        >
-          <i class="fa-chevron-right" aria-hidden="true"></i>السابقة
-        </button>
-        <span class="ds-page-counter">
-          {toArabicDigits(currentPage)} / {toArabicDigits(navigation.totalPages)}
-        </span>
-        <button
-          type="button"
-          class="ds-button ds-secondary ds-page-nav-btn"
-          aria-label="الصفحة التالية"
-          disabled={currentPage >= navigation.totalPages}
-          onclick={() => void loadPage(currentPage + 1, { pushHistory: true })}
-        >
-          التالية<i class="fa-chevron-left" aria-hidden="true"></i>
-        </button>
+      <div class="mushaf-v2-immersive-bottom">
+        {#if productActions}
+          {@render productActions({ currentPage, currentSurahNumber, mode, selectedAyah })}
+        {/if}
+
+        <div class="ds-page-navigation mushaf-v2-product-nav" role="navigation" aria-label="التنقل بين الصفحات">
+          <button
+            type="button"
+            class="ds-button ds-secondary ds-page-nav-btn"
+            aria-label="الصفحة السابقة"
+            disabled={currentPage <= 1}
+            onclick={() => navigateStep(-1, true)}
+          >
+            <i class="fa-chevron-right" aria-hidden="true"></i>السابقة
+          </button>
+          <span class="ds-page-counter">
+            {toArabicDigits(currentPage)} / {toArabicDigits(navigation.totalPages)}
+          </span>
+          <button
+            type="button"
+            class="ds-button ds-secondary ds-page-nav-btn"
+            aria-label="الصفحة التالية"
+            disabled={currentPage >= navigation.totalPages}
+            onclick={() => navigateStep(1, true)}
+          >
+            التالية<i class="fa-chevron-left" aria-hidden="true"></i>
+          </button>
+        </div>
       </div>
     {:else}
       <div class="mushaf-v2-status-bar" role="status" aria-live="polite">

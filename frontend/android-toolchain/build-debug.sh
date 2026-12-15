@@ -18,7 +18,16 @@ if [ "${FATHAKER_ALLOW_REMOTE_CONTENT:-0}" != "1" ]; then
     exit 1
   fi
 fi
-mkdir -p "$builder/home" "$builder/gradle"
+mkdir -p "$builder/home/.android" "$builder/gradle"
+chmod 700 "$builder/home/.android"
+if [ -n "${FATHAKER_DEBUG_KEYSTORE:-}" ]; then
+  if [ ! -f "$FATHAKER_DEBUG_KEYSTORE" ]; then
+    echo "Pinned debug keystore not found: $FATHAKER_DEBUG_KEYSTORE" >&2
+    exit 1
+  fi
+  cp -p "$FATHAKER_DEBUG_KEYSTORE" "$builder/home/.android/debug.keystore"
+  chmod 600 "$builder/home/.android/debug.keystore"
+fi
 if [ "${FATHAKER_PRIME_GRADLE_CACHE:-0}" != "1" ]; then
   test -d "$builder/gradle/caches/modules-2"
 fi
@@ -49,4 +58,18 @@ fi
   ubuntu:24.04 sh -ec "node node_modules/@capacitor/cli/bin/capacitor sync android
     cd android
     gradle ${gradle_flags[*]}"
-sha256sum "$stage/android/app/build/outputs/apk/debug/app-debug.apk"
+apk="$stage/android/app/build/outputs/apk/debug/app-debug.apk"
+apksigner_bin=$(find "$FATHAKER_SDK/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n 1 || true)
+if [ -n "$apksigner_bin" ] && [ -x "$apksigner_bin" ]; then
+  cert_info=$(JAVA_HOME="$FATHAKER_JDK" "$apksigner_bin" verify --print-certs "$apk")
+  actual_sha256=$(printf '%s\n' "$cert_info" | awk '/Signer #1 certificate SHA-256 digest:/ {print tolower($NF)}')
+  echo "APK_SIGNING_CERT_SHA256=$actual_sha256"
+  if [ -n "${FATHAKER_EXPECTED_SIGNING_SHA256:-}" ]; then
+    expected_sha256=$(printf '%s' "$FATHAKER_EXPECTED_SIGNING_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+    if [ "$actual_sha256" != "$expected_sha256" ]; then
+      echo "Signing certificate mismatch! expected=$expected_sha256 actual=$actual_sha256" >&2
+      exit 1
+    fi
+  fi
+fi
+sha256sum "$apk"

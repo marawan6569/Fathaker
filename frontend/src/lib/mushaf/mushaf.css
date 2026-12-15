@@ -1197,3 +1197,310 @@ dialog.mushaf-v2-dialog::backdrop {
     padding-inline: 10px;
   }
 }
+
+/* Accessible focus-only reveal button for immersive keyboard / screen-reader navigation */
+.mushaf-v2-sr-reveal {
+  position: fixed;
+  top: -120px;
+  inset-inline-start: 50%;
+  transform: translateX(50%);
+  z-index: 45;
+  min-height: 44px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  border: 2px solid var(--mushaf-primary);
+  background: var(--mushaf-surface);
+  color: var(--mushaf-ink);
+  font-family: var(--font-ui, sans-serif);
+  font-size: 13.5px;
+  font-weight: 700;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.22);
+}
+.mushaf-v2-sr-reveal:focus-visible {
+  top: max(10px, env(safe-area-inset-top));
+  outline: 2px solid var(--color-focus, var(--mushaf-primary));
+  outline-offset: 2px;
+}
+
+/* Immersive toggle chip */
+.mushaf-v2-immersive-toggle {
+  flex: 0 0 auto;
+  min-height: 40px;
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.mushaf-v2-immersive-toggle.active {
+  border-color: var(--mushaf-primary);
+  color: var(--mushaf-primary);
+}
+
+/* Direction-matched RTL physical Mushaf page-turn transitions
+ * Next page (finger LEFT -> RIGHT): new page slides in smoothly from the left (-22px -> 0)
+ * Prev page (finger RIGHT -> LEFT): new page slides in smoothly from the right (+22px -> 0) */
+@keyframes mushafTurnNext0 {
+  from { opacity: 0.72; transform: translateX(-22px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes mushafTurnNext1 {
+  from { opacity: 0.72; transform: translateX(-22px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes mushafTurnPrev0 {
+  from { opacity: 0.72; transform: translateX(22px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+@keyframes mushafTurnPrev1 {
+  from { opacity: 0.72; transform: translateX(22px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+.mushaf-v2-turn-next-0 {
+  animation: mushafTurnNext0 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.mushaf-v2-turn-next-1 {
+  animation: mushafTurnNext1 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.mushaf-v2-turn-prev-0 {
+  animation: mushafTurnPrev0 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.mushaf-v2-turn-prev-1 {
+  animation: mushafTurnPrev1 190ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* =====================================================================
+ * Immersive Printed Mushaf Mode (Smartphone / Native Android)
+ * Maximizes usable Quran reading viewport with zero-reflow overlays.
+ * ===================================================================== */
+html.mushaf-immersive .mushaf-intro-wrap {
+  display: none !important;
+}
+
+html.mushaf-immersive .mushaf-product-wrapper {
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+html.mushaf-immersive .mushaf-product-page {
+  max-width: none !important;
+  width: 100% !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+
+html.mushaf-immersive .mushaf-v2-root.is-product {
+  max-width: none;
+  width: 100%;
+  padding: 0;
+  margin: 0;
+}
+
+html.mushaf-immersive .mushaf-v2-workspace.is-product {
+  gap: 0;
+}
+
+html.mushaf-immersive .mushaf-v2-sheet {
+  max-width: none;
+  width: 100%;
+  min-height: 100vh;
+  min-height: 100dvh;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  margin: 0;
+  padding: max(8px, env(safe-area-inset-top)) 8px max(8px, env(safe-area-inset-bottom));
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  box-sizing: border-box;
+  -webkit-touch-callout: none;
+}
+
+html.mushaf-immersive .mushaf-v2-page-meta {
+  padding-bottom: 4px;
+  margin-bottom: 4px;
+  font-size: 11.5px;
+  flex: 0 0 auto;
+}
+
+html.mushaf-immersive .mushaf-v2-surah-lig {
+  font-size: 19px;
+}
+
+html.mushaf-immersive .mushaf-v2-juz-lig {
+  font-size: 18px;
+}
+
+html.mushaf-immersive .mushaf-v2-lines {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-evenly;
+  gap: 0;
+}
+
+html.mushaf-immersive .mushaf-v2-opening .mushaf-v2-lines {
+  justify-content: center;
+  gap: 10px;
+}
+
+html.mushaf-immersive .mushaf-v2-line-ayah {
+  font-size: clamp(18px, 5.35vw, 25px);
+  line-height: 1.92;
+}
+
+html.mushaf-immersive .mushaf-v2-line-basmallah {
+  font-size: clamp(19px, 5.6vw, 28px);
+  line-height: 1.65;
+}
+
+html.mushaf-immersive .mushaf-v2-page-footer {
+  margin-top: 4px;
+  padding-top: 4px;
+  flex: 0 0 auto;
+}
+
+html.mushaf-immersive .mushaf-v2-footer-page-num {
+  font-size: 13.5px;
+  padding: 1px 10px;
+}
+
+@media (max-height: 680px) {
+  html.mushaf-immersive .mushaf-v2-line-ayah {
+    line-height: 1.76;
+  }
+  html.mushaf-immersive .mushaf-v2-page-meta {
+    padding-bottom: 3px;
+    margin-bottom: 2px;
+  }
+  html.mushaf-immersive .mushaf-v2-page-footer {
+    margin-top: 2px;
+    padding-top: 3px;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 540px) {
+  html.mushaf-immersive .mushaf-v2-root.is-product .mushaf-v2-sheet,
+  html.mushaf-immersive .mushaf-v2-sheet {
+    max-width: min(100%, 660px);
+    margin-inline: auto;
+    padding: max(8px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-left))
+      max(12px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-right));
+  }
+  html.mushaf-immersive .mushaf-v2-lines {
+    justify-content: flex-start;
+    gap: 4px;
+  }
+  html.mushaf-immersive .mushaf-v2-line-ayah {
+    font-size: clamp(19px, 3.6vw, 25px);
+    line-height: 1.98;
+  }
+}
+
+/* Zero-reflow floating reader toolbar overlay */
+html.mushaf-immersive .mushaf-v2-product-toolbar {
+  position: fixed;
+  top: calc(62px + env(safe-area-inset-top));
+  inset-inline: 8px;
+  z-index: 33;
+  margin: 0;
+  padding: 6px 8px;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: center;
+  background: var(--mushaf-surface);
+  border: 1px solid var(--mushaf-border);
+  border-radius: 14px;
+  box-shadow: 0 8px 24px rgba(15, 42, 36, 0.16);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-14px);
+  transition: opacity 180ms ease, transform 200ms ease;
+}
+
+html.mushaf-immersive.mushaf-chrome-visible .mushaf-v2-product-toolbar {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+/* Zero-reflow floating bottom actions & page navigation overlay */
+html.mushaf-immersive .mushaf-v2-immersive-bottom {
+  position: fixed;
+  bottom: calc(66px + env(safe-area-inset-bottom));
+  inset-inline: 8px;
+  z-index: 32;
+  padding: 8px 10px;
+  background: var(--mushaf-surface);
+  border: 1px solid var(--mushaf-border);
+  border-radius: 14px;
+  box-shadow: 0 -4px 20px rgba(15, 42, 36, 0.14);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(18px);
+  transition: opacity 180ms ease, transform 200ms ease;
+}
+
+html.mushaf-immersive.has-player .mushaf-v2-immersive-bottom {
+  bottom: calc(136px + env(safe-area-inset-bottom));
+}
+
+html.mushaf-immersive.mushaf-chrome-visible .mushaf-v2-immersive-bottom {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+
+html.mushaf-immersive .mushaf-v2-immersive-bottom .mushaf-v2-actions-bar {
+  margin-top: 0;
+  margin-bottom: 8px;
+}
+
+html.mushaf-immersive .mushaf-v2-immersive-bottom .mushaf-v2-product-nav {
+  margin-top: 0;
+}
+
+/* Zero-reflow floating Ayah Action Bar overlay */
+html.mushaf-immersive .mushaf-v2-ayah-bar {
+  position: fixed;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  inset-inline: 10px;
+  z-index: 36;
+  margin: 0 auto;
+  max-width: 560px;
+  box-shadow: 0 10px 30px rgba(15, 42, 36, 0.24);
+}
+
+html.mushaf-immersive.mushaf-chrome-visible .mushaf-v2-ayah-bar {
+  bottom: calc(70px + env(safe-area-inset-bottom));
+}
+
+/* Zero-reflow floating status toast */
+html.mushaf-immersive .mushaf-v2-floating-status,
+html.mushaf-immersive .mushaf-product-page > .ds-reading-message {
+  position: fixed;
+  top: calc(12px + env(safe-area-inset-top));
+  inset-inline: 16px;
+  z-index: 38;
+  margin: 0 auto;
+  max-width: 440px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: var(--mushaf-surface);
+  border: 1px solid var(--mushaf-border);
+  box-shadow: 0 6px 20px rgba(15, 42, 36, 0.16);
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mushaf-v2-turn-next-0,
+  .mushaf-v2-turn-next-1,
+  .mushaf-v2-turn-prev-0,
+  .mushaf-v2-turn-prev-1 {
+    animation: none !important;
+  }
+  html.mushaf-immersive .mushaf-v2-product-toolbar,
+  html.mushaf-immersive .mushaf-v2-immersive-bottom {
+    transition: none !important;
+    transform: none !important;
+  }
+}

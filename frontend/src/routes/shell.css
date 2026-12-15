@@ -523,3 +523,71 @@ html.native-app.ime-open.has-player body {
 html.native-app .mobile-navigation.native {width:100%; min-width:0; max-width:100vw; right:0; left:0}
 .mobile-navigation.native .brand-nav-link {padding-inline:2px}
 html.native-app .home-tools a,html.native-app .station-links a { min-width:0; }
+
+/* Immersive Printed Mushaf — zero-reflow global chrome overlays */
+html.mushaf-immersive body,
+html.mushaf-immersive body:has(#bottom-player),
+html.mushaf-immersive.has-player body,
+html.native-app.mushaf-immersive body,
+html.native-app.mushaf-immersive body:has(#bottom-player),
+html.native-app.mushaf-immersive.has-player body {
+  padding-bottom: 0 !important;
+  background: var(--mushaf-paper, var(--color-surface));
+}
+html.mushaf-immersive .footer {
+  display: none;
+}
+html.mushaf-immersive .site-header {
+  position: fixed;
+  top: 0;
+  inset-inline: 0;
+  z-index: 35;
+  width: 100%;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-100%);
+  transition: opacity 180ms ease, transform 200ms ease;
+}
+html.mushaf-immersive.mushaf-chrome-visible .site-header {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+html.mushaf-immersive .mobile-navigation {
+  position: fixed;
+  bottom: 0;
+  inset-inline: 0;
+  z-index: 35;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(100%);
+  transition: opacity 180ms ease, transform 200ms ease;
+}
+html.mushaf-immersive.mushaf-chrome-visible .mobile-navigation {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+}
+html.mushaf-immersive #bottom-player {
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(120%);
+  transition: opacity 180ms ease, transform 200ms ease;
+}
+html.mushaf-immersive.mushaf-chrome-visible #bottom-player {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(0);
+  z-index: 34;
+}
+html.mushaf-immersive .library-notice {
+  display: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  html.mushaf-immersive .site-header,
+  html.mushaf-immersive .mobile-navigation,
+  html.mushaf-immersive #bottom-player {
+    transition: none !important;
+    transform: none !important;
+  }
+}
