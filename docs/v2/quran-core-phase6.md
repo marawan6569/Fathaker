@@ -215,7 +215,7 @@ Per owner clarification, the development schema-v1 SPA has never been publicly r
    - Missing/corrupted derived `indexes` rebuild locally **offline with 0 network requests**.
    - `verifyAndRepair()` surgically re-downloads ONLY corrupted/missing packs, fonts, or SW shell entries (`sw.js` `"verify"` & SHA-256-checking `"repair"`), and supports safe offline rollback to an intact `previousReleaseId` when active release is damaged offline.
 9. **App-shell & content-release compatibility (`integrity.ts`, `installer.ts`, `build-v2-product.mjs`):** Enforces both `minAppSchemaVersion`/`maxAppSchemaVersion` AND `SUPPORTED_READER_CONTRACTS` (`"fathaker-v2.0"`), embeds `appSchemaVersion` / `readerContractVersion` in `sw.js` (`"meta"` query), and observes `reg.waiting` (`shellUpdateWaiting`) without forced `skipWaiting()`.
-10. **Real browser termination & offline recovery qualification (`frontend/tests/v2-phase6b-reliability.mjs`):** All **10 / 10 real-Chromium gates PASS** against the real integrated V2 product (`analysis/phase6b_reliability_qualification.json`):
+10. **Real browser termination & offline recovery qualification (`frontend/tests/v2-phase6b-reliability.mjs`):** All **14 / 14 real-Chromium gates PASS** against the real integrated V2 product (`analysis/phase6b_reliability_qualification.json`):
     - Gate 1 (Atomic install, zero stray v1 DB, production `main` 3-key `localStorage` fallback): **PASS**
     - Gate 2 (2-stage mid-font + mid-pack network drop & resume reusing 5/10 packs / `3,190,137 B`): **PASS**
     - Gate 3 (`R1 → R2` reusing 8/10 packs + 100% offline UI rollback `R2 → R1` with all user data intact): **PASS**
@@ -225,16 +225,28 @@ Per owner clarification, the development schema-v1 SPA has never been publicly r
     - Gate 7 (7a offline index rebuild, 7b same-size font bit-flip SHA-256 repair, 7c IDB pack corruption repair, 7d SW shell tamper repair, 7e offline damaged-active fallback rollback): **PASS**
     - Gate 8 (SW `meta`, `minAppSchemaVersion: 99` & `readerContractVersion: "fathaker-v99.0"` clean rejection): **PASS**
     - Gate 9 (Real POSIX `SIGKILL` mid-initial-install → 5/10 packs reused → dead-server offline Mushaf boot in `287.9 ms`): **PASS**
-    - Gate 10 (Real POSIX `SIGKILL` mid-update `R1 → R2` + dead server → intact `R1` offline boot in `334.13 ms` with 100% user data preserved → server restart resumes `R2` reusing 9/10 packs, downloading only 1 pack): **PASS**
+    - Gate 10 (Real POSIX `SIGKILL` mid-update `R1 → R2` + dead server → intact `R1` offline boot in `325.85 ms` with 100% user data preserved → server restart resumes `R2` reusing 9/10 packs, downloading only 1 pack): **PASS**
+    - Gate 11 (Pre-closure — Stored Quran content integrity: single-diacritic schema-valid same-byte-length mutation `بِسۡمِ → بَسۡمِ` in `quran-script-qpc-hafs` caught via deterministic canonical JSON SHA-256 [`9/9` packs byte-exact to publisher `decodedSha256`] & surgically repaired with `9/10` packs reused, restoring canonical `بِسۡمِ`): **PASS**
+    - Gate 12 (Pre-closure — Concurrent multi-tab personal writes via single-tx atomic `mutatePersonal()` merge without loss; deleted favorite ayah, deleted bookmark, removed liked station, and cleared reading position are NEVER resurrected by production `localStorage` on reload): **PASS**
+    - Gate 13 (Pre-closure — Cache Storage asset lifecycle GC: `R1-otf` `DigitalKhattV2.otf` preserved while leased by Tab A [`5` assets] and reclaimed from Cache Storage once Tab A closes [`deletedAssets: 1`], keeping all `4` active/rollback WOFF2 assets intact): **PASS**
+    - Gate 14 (Pre-closure — Fallback IndexedDB lock fencing: expired holder `stale-owner-A` rejected atomically with `InstallerLockLostError` on BOTH fenced `commitActiveRelease()` and fenced `gcUnreferencedPacks()` leaving `activeReleaseId` and orphan pack/Cache asset untouched, while active owner `active-owner-B` succeeds): **PASS**
 
-### 3. Regression & Compatibility Verification (Post-Phase 6B)
+### 3. Qualification Methodology & Transparency Classification
+
+| Category | Exercised In Phase 6B | Explicit Boundary |
+|---|---|---|
+| **Real OS / Browser Process Tests** | Real persistent Chromium PIDs killed with POSIX `SIGKILL` during incomplete initial install (Gate 9) and mid-update `R1→R2` (Gate 10) + stopped HTTP server; real IndexedDB strict-durability transactions, Cache Storage, Service Worker `sw.js`, `BroadcastChannel`, Web Locks | Desktop Linux Chromium (Playwright) over loopback `127.0.0.1` |
+| **Controlled Fault Injection / Simulated Conditions** | Stubbed `navigator.storage.estimate()` quota pressure & orphan reclamation (Gate 6); Playwright `context.route` mid-font/mid-pack drops (Gate 2); programmatic font bit-flip, IDB schema-valid Quran diacritic mutation, IDB schema corruption, SW shell tamper (Gates 7 & 11); `navigator.locks = undefined` override & short-TTL expired IDB lock fencing (Gates 5 & 14); synthetic `R3` & incompatible manifests (Gates 4 & 8); controlled loopback `/tone.wav` player continuity (Phase 6A Gate 6) | Deterministically verifies real recovery paths without filling host workstation disk |
+| **Explicitly Unrun / Deferred (NOT Claimed Passed)** | Real OS-level browser storage eviction under physical disk exhaustion; real external third-party Quran audio streaming (**DEFERRED BY OWNER** until Dedicated Fathaker Recitation System); physical Android/iOS OS eviction, Capacitor WebView & live screen readers (Phase 6D); detached Ed25519 manifest signing & PG DB-level immutability (Phase 6C) | Tracked explicitly in Phase 6C/6D & Future Development |
+
+### 4. Regression & Compatibility Verification (Post-Phase 6B Pre-Closure)
 
 - `npm run check`: **PASS** (`0` errors, `0` warnings)
-- `npm test` (with full-corpus 604p / 83,668 tokens / 296 text oracles / 604 page oracles / 43 historical page scenarios / unified Uthmani+Imla'i / diacritic-aware highlighting / Phase 6B contract checks): **20 / 20 PASS**
+- `npm test` (with full-corpus 604p / 83,668 tokens / 296 text oracles / 604 page oracles / 43 historical page scenarios / unified Uthmani+Imla'i / diacritic-aware highlighting / Phase 6B contract, schema & canonical SHA-256 mutation checks): **20 / 20 PASS**
 - `npm run build` (neutral v1): **PASS**
 - `npm run test:pwa` & `WEB_LOCKS=1 npm run test:pwa`: **PASS**
 - `tests/v2-public-failclosed.mjs`: **PASS** (hard rejection in `production` mode)
-- `tests/v2-product-integration.mjs` on `http://127.0.0.1:4200/`: **7 / 7 PASS** (offline reload `91.6 ms`, `0` overflow, controlled `/tone.wav` audio continuity; real external Quran audio remains **DEFERRED BY OWNER**)
+- `tests/v2-product-integration.mjs` on `http://127.0.0.1:4200/`: **7 / 7 PASS** (offline reload `79.2 ms`, `0` overflow, controlled `/tone.wav` audio continuity; real external Quran audio remains **DEFERRED BY OWNER**)
 - Backend Django suite: **REUSED (Phase 5)** (`0` backend files modified)
 
-Interactive Phase 6B section & captures live at `http://127.0.0.1:4195/#p6b` (`http://127.0.0.1:4200/` updated with Phase 6B build). **Awaiting owner review before pushing or starting Phase 6C.**
+Interactive Phase 6B section, transparency matrix & captures live at `http://127.0.0.1:4195/#p6b` (`http://127.0.0.1:4200/` updated with pre-closure verified Phase 6B build). **Awaiting owner acceptance before pushing or starting Phase 6C.**
