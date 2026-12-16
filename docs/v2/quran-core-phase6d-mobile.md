@@ -1,10 +1,10 @@
 # Fathaker V2 — Phase 6D: Mobile & Platform Qualification
 
-**Status:** **OWNER REVIEW READY — LOCAL CHECKPOINT ON `v2`** (NOT pushed, NOT merged into `main`, NOT publicly deployed; Physical Android Samsung Galaxy S24 Ultra & iOS tests remain explicitly **UNRUN** pending owner physical testing / macOS+Xcode availability).
+**Status:** **OWNER ACCEPTED — CLOSED (Implemented Android Scope, Checkpointed on `origin/v2`)** (`main` [`fc5c3b3aba3b5133faa396701731f66426c08c0b`] untouched; NOT merged into `main`; NOT publicly deployed; Phase 6E **READY — NOT STARTED**; planned new search feature awaiting separate owner instructions). The owner tested **`versionCode 5`** (`Fathaker-v2-phase6d-vc5-debug.apk`) on a physical **Samsung Galaxy S24 Ultra** and accepted the complete Android acceptance checklist (immersive Mushaf reading, reversed RTL page turns, action-panel mutual exclusion, radio navigation, reading-position persistence, Search restoration, in-place APK updates, and Android Back button/gesture behavior). Physical iOS/Xcode qualification, live TalkBack accessibility testing, and all other independent release gates remain explicitly **UNRUN / PENDING / DEFERRED** (never claimed passed).
 
-- **Verified Baseline (`v2` / `origin/v2`):** `e9b86584499d9c9643244b993ec44988b39b5cdc` (Phase 6C Closed)
+- **Phase 6C Starting Baseline (`origin/v2`):** `e9b86584499d9c9643244b993ec44988b39b5cdc` (Phase 6C Closed)
 - **Protected Production `main`:** `fc5c3b3aba3b5133faa396701731f66426c08c0b` (untouched)
-- **Private Debug APK (Strategy A — Bundled Signed Core, `versionCode 5` Android Back Navigation Fix):** `~/fathaker-quran-core-discovery-private/phase6d_scratch/Fathaker-v2-phase6d-vc5-debug.apk`
+- **Final Owner-Accepted Private Debug APK (Strategy A — Bundled Signed Core, `versionCode 5`):** `~/fathaker-quran-core-discovery-private/phase6d_scratch/Fathaker-v2-phase6d-vc5-debug.apk`
   - **Application ID:** `com.fathaker.app` (provisional)
   - **Version:** `versionCode 5`, `versionName "2.0.0-dev.4"` (in-place upgrade verified over `versionCode 4`)
   - **Size:** `20,261,499` bytes (`19.32 MiB`)
@@ -213,26 +213,26 @@ Audited and hardened `PlaybackService.java`, `FathakerAudio.java`, `PlaybackArtw
 
 ## 7. Performance & Accessibility Summary (Emulator vs. Physical Distinction)
 
-> **Important Distinction:** All metrics below were measured on the headless x86_64 Android API 31 emulator (`emulator-5594`, SwiftShader software GPU, WebView 91). Physical Samsung Galaxy S24 Ultra (Snapdragon 8 Gen 3, hardware GPU, modern WebView 130+) performance, battery drain, and live TalkBack speech output remain **UNRUN** until owner physical testing.
+> **Important Distinction:** All numeric latency, memory (PSS), and storage measurements below were collected on the headless x86_64 Android API 31 emulator (`emulator-5594`, SwiftShader software GPU, WebView 91). On the physical **Samsung Galaxy S24 Ultra**, the owner functionally tested and accepted **`versionCode 5`** (`Fathaker-v2-phase6d-vc5-debug.apk`) across the complete Android acceptance checklist, while quantitative physical device profiling (ms/PSS/battery drain) and **live TalkBack accessibility testing** remain explicitly **UNRUN** and are not claimed passed.
 
-| Metric | Emulator Measured Value (`emulator-5594`, API 31) | Physical Device (S24 Ultra) |
+| Metric | Emulator Measured Value (`emulator-5594`, API 31) | Physical Device (Galaxy S24 Ultra, `vc5`) |
 |---|---|---|
-| Debug APK Size (Strategy A) | `20,251,626` B (`19.31 MiB`) | Same APK |
-| Installed Storage (APK + IDB + Cache) | `29.15 MiB` (`19.31 MiB` + `9.84 MiB`) | UNRUN |
-| Cold Launch (`am start -W`, steady state) | `626–706 ms` (first launch `967 ms`) | UNRUN |
-| Warm Launch (`am start -W`) | `68 ms` | UNRUN |
-| First-Launch Offline Bootstrap (Ed25519 + SHA-256 + Index + Activate) | `1,566.6 ms` installer (`6,801 ms` cold wall) | UNRUN |
-| Mushaf Page Navigation (Live UI) | P50 **`85.3 ms`**, P95 **`106.5 ms`** (604-page provider sweep `183.4 ms`) | UNRUN |
-| Offline Quran Search Latency | Cold worker `486.8 ms` (`الرحمن`); warm `48.4–66.0 ms` (`بسم الله الرحمن الرحيم`, `الْحَمْدُ`, `الم`, `الله`) | UNRUN |
+| Debug APK Size (Strategy A, `vc5`) | `20,261,499` B (`19.32 MiB`) | Same APK (`OWNER ACCEPTED`) |
+| Installed Storage (APK + IDB + Cache) | `29.15 MiB` (`19.31 MiB` + `9.84 MiB` measured on `vc2`) | Qualitative install/upgrade PASS; exact bytes UNRUN |
+| Cold Launch (`am start -W`, steady state) | `626–706 ms` (first launch `967 ms`) | Functional PASS; exact ms UNRUN |
+| Warm Launch (`am start -W`) | `68 ms` | Functional PASS; exact ms UNRUN |
+| First-Launch Offline Bootstrap (Ed25519 + SHA-256 + Index + Activate) | `1,566.6 ms` installer (`6,801 ms` cold wall) | Functional PASS; exact ms UNRUN |
+| Mushaf Page Navigation (Live UI) | P50 **`85.3 ms`**, P95 **`106.5 ms`** (604-page provider sweep `183.4 ms`) | Immersive & RTL swipe **OWNER ACCEPTED**; exact ms UNRUN |
+| Offline Quran Search Latency | Cold worker `486.8 ms` (`الرحمن`); warm `48.4–66.0 ms` (`بسم الله الرحمن الرحيم`, `الْحَمْدُ`, `الم`, `الله`) | Search & Back snapshot restore **OWNER ACCEPTED**; exact ms UNRUN |
 | Memory (PSS) | Mushaf `106.46 MiB` · Background Media3 `116.42 MiB` · Idle `104.97 MiB` | UNRUN |
-| Battery / WiFi Stats | `0` network bytes during offline reading & local playback (`dumpsys batterystats`) | UNRUN (requires real battery drain run) |
-| Accessibility (AX Tree / Labels / Scaling) | `0` unlabeled controls (5 routes); `54` Arabic AX nodes; `0` overflow at `font_scale=1.3`; `1` compact `34x32` page-number input on Mushaf + radio title links inside full-card clickable wrappers noted | Live TalkBack speech & gesture audit **UNRUN** |
+| Battery / WiFi Stats | `0` network bytes during offline reading & local playback (`dumpsys batterystats`) | UNRUN (requires dedicated battery drain run) |
+| Accessibility (AX Tree / Labels / Scaling) | `0` unlabeled controls (5 routes); `54` Arabic AX nodes; `0` overflow at `font_scale=1.3`; `1` compact `34x32` page-number input on Mushaf + radio title links inside full-card clickable wrappers noted | **Live TalkBack accessibility testing UNRUN / PENDING** |
 
 ---
 
-## 8. Physical Owner Testing (Samsung Galaxy S24 Ultra)
+## 8. Physical Owner Testing & Acceptance (Samsung Galaxy S24 Ultra)
 
-See **[docs/v2/android-acceptance.md](android-acceptance.md)** for the complete step-by-step installation commands, `adb` log collection, troubleshooting guide, and owner acceptance checklist.
+See **[docs/v2/android-acceptance.md](android-acceptance.md)** for the complete installation commands, `adb` log collection, troubleshooting guide, and finalized owner acceptance checklist.
 
 - **Local APK Path:** `/home/marwanmohamed/fathaker-quran-core-discovery-private/phase6d_scratch/Fathaker-v2-phase6d-vc5-debug.apk`
 - **SHA-256:** `80d2be542c34d3bf496e08298a39edcf5e4df52fa9ae6bcbe71aa92afcd12634`
@@ -240,7 +240,16 @@ See **[docs/v2/android-acceptance.md](android-acceptance.md)** for the complete 
 - **Size:** `20,261,499` bytes (`19.32 MiB`)
 - **Application ID & Version:** `com.fathaker.app` · `versionCode 5` · `versionName "2.0.0-dev.4"`
 - **Local Server / `adb reverse` Requirement:** **NONE required** for Strategy A (the signed core Quran library and 163 radio station assets are bundled inside the APK and verified locally at `https://localhost/content-v2/`). Optional `adb reverse tcp:4200 tcp:4200` is needed only if inspecting the web preview in mobile Chrome.
-- **Physical Acceptance Status:** **PENDING OWNER TESTING** (not declared passed prior to owner test on S24 Ultra).
+- **Physical Acceptance Status (Implemented Android Scope):** **OWNER ACCEPTED — CLOSED** on Samsung Galaxy S24 Ultra (`versionCode 5`), confirming:
+  - Immersive printed Mushaf reading (`+24.4%` font size, zero-reflow tap overlays, auto-hide, native system-bar hiding & restoration)
+  - Reversed RTL physical Mushaf page turns (`LEFT -> RIGHT` next, `RIGHT -> LEFT` prev)
+  - Action-panel mutual exclusion (no overlapping Surah/Ayah panels)
+  - Radio navigation and persistent playback
+  - Reading-position persistence across routes and upgrades
+  - Search state restoration on Back
+  - In-place APK upgrade (`vc4 -> vc5`) using the preserved pinned debug signing identity without data loss
+  - Complete 5-level Android Back button and Android gesture Back behavior (never turning Mushaf pages)
+- **Live TalkBack Accessibility Audit:** Explicitly retained as an **UNRUN / PENDING** independent gate (not claimed passed).
 
 ---
 
@@ -261,12 +270,15 @@ Inspected on Linux workstation (`Linux 6.8.0`, `xcodebuild`/`xcrun` **UNAVAILABL
 
 ---
 
-## 10. Open Independent Public-Release Gates (Unchanged)
+## 10. Open Independent Release Gates (Explicitly Retained — NOT Waived)
 
-Phase 6D does **NOT** waive any independent public-release gate:
-1. **Live Neon PostgreSQL 18.7 (`fathaker_db`)** role provisioning, secret rotation, migration, and `check_pg_runtime_security` preflight — **PENDING**.
-2. **Production Ed25519 signing key ceremony** (`PRODUCTION_TRUST_ROOTS = []`, fail-closed) — **PENDING**.
-3. **Content rights & licensing clearance** (11 QUL `licence: null` datasets, Digital Khatt `OFL.txt`, Uthmanic Hafs KFGQPC terms) — **PENDING**.
-4. **Mutashabihat scholarly approval** (`0 / 814` phrases approved) — **PENDING**.
-5. **Physical Android (Galaxy S24 Ultra) & iOS (macOS/Xcode + physical iPhone) qualification**, live TalkBack/VoiceOver audits, and store signing — **PENDING**.
-6. **Real external Quran audio** — **DEFERRED BY OWNER** until the Dedicated Fathaker Recitation System.
+Closing Phase 6D for the implemented Android scope does **NOT** waive or claim pass on any independent release gate:
+1. **Physical iOS and Xcode qualification** (macOS/Xcode build, WKWebView, CoreText shaping, Swift `AVAudioSession`/MediaPlayer background audio, physical iPhone testing) — **UNRUN**.
+2. **Live TalkBack accessibility testing** (live TalkBack speech, touch exploration, and gesture verification on physical Android hardware; VoiceOver on iOS) — **UNRUN / PENDING**.
+3. **Production mobile content-update channel** (production HTTPS signed content-update hosting/origin policy and OTA delivery verification) — **PENDING**.
+4. **Production / store signing** (Google Play App Signing / release keystore and Apple distribution signing; release Gradle variant remains disabled) — **PENDING**.
+5. **Live Neon PostgreSQL 18.7 (`fathaker_db`)** role provisioning, secret rotation, migration, and `check_pg_runtime_security` preflight — **PENDING**.
+6. **Production Ed25519 signing keys** (offline production key ceremony; `PRODUCTION_TRUST_ROOTS = []`, fail-closed) — **PENDING**.
+7. **Content rights and licensing clearance** (11 QUL `licence: null` datasets, Digital Khatt `OFL.txt`, Uthmanic Hafs KFGQPC terms) — **PENDING**.
+8. **Mutashabihat scholarly approval** (`0 / 814` phrases approved) — **PENDING**.
+9. **Real external Quran Ayah audio verification** — **DEFERRED BY OWNER** until the Dedicated Fathaker Recitation System.
