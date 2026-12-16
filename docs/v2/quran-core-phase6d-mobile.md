@@ -4,12 +4,12 @@
 
 - **Verified Baseline (`v2` / `origin/v2`):** `e9b86584499d9c9643244b993ec44988b39b5cdc` (Phase 6C Closed)
 - **Protected Production `main`:** `fc5c3b3aba3b5133faa396701731f66426c08c0b` (untouched)
-- **Private Debug APK (Strategy A — Bundled Signed Core, `versionCode 4` Physical-Device Bug Fix):** `~/fathaker-quran-core-discovery-private/phase6d_scratch/Fathaker-v2-phase6d-vc4-debug.apk`
+- **Private Debug APK (Strategy A — Bundled Signed Core, `versionCode 5` Android Back Navigation Fix):** `~/fathaker-quran-core-discovery-private/phase6d_scratch/Fathaker-v2-phase6d-vc5-debug.apk`
   - **Application ID:** `com.fathaker.app` (provisional)
-  - **Version:** `versionCode 4`, `versionName "2.0.0-dev.3"` (in-place upgrade verified over `versionCode 3`)
-  - **Size:** `20,257,522` bytes (`19.32 MiB`)
-  - **APK SHA-256:** `59a7168e7987bd0e4fa3b58b27b5eb3841cec65eb189bf36a646e246b67dc36c` (bit-for-bit reproducible offline rebuild verified across two clean builds; `0` private keys / `0` excluded fonts)
-  - **APK Signing Certificate Fingerprint (`apksigner` verified — preserved from installed `versionCode 2` / `versionCode 3` APKs):**
+  - **Version:** `versionCode 5`, `versionName "2.0.0-dev.4"` (in-place upgrade verified over `versionCode 4`)
+  - **Size:** `20,261,499` bytes (`19.32 MiB`)
+  - **APK SHA-256:** `80d2be542c34d3bf496e08298a39edcf5e4df52fa9ae6bcbe71aa92afcd12634` (bit-for-bit reproducible offline rebuild verified across two clean builds; `0` private keys / `0` excluded fonts)
+  - **APK Signing Certificate Fingerprint (`apksigner` verified — preserved from installed `versionCode 2` / `3` / `4` APKs):**
     - **SHA-256:** `1d8a24ea72b30faabb0da0bf750d51be52dc2b991d7f70c97740ebd40064e5ec`
     - **SHA-1:** `cd17c17603b86ad87006e332ecbb73e4c8b33192`
     - Keystore securely pinned outside Git and portable review archives (`FATHAKER_DEBUG_KEYSTORE` + fail-closed `FATHAKER_EXPECTED_SIGNING_SHA256` check in `build-debug.sh`; separate from Quran content Ed25519 keys and future store signing).
@@ -139,6 +139,26 @@ During physical testing of `versionCode 3` on the Samsung Galaxy S24 Ultra, the 
   - Cleared transient selection/overlay state on `beforeNavigate` and unmount (`clearTransientState()`), kept persisted `readingPosition` and Home `resumeHref` page+mode-only (preserving saved favorites and bookmarks intact), cancelled pending long-press timers on `blur`/`scroll`/`pagehide`/`visibilitychange`, added `visibility: hidden` on hidden overlays so they never intercept touches or focus, and gated auto-follow strictly on active playing `verse-v2-*` tracks without prematurely consuming buffering transitions.
   - Verified in embedded Android WebView (**Gate A11** across 3 Mushaf ↔ Radio cycles: active radio, paused radio, background/resume + Android Back + intentional Ayah auto-follow Page `2 -> 3`) and in-place **`versionCode 3 -> 4`** upgrade (**Gate A10**).
 
+### 4.3 Final Android Back Navigation Fix (`versionCode 5`): 5-Level Back Hierarchy & Zero Mushaf Page Turns
+
+During physical testing of `versionCode 4` on the Samsung Galaxy S24 Ultra, the owner confirmed the overlapping action-panel bug was resolved and reported one remaining Android navigation issue: navigating Mushaf page `5 -> 6`, revealing the immersive controls, and pressing Android Back returned to page `5` while keeping controls visible.
+
+- **Verified Root Cause:**
+  1. Internal Mushaf page updates in `MushafReader.svelte` (`navigateStep`, `onGoPage`, `handleGoSurah`, `handleGoAyah`, `handleGoDivision`, Prev/Next buttons) called `window.history.pushState(...)` (`pushHistory: variant === "product"`), polluting WebView/SvelteKit navigation history with every page turn.
+  2. `MainActivity.java`'s `OnBackPressedCallback` checked `dialog[open]`, `details[open]`, and `.mushaf-v2-ayah-close`, but did **not** hide visible immersive reader controls (`chromeVisible`) before delegating to `web.goBack()`, and fell back to `moveTaskToBack(true)` instead of Home (`/`) on direct Mushaf entry.
+  3. On Android API 31 emulator WebView `91.0.4472.114`, SvelteKit 2.50's `restore_navigation_snapshot()` calls `Object.hasOwn()` (Chrome 93+), causing Search snapshots to fail silently on Back navigation.
+- **Focused Fix (`frontend/src/lib/backNavigation.ts`, `MainActivity.java`, `+layout.svelte`, `+layout.ts`, `MushafReader.svelte`, `verses/mushaf/+page.svelte`):**
+  - Added single authoritative `handleAppBack(nativeCanGoBack, nonMushafBackSteps)` (`window.__FATHAKER_HANDLE_BACK__`), invoked solely from `MainActivity.java`'s `OnBackPressedCallback` (covering both the Android system Back button and Android gesture Back / `OnBackInvokedDispatcher` on Android 13–16 with zero duplicate handlers).
+  - Enforced the exact 5-level priority order (strictly one operation per Back press; Android Back **never** turns Mushaf pages):
+    1. Dismiss topmost open `<dialog>` or `<details>` menu/popover (Mutashabihat, Divisions, Settings, Surah selector).
+    2. Dismiss Ayah action panel & clear transient selection.
+    3. Hide visible immersive reader controls while remaining on the current Mushaf page (cancelling auto-hide timers so overlays never auto-reopen).
+    4. Exit Mushaf to the actual previous application screen (Radio, Search, Library, Home, etc.) using `MainActivity`'s exact `WebBackForwardList` negative `nonMushafBackSteps` delta via `window.history.go(...)` (skipping any same-Mushaf hash entries while preserving SvelteKit Search snapshots, saved reading page/mode, active radio playback, and user data).
+    5. Navigate to Home (`/`) via `goto("/", { replaceState: true })` when no previous application screen exists (direct Mushaf entry).
+  - Switched all internal Mushaf reading-position hash updates in `variant === "product"` to `window.history.replaceState(...)` (preserving direct links, explicit Ayah focus, bookmarks, and Search-to-Mushaf navigation).
+  - Added a CSP-compliant 6-line `Object.hasOwn` polyfill in `+layout.ts` so SvelteKit Search snapshots restore reliably on WebView 91 as well as modern WebViews.
+  - Verified in embedded Android WebView (**Gate A12**: all 5 Back scenarios + Search snapshot preserve + gestural nav edge-exclusion & unified dispatcher + direct Mushaf entry -> Home) and in-place **`versionCode 4 -> 5`** upgrade (**Gate A10**).
+
 ---
 
 ## 5. Native Media3 Playback Qualification
@@ -174,8 +194,9 @@ Audited and hardened `PlaybackService.java`, `FathakerAudio.java`, `PlaybackArtw
 | **A7** | Native Media3 120-track autonomous queue, background, screen-off, recents removal | **PASS** | `120`-track native queue; seek/next/prev/volume/media keys; notification card; screen-off PLAYING; task removal autonomous advance (`queueIndex -> 11`) & restore; clean stop |
 | **A8** | Adversarial signing rejection, `r1 -> r2` update, kill & offline rollback in WebView | **PASS** | Strict CSP blocks external fetch; unsigned, tampered manifest & rogue key rejected; interrupted update preserves `r1`; `r1 -> r2` reused `8/10` packs; offline rollback restored `r1`; personal data preserved |
 | **A9** | Accessibility, Arabic labels, touch targets, `font_scale=1.3` & WebView AX tree | **PASS** | `0` unlabeled controls across 5 routes; `0` overflow at `font_scale=1.3`; WebView AX tree exposes Arabic-named nodes + `main`/`navigation` landmarks |
-| **A10** | In-place APK upgrade over installed Phase 6D `versionCode 3` build (`3 -> 4`) | **PASS** | `adb install -r` succeeded (`Success`, identical signing cert `1d8a24ea...`); dark theme, reading page `50`, favorite `2:255`, bookmark (p.42), and `fontScale=115` all preserved |
+| **A10** | In-place APK upgrade over installed Phase 6D `versionCode 4` build (`4 -> 5`) | **PASS** | `adb install -r` succeeded (`Success`, identical signing cert `1d8a24ea...`); dark theme, reading page `50`, favorite `2:255`, bookmark (p.42), and `fontScale=115` all preserved |
 | **A11** | Mushaf ↔ Radio lifecycle, strict Surah/Ayah panel mutual exclusion & intentional Ayah auto-follow | **PASS** | Reproduced S24 Ultra sequence across 3 cycles (`active_radio`, `paused_radio`, `background_resume_radio`): exact Page `4` restored, `0` stale panels on return, Surah panel unmounted from DOM (`null`) when Ayah panel open even with active radio (`has-player`), Android Back closes Ayah panel cleanly, intentional Ayah playback auto-follows Page `2 -> 3` |
+| **A12** | 5-level Android Back hierarchy, zero Mushaf page turns on Back, Search snapshot & gesture Back | **PASS** | Radio -> Mushaf p5 -> p6 -> p7 -> reveal controls -> Back #1 hides controls on p7 -> Back #2 returns to Radio (radio audio & p7 preserved); full priority dismissal (Surah menu -> Settings -> Mutashabihat -> Ayah actions); Search (`الرحمن`, 48 matches) -> Ayah -> Mushaf -> swipe -> Back restores Search query & results on WebView 91; gestural mode (`navigation_mode=2`) left/right edge-swipe exclusion + unified `OnBackPressedDispatcher` verified (`hasEdgeSwipeMonitor=false` on hardware-keys AVD — live S24 Ultra edge gesture in physical checklist); direct Mushaf entry -> Back navigates to `/` |
 
 ### Modern Chromium & Frontend Regressions (Host Workstation)
 - `frontend/android-toolchain` `npm audit --audit-level=low`: **`0` vulnerabilities** (Capacitor 8.7.1, zero overrides)
@@ -213,10 +234,11 @@ Audited and hardened `PlaybackService.java`, `FathakerAudio.java`, `PlaybackArtw
 
 See **[docs/v2/android-acceptance.md](android-acceptance.md)** for the complete step-by-step installation commands, `adb` log collection, troubleshooting guide, and owner acceptance checklist.
 
-- **Local APK Path:** `/home/marwanmohamed/fathaker-quran-core-discovery-private/phase6d_scratch/Fathaker-v2-phase6d-debug.apk`
-- **SHA-256:** `4e62bb34f91525643e05cb1953d1849d788f5575b86fdbd66f425d0ea67089bc`
-- **Size:** `20,251,626` bytes (`19.31 MiB`)
-- **Application ID & Version:** `com.fathaker.app` · `versionCode 2` · `versionName "2.0.0-dev"`
+- **Local APK Path:** `/home/marwanmohamed/fathaker-quran-core-discovery-private/phase6d_scratch/Fathaker-v2-phase6d-vc5-debug.apk`
+- **SHA-256:** `80d2be542c34d3bf496e08298a39edcf5e4df52fa9ae6bcbe71aa92afcd12634`
+- **Signing Certificate SHA-256:** `1d8a24ea72b30faabb0da0bf750d51be52dc2b991d7f70c97740ebd40064e5ec` (`SHA-1: cd17c17603b86ad87006e332ecbb73e4c8b33192`)
+- **Size:** `20,261,499` bytes (`19.32 MiB`)
+- **Application ID & Version:** `com.fathaker.app` · `versionCode 5` · `versionName "2.0.0-dev.4"`
 - **Local Server / `adb reverse` Requirement:** **NONE required** for Strategy A (the signed core Quran library and 163 radio station assets are bundled inside the APK and verified locally at `https://localhost/content-v2/`). Optional `adb reverse tcp:4200 tcp:4200` is needed only if inspecting the web preview in mobile Chrome.
 - **Physical Acceptance Status:** **PENDING OWNER TESTING** (not declared passed prior to owner test on S24 Ultra).
 

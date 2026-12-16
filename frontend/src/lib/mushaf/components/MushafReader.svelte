@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
   import { android } from "../../platform";
+  import { registerMushafBackHandler } from "../../backNavigation";
   import {
     extractCanonicalUnicodeAyah,
     formatReaderHash,
@@ -270,7 +271,9 @@
     if (syncUrlHash && typeof window !== "undefined") {
       const nextHash = formatReaderHash(pos);
       if (window.location.hash !== nextHash) {
-        if (pushHistory) {
+        // Internal Mushaf reading-position updates in product mode ALWAYS use replaceState
+        // so turning pages never pollutes application-level Back navigation history.
+        if (pushHistory && variant !== "product") {
           window.history.pushState(window.history.state, "", nextHash);
         } else {
           window.history.replaceState(window.history.state, "", nextHash);
@@ -537,7 +540,7 @@
     if (dest) {
       void loadPage(dest.page, {
         focusVerseKey: variant === "product" ? null : dest.verseKey,
-        pushHistory: variant === "product",
+        pushHistory: false,
       });
     }
   }
@@ -551,7 +554,7 @@
     if (dest) {
       void loadPage(dest.page, {
         focusVerseKey: dest.verseKey,
-        pushHistory: variant === "product",
+        pushHistory: false,
       });
     }
   }
@@ -572,7 +575,7 @@
     if (dest) {
       void loadPage(dest.page, {
         focusVerseKey: variant === "product" && type !== "sajda" ? null : dest.verseKey,
-        pushHistory: variant === "product",
+        pushHistory: false,
       });
     }
   }
@@ -705,10 +708,10 @@
     // Natural Arabic RTL keyboard navigation: ArrowLeft = Next page, ArrowRight = Previous page
     if (event.key === "ArrowLeft" && currentPage < (navigation?.totalPages ?? 604)) {
       event.preventDefault();
-      navigateStep(1, variant === "product");
+      navigateStep(1, false);
     } else if (event.key === "ArrowRight" && currentPage > 1) {
       event.preventDefault();
-      navigateStep(-1, variant === "product");
+      navigateStep(-1, false);
     }
   }
 
@@ -785,7 +788,7 @@
       // Owner-verified RTL physical Mushaf page turn:
       // finger LEFT -> RIGHT (deltaX > 0) advances to next page (50 -> 51);
       // finger RIGHT -> LEFT (deltaX < 0) returns to previous page (50 -> 49).
-      navigateStep(deltaX > 0 ? 1 : -1, variant === "product");
+      navigateStep(deltaX > 0 ? 1 : -1, false);
       return;
     }
 
@@ -870,6 +873,7 @@
 
     const onHashChange = () => {
       if (!syncUrlHash || !navigation || typeof window === "undefined") return;
+      if (variant === "product" && !window.location.pathname.includes("/verses/mushaf/")) return;
       const parsed = parseReaderHash(window.location.hash, navigation);
       if (parsed.mode && parsed.mode !== mode) mode = parsed.mode;
       const targetPage = parsed.page ?? currentPage;
@@ -878,6 +882,26 @@
         void loadPage(targetPage, { focusVerseKey: targetVerse });
       }
     };
+
+    const unregisterBack =
+      variant === "product"
+        ? registerMushafBackHandler({
+            dismissAyahActions: () => {
+              if (!ayahActionsOpen) return false;
+              clearSelection();
+              return true;
+            },
+            hideImmersiveControls: () => {
+              if (!immersiveActive || !chromeVisible) return false;
+              chromeVisible = false;
+              clearAutoHideTimer();
+              return true;
+            },
+            prepareExit: () => {
+              clearTransientState();
+            },
+          })
+        : () => {};
     const syncViewport = () => {
       if (typeof window === "undefined") return;
       viewportWidth = window.innerWidth;
@@ -961,6 +985,7 @@
 
     return () => {
       clearTimeout(statusTimer);
+      unregisterBack();
       clearTransientState();
       themeObserver?.disconnect();
       overlayObserver?.disconnect();
@@ -1034,7 +1059,7 @@
       {immersiveEligible}
       {immersiveActive}
       onToggleImmersive={toggleImmersiveMode}
-      onGoPage={(p) => void loadPage(p, { pushHistory: variant === "product" })}
+      onGoPage={(p) => void loadPage(p, { pushHistory: false })}
       onGoSurah={handleGoSurah}
       onGoAyah={handleGoAyah}
       onGoDivision={handleGoDivision}
@@ -1249,7 +1274,7 @@
               class="ds-button ds-secondary ds-page-nav-btn"
               aria-label="الصفحة السابقة"
               disabled={currentPage <= 1}
-              onclick={() => navigateStep(-1, true)}
+              onclick={() => navigateStep(-1, false)}
             >
               <i class="fa-chevron-right" aria-hidden="true"></i>السابقة
             </button>
@@ -1261,7 +1286,7 @@
               class="ds-button ds-secondary ds-page-nav-btn"
               aria-label="الصفحة التالية"
               disabled={currentPage >= navigation.totalPages}
-              onclick={() => navigateStep(1, true)}
+              onclick={() => navigateStep(1, false)}
             >
               التالية<i class="fa-chevron-left" aria-hidden="true"></i>
             </button>

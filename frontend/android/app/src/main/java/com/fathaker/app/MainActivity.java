@@ -4,10 +4,13 @@ import android.Manifest;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.Window;
+import android.webkit.WebBackForwardList;
+import android.webkit.WebHistoryItem;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
@@ -137,21 +140,43 @@ public class MainActivity extends BridgeActivity {
             @Override public void handleOnBackPressed() {
                 if (bridge == null) { moveTaskToBack(true); return; }
                 var web = bridge.getWebView();
-                web.evaluateJavascript(
-                    "(() => {" +
-                    "  const dialog = document.querySelector('dialog[open]');" +
-                    "  if (dialog) { dialog.close(); return true; }" +
-                    "  const menu = document.querySelector('details[open]');" +
-                    "  if (menu) { menu.open = false; return true; }" +
-                    "  const dismiss = document.querySelector('[data-mushaf-dismiss-selection], .mushaf-v2-ayah-close, .mushaf-actionbar-close, .mushaf-inspector-close');" +
-                    "  if (dismiss instanceof HTMLElement && dismiss.offsetParent !== null) { dismiss.click(); return true; }" +
-                    "  return false;" +
-                    "})()",
-                    handled -> {
-                        if ("true".equals(handled)) return;
-                        if (web.canGoBack()) web.goBack(); else moveTaskToBack(true);
+                boolean canGoBack = web.canGoBack();
+                int nonMushafBackSteps = 0;
+                try {
+                    WebBackForwardList history = web.copyBackForwardList();
+                    int curIdx = history != null ? history.getCurrentIndex() : -1;
+                    for (int i = curIdx - 1; i >= 0; i--) {
+                        WebHistoryItem item = history.getItemAtIndex(i);
+                        if (item == null || item.getUrl() == null) continue;
+                        String itemPath = Uri.parse(item.getUrl()).getPath();
+                        if (itemPath != null && !itemPath.contains("/verses/mushaf/")) {
+                            nonMushafBackSteps = i - curIdx; // negative delta (e.g. -1)
+                            break;
+                        }
                     }
-                );
+                } catch (Exception ignored) {
+                    nonMushafBackSteps = 0;
+                }
+                String script =
+                    "(() => {" +
+                    "  if (typeof window.__FATHAKER_HANDLE_BACK__ === 'function') {" +
+                    "    return window.__FATHAKER_HANDLE_BACK__(" + (canGoBack ? "true" : "false") + ", " + nonMushafBackSteps + ");" +
+                    "  }" +
+                    "  const dialogs = document.querySelectorAll('dialog[open]');" +
+                    "  if (dialogs.length) { dialogs[dialogs.length - 1].close(); return 'handled'; }" +
+                    "  const menus = document.querySelectorAll('details[open]');" +
+                    "  if (menus.length) { menus[menus.length - 1].open = false; return 'handled'; }" +
+                    "  return " + (canGoBack ? "'web_back'" : "'exit'") + ";" +
+                    "})()";
+                web.evaluateJavascript(script, rawResult -> {
+                    String outcome = rawResult == null ? "" : rawResult.replace("\"", "");
+                    if ("handled".equals(outcome)) return;
+                    if ("web_back".equals(outcome) && web.canGoBack()) {
+                        web.goBack();
+                    } else {
+                        moveTaskToBack(true);
+                    }
+                });
             }
         });
     }

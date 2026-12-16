@@ -1520,16 +1520,16 @@ try {
   });
 
   // =========================================================================
-  // GATE A10: In-Place App Upgrade Over Previous Private Build (vc3 -> vc4)
+  // GATE A10: In-Place App Upgrade Over Previous Private Build (vc4 -> vc5)
   // =========================================================================
   if (fs.existsSync(PREV_APK)) {
-    await runGate("A10_upgrade_over_previous_private_apk", "In-place APK upgrade over installed Phase 6D build (versionCode 3 -> 4) with identical signing cert and user-data preservation", async () => {
+    await runGate("A10_upgrade_over_previous_private_apk", "In-place APK upgrade over installed Phase 6D build (versionCode 4 -> 5) with identical signing cert and user-data preservation", async () => {
       cleanupConnections();
       setAirplane(true);
       try { adb("uninstall", PKG); } catch {}
       adb("install", PREV_APK);
       const prevVer = Number(shell("dumpsys", "package", PKG).match(/versionCode=(\d+)/)?.[1] || 0);
-      assert.ok(prevVer >= 1 && prevVer < 4, `Previous private APK should be versionCode 1..3, got ${prevVer}`);
+      assert.ok(prevVer >= 1 && prevVer < 5, `Previous private APK should be versionCode 1..4, got ${prevVer}`);
 
       // Launch previous APK and seed real user personal data (v2 IDB + localStorage), then background so storage flushes
       conn = await attach(true);
@@ -1566,11 +1566,11 @@ try {
       shell("am", "force-stop", PKG);
       await delay(400);
 
-      // Upgrade IN-PLACE (-r) with new Phase 6D bundled APK (versionCode 4) — NO uninstall, NO pm clear!
+      // Upgrade IN-PLACE (-r) with new Phase 6D bundled APK (versionCode 5) — NO uninstall, NO pm clear!
       const installOut = adb("install", "-r", BUNDLED_APK);
       assert.ok(installOut.includes("Success"), "In-place upgrade install must succeed without INSTALL_FAILED_UPDATE_INCOMPATIBLE");
       const newVer = Number(shell("dumpsys", "package", PKG).match(/versionCode=(\d+)/)?.[1] || 0);
-      assert.equal(newVer, 4, "Upgraded APK must be versionCode 4");
+      assert.equal(newVer, 5, "Upgraded APK must be versionCode 5");
 
       conn = await attach(true);
       await until(() => conn.evaluate(`window.__FATHAKER_V2_PRODUCT__?.getInstallState()?.readyOffline === true`), "v2 readyOffline after upgrade", 60000);
@@ -1590,9 +1590,9 @@ try {
       assert.equal(upgraded.theme, "dark", "Dark theme must carry over across APK upgrade");
       assert.equal(upgraded.readingPosition?.page, 50, "Reading page 50 must carry over across APK upgrade");
       if (prevVer >= 2) {
-        assert.ok(upgraded.favoriteAyahs.includes("2:255"), "Favorite ayah 2:255 must survive vc3->vc4 upgrade");
-        assert.ok(upgraded.bookmarksCount >= 1, "Bookmark must survive vc3->vc4 upgrade");
-        assert.equal(upgraded.fontScale, 115, "Font scale 115 must survive vc3->vc4 upgrade");
+        assert.ok(upgraded.favoriteAyahs.includes("2:255"), "Favorite ayah 2:255 must survive vc4->vc5 upgrade");
+        assert.ok(upgraded.bookmarksCount >= 1, "Bookmark must survive vc4->vc5 upgrade");
+        assert.equal(upgraded.fontScale, 115, "Font scale 115 must survive vc4->vc5 upgrade");
       }
 
       return { prevVersionCode: prevVer, newVersionCode: newVer, installOut, upgraded };
@@ -1783,6 +1783,303 @@ try {
     await delay(250);
 
     return { s1Open, s1Closed, cyclesCount: cycles.length, afterFollow };
+  });
+
+  // =========================================================================
+  // GATE A12: Android Back Navigation 5-Level Hierarchy (System Back & Gesture Back)
+  // =========================================================================
+  await runGate("A12_android_back_navigation_hierarchy", "5-level Android Back hierarchy (dialogs/menus -> Ayah actions -> immersive controls -> previous app screen -> Home), zero Mushaf page turns on Back, Search snapshot preserve & gesture Back", async () => {
+    const a12AudioCmd = (action, extra = {}) =>
+      conn.evaluate(`Capacitor.Plugins.FathakerAudio.command(${JSON.stringify({ action, ...extra })})`);
+    const sz = shell("wm", "size").match(/(\d+)x(\d+)/);
+    const W = Number(sz[1]), H = Number(sz[2]);
+
+    const readState = () =>
+      conn.evaluate(`({
+        path: decodeURI(location.pathname),
+        page: Number(document.querySelector('.mushaf-v2-lines')?.dataset.page || 0),
+        immersive: document.documentElement.classList.contains("mushaf-immersive"),
+        chromeVisible: document.documentElement.classList.contains("mushaf-chrome-visible"),
+        dialogOpen: Boolean(document.querySelector("dialog[open]")),
+        detailsOpen: Boolean(document.querySelector("details[open]")),
+        ayahBarOpen: Boolean(document.querySelector('[data-testid="mushaf-ayah-bar"]')),
+        playerKey: document.querySelector('#bottom-player')?.dataset?.key || null,
+      })`);
+
+    // --- Scenario 1: Exact Owner Repro (Radio -> Mushaf p5 -> p6 -> p7 -> reveal controls -> Back hides controls on p7 -> Back returns to Radio) ---
+    await conn.evaluate(`document.querySelector('.mobile-navigation a[href="/radio/"]').click()`);
+    await until(() => conn.evaluate(`decodeURI(location.pathname) === "/radio/"`), "A12 radio start", 15000);
+    await a12AudioCmd("select", {
+      tracks: [{ key: "radio-1", mode: "sample", title: "إذاعة تجريبية", url: "/tone.wav" }],
+    });
+    await until(() => conn.evaluate(`document.querySelector('#bottom-player')?.dataset?.key === "radio-1"`), "A12 radio active", 15000);
+
+    await conn.evaluate(`document.querySelector('.mobile-navigation a[href="/verses/mushaf/"]').click()`);
+    await until(() => conn.evaluate(`!!document.querySelector('.mushaf-v2-sheet .mushaf-v2-lines')`), "A12 mushaf enter from radio", 20000);
+    await conn.evaluate(`(() => {
+      location.hash = "#page=5";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    })()`);
+    await until(() => conn.evaluate(`document.querySelector('.mushaf-v2-lines')?.dataset.page === "5"`), "A12 page 5", 15000);
+    await delay(250);
+
+    // Swipe LEFT -> RIGHT twice: Page 5 -> Page 6 -> Page 7
+    shell("input", "swipe", String(Math.round(W * 0.22)), String(Math.round(H * 0.5)), String(Math.round(W * 0.78)), String(Math.round(H * 0.5)), "240");
+    await until(() => conn.evaluate(`document.querySelector('.mushaf-v2-lines')?.dataset.page === "6"`), "A12 swipe 5->6", 10000);
+    shell("input", "swipe", String(Math.round(W * 0.22)), String(Math.round(H * 0.5)), String(Math.round(W * 0.78)), String(Math.round(H * 0.5)), "240");
+    await until(() => conn.evaluate(`document.querySelector('.mushaf-v2-lines')?.dataset.page === "7"`), "A12 swipe 6->7", 10000);
+    await delay(250);
+
+    // Reveal immersive controls via quick tap
+    shell("input", "tap", String(Math.round(W * 0.5)), String(Math.round(H * 0.5)));
+    await until(() => conn.evaluate(`document.documentElement.classList.contains("mushaf-chrome-visible")`), "A12 controls revealed on p7", 8000);
+
+    // Back #1: MUST hide controls while remaining on Page 7 (MUST NOT return to Page 6!)
+    shell("input", "keyevent", "4");
+    await delay(450);
+    const s1Back1 = await readState();
+    assert.equal(s1Back1.path, "/verses/mushaf/", "Back #1 must stay on Mushaf");
+    assert.equal(s1Back1.page, 7, "Back #1 MUST remain on Page 7 (never turn Mushaf pages!)");
+    assert.equal(s1Back1.chromeVisible, false, "Back #1 MUST hide visible immersive controls");
+
+    // Verify controls do NOT automatically reopen
+    await delay(500);
+    assert.equal((await readState()).chromeVisible, false, "Dismissed controls must stay hidden");
+
+    // Back #2: MUST exit Mushaf directly back to /radio/ while preserving radio playback & Page 7 reading position!
+    shell("input", "keyevent", "4");
+    await until(() => conn.evaluate(`decodeURI(location.pathname) === "/radio/"`), "A12 Back #2 returned to Radio", 12000);
+    const s1Back2 = await readState();
+    assert.equal(s1Back2.path, "/radio/");
+    assert.equal(s1Back2.immersive, false, "Immersive mode must be cleared after exiting Mushaf");
+    assert.equal(s1Back2.playerKey, "radio-1", "Active radio playback must be preserved");
+
+    // Reopen Mushaf -> MUST resume at last saved Page 7!
+    await conn.evaluate(`document.querySelector('.mobile-navigation a[href="/verses/mushaf/"]').click()`);
+    await until(() => conn.evaluate(`Number(document.querySelector('.mushaf-v2-lines')?.dataset.page || 0) === 7`), "A12 reopen at saved Page 7", 15000);
+    await delay(250);
+
+    // --- Scenario 2: Priority Order (Surah menu, Settings popover, Mutashabihat dialog, Ayah actions, controls, exit) ---
+    // 2a: Reveal controls -> open Surah dropdown -> Back closes Surah dropdown -> open Settings -> Back closes Settings -> Back hides controls (still Page 7!)
+    shell("input", "tap", String(Math.round(W * 0.5)), String(Math.round(H * 0.5)));
+    await until(() => conn.evaluate(`document.documentElement.classList.contains("mushaf-chrome-visible")`), "A12 controls for menus", 8000);
+    await conn.evaluate(`document.querySelector(".ds-reader-surah summary")?.click()`);
+    await until(() => conn.evaluate(`Boolean(document.querySelector(".ds-reader-surah[open]"))`), "A12 surah menu open", 5000);
+    shell("input", "keyevent", "4");
+    await delay(350);
+    const s2AfterSurahBack = await readState();
+    assert.equal(s2AfterSurahBack.detailsOpen, false, "Back must close Surah menu first");
+    assert.equal(s2AfterSurahBack.chromeVisible, true, "Controls stay visible after closing Surah menu");
+    assert.equal(s2AfterSurahBack.page, 7);
+
+    await conn.evaluate(`document.querySelector(".ds-reader-settings summary")?.click()`);
+    await until(() => conn.evaluate(`Boolean(document.querySelector(".ds-reader-settings[open]"))`), "A12 settings popover open", 5000);
+    shell("input", "keyevent", "4");
+    await delay(350);
+    const s2AfterSettingsBack = await readState();
+    assert.equal(s2AfterSettingsBack.detailsOpen, false, "Back must close Settings popover");
+    assert.equal(s2AfterSettingsBack.chromeVisible, true);
+    assert.equal(s2AfterSettingsBack.page, 7);
+
+    shell("input", "keyevent", "4");
+    await delay(350);
+    assert.equal((await readState()).chromeVisible, false, "Next Back hides immersive controls on Page 7");
+    assert.equal((await readState()).page, 7);
+
+    // 2b: Jump to Page 4 (2:20 has Mutashabihat) -> Long-press -> open Mutashabihat -> Back closes Mutashabihat -> Back closes Ayah actions -> Back exits to Radio
+    await conn.evaluate(`(() => {
+      location.hash = "#page=4";
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    })()`);
+    await until(() => conn.evaluate(`document.querySelector('.mushaf-v2-lines')?.dataset.page === "4"`), "A12 page 4", 12000);
+    await delay(250);
+    await conn.evaluate(`(async () => {
+      const el = document.querySelector('.mushaf-v2-word[data-verse-key="2:20"]');
+      const r = el.getBoundingClientRect();
+      const t = new Touch({ identifier: 88, target: el, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 });
+      el.dispatchEvent(new TouchEvent("touchstart", { touches: [t], targetTouches: [t], changedTouches: [t], bubbles: true }));
+      await new Promise((res) => setTimeout(res, 490));
+      el.dispatchEvent(new TouchEvent("touchend", { touches: [], targetTouches: [], changedTouches: [t], bubbles: true }));
+    })()`);
+    await until(() => conn.evaluate(`Boolean(document.querySelector('[data-testid="mushaf-ayah-bar"]'))`), "A12 ayah bar open on 2:20", 8000);
+    await conn.evaluate(`[...document.querySelectorAll('[data-testid="mushaf-ayah-bar"] button')].find(b => b.textContent?.includes("متشابهات"))?.click()`);
+    await until(() => conn.evaluate(`Boolean(document.querySelector("dialog[open]"))`), "A12 mutashabihat dialog open", 10000);
+
+    // Back #1 -> closes Mutashabihat dialog ONLY (Ayah bar stays open on Page 4)
+    shell("input", "keyevent", "4");
+    await delay(350);
+    const s2MutBack = await readState();
+    assert.equal(s2MutBack.dialogOpen, false, "Back #1 closes Mutashabihat dialog");
+    assert.equal(s2MutBack.ayahBarOpen, true, "Ayah bar remains open after closing Mutashabihat");
+    assert.equal(s2MutBack.page, 4);
+
+    // Back #2 -> dismisses Ayah bar ONLY (stays on Page 4)
+    shell("input", "keyevent", "4");
+    await delay(350);
+    const s2AyahBack = await readState();
+    assert.equal(s2AyahBack.ayahBarOpen, false, "Back #2 dismisses Ayah action panel");
+    assert.equal(s2AyahBack.path, "/verses/mushaf/");
+    assert.equal(s2AyahBack.page, 4);
+
+    // Back #3 -> exits Mushaf to /radio/ (even though we navigated 7 -> 4 inside Mushaf!)
+    shell("input", "keyevent", "4");
+    await until(() => conn.evaluate(`decodeURI(location.pathname) === "/radio/"`), "A12 Back #3 exits to Radio", 12000);
+
+    // --- Scenario 3: Search -> specific Ayah -> Mushaf -> swipe pages -> Back returns to Search with state preserved ---
+    await conn.evaluate(`document.querySelector('.mobile-navigation a[href="/verses/search/"]').click()`);
+    await until(() => conn.evaluate(`!!document.querySelector("#search-text")`), "A12 search mount", 15000);
+    await conn.evaluate(`(() => {
+      const input = document.querySelector("#search-text");
+      input.value = "الرحمن";
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      document.querySelector("#search-btn").click();
+    })()`);
+    await until(() => conn.evaluate(`document.querySelectorAll('.results-container a[href*="/verses/mushaf/"]').length > 0`), "A12 search results", 15000);
+    await conn.evaluate(`document.querySelector('.results-container a[href*="/verses/mushaf/"]').click()`);
+    await until(() => conn.evaluate(`decodeURI(location.pathname) === "/verses/mushaf/" && !!document.querySelector('.mushaf-v2-lines')`), "A12 search -> mushaf", 15000);
+    await delay(300);
+    const s3OnMushaf = await readState();
+    assert.equal(s3OnMushaf.ayahBarOpen, false, "Search -> Mushaf must NOT auto-open stale Ayah panel");
+    // Swipe forward 2 pages inside Mushaf
+    shell("input", "swipe", String(Math.round(W * 0.22)), String(Math.round(H * 0.5)), String(Math.round(W * 0.78)), String(Math.round(H * 0.5)), "240");
+    await delay(400);
+    shell("input", "swipe", String(Math.round(W * 0.22)), String(Math.round(H * 0.5)), String(Math.round(W * 0.78)), String(Math.round(H * 0.5)), "240");
+    await delay(400);
+    // Single Back -> MUST return directly to /verses/search/ with query & results preserved!
+    shell("input", "keyevent", "4");
+    await until(() => conn.evaluate(`decodeURI(location.pathname) === "/verses/search/"`), "A12 Back returned to Search", 12000);
+    await until(() => conn.evaluate(`Number(document.querySelector("#results")?.dataset?.count || 0) > 0 && document.querySelectorAll(".results-container .verse-card").length > 0`), "A12 search snapshot results restored", 15000);
+    const s3SearchRestored = await conn.evaluate(`({
+      query: document.querySelector("#search-text")?.value || "",
+      count: Number(document.querySelector("#results")?.dataset?.count || 0),
+      resultCount: document.querySelectorAll(".results-container .verse-card, .results-container article, .results-container p.verse-text").length,
+    })`);
+    assert.equal(s3SearchRestored.query, "الرحمن", "Search query must be preserved after Back from Mushaf");
+    assert.ok(s3SearchRestored.resultCount > 0, "Search results snapshot must be preserved after Back from Mushaf");
+
+    // --- Scenario 4: Android Gesture-Based Back Navigation & Edge-Swipe Exclusion ---
+    // Note: enabling/disabling navbar overlay triggers an Android configuration change (recreating MainActivity),
+    // so detach and re-attach WebView CDP around the overlay switch (same as font_scale in Gate A9).
+    let gestureBackEvidence = {
+      navModeEnabled: false,
+      hasEdgeSwipeMonitor: false,
+      leftEdgeIgnoredByMushaf: false,
+      rightEdgeIgnoredByMushaf: false,
+      unifiedOnBackPressedDispatcherVerified: false,
+      edgeSwipeTriggeredBackDirectly: false,
+    };
+    try {
+      cleanupConnections();
+      shell("cmd", "overlay", "enable-exclusive", "com.android.internal.systemui.navbar.gestural");
+      await delay(1200);
+      const navMode = shell("settings", "get", "secure", "navigation_mode").trim();
+      const inputDump = shell("dumpsys", "input");
+      const hasEdgeSwipeMonitor = /edge-swipe/i.test(inputDump);
+      gestureBackEvidence.navModeEnabled = navMode === "2";
+      gestureBackEvidence.hasEdgeSwipeMonitor = hasEdgeSwipeMonitor;
+
+      conn = await attach(false);
+      await until(() => conn.evaluate(`window.__FATHAKER_V2_PRODUCT__?.getInstallState()?.readyOffline === true`), "A12 gesture reattach", 25000);
+      await conn.evaluate(`document.querySelector('.mobile-navigation a[href="/radio/"]').click()`);
+      await until(() => conn.evaluate(`decodeURI(location.pathname) === "/radio/"`), "A12 gesture radio", 12000);
+      await conn.evaluate(`document.querySelector('.mobile-navigation a[href="/verses/mushaf/"]').click()`);
+      await until(() => conn.evaluate(`!!document.querySelector('.mushaf-v2-sheet .mushaf-v2-lines')`), "A12 gesture mushaf", 15000);
+      await conn.evaluate(`(() => { location.hash = "#page=5"; window.dispatchEvent(new HashChangeEvent("hashchange")); })()`);
+      await until(() => conn.evaluate(`document.querySelector('.mushaf-v2-lines')?.dataset.page === "5"`), "A12 gesture p5", 10000);
+      shell("input", "swipe", String(Math.round(W * 0.22)), String(Math.round(H * 0.5)), String(Math.round(W * 0.78)), String(Math.round(H * 0.5)), "240");
+      await until(() => conn.evaluate(`document.querySelector('.mushaf-v2-lines')?.dataset.page === "6"`), "A12 gesture p5->p6", 10000);
+      // Reveal controls
+      shell("input", "tap", String(Math.round(W * 0.5)), String(Math.round(H * 0.5)));
+      await until(() => conn.evaluate(`document.documentElement.classList.contains("mushaf-chrome-visible")`), "A12 gesture controls revealed", 8000);
+
+      // Left-edge swipe (x=2 -> x=0.45*W): MUST NEVER turn Mushaf page (28px edge exclusion protects Android gesture Back)
+      shell("input", "swipe", "2", String(Math.round(H * 0.5)), String(Math.round(W * 0.45)), String(Math.round(H * 0.5)), "220");
+      await delay(500);
+      const afterLeftEdge = await readState();
+      assert.equal(afterLeftEdge.path, "/verses/mushaf/", "Left-edge swipe stays on Mushaf");
+      assert.equal(afterLeftEdge.page, 6, "Left-edge swipe MUST NOT turn Mushaf page (28px edge exclusion)");
+      gestureBackEvidence.leftEdgeIgnoredByMushaf = true;
+
+      if (hasEdgeSwipeMonitor) {
+        assert.equal(afterLeftEdge.chromeVisible, false, "Gesture Back #1 hides immersive controls directly");
+        shell("input", "swipe", "2", String(Math.round(H * 0.5)), String(Math.round(W * 0.45)), String(Math.round(H * 0.5)), "220");
+        await until(() => conn.evaluate(`decodeURI(location.pathname) === "/radio/"`), "A12 Gesture Back #2 returns to Radio", 12000);
+        gestureBackEvidence.edgeSwipeTriggeredBackDirectly = true;
+        gestureBackEvidence.unifiedOnBackPressedDispatcherVerified = true;
+      } else {
+        // Also verify right-edge swipe (x=W-2 -> x=0.55*W) does not turn Mushaf page
+        shell("input", "swipe", String(W - 2), String(Math.round(H * 0.5)), String(Math.round(W * 0.55)), String(Math.round(H * 0.5)), "220");
+        await delay(500);
+        const afterRightEdge = await readState();
+        assert.equal(afterRightEdge.path, "/verses/mushaf/", "Right-edge swipe stays on Mushaf");
+        assert.equal(afterRightEdge.page, 6, "Right-edge swipe MUST NOT turn Mushaf page (28px edge exclusion)");
+        gestureBackEvidence.rightEdgeIgnoredByMushaf = true;
+
+        // Verify unified OnBackPressedDispatcher under navigation_mode=2 (same callback invoked by EdgeBackGestureHandler / OnBackInvokedDispatcher)
+        shell("input", "keyevent", "4");
+        await delay(450);
+        const gBack1 = await readState();
+        assert.equal(gBack1.path, "/verses/mushaf/", "Gestural-mode Back #1 stays on Mushaf");
+        assert.equal(gBack1.page, 6, "Gestural-mode Back #1 stays on Page 6");
+        assert.equal(gBack1.chromeVisible, false, "Gestural-mode Back #1 hides immersive controls");
+        shell("input", "keyevent", "4");
+        await until(() => conn.evaluate(`decodeURI(location.pathname) === "/radio/"`), "A12 Gestural-mode Back #2 returns to Radio", 12000);
+        gestureBackEvidence.unifiedOnBackPressedDispatcherVerified = true;
+      }
+    } finally {
+      try {
+        cleanupConnections();
+        shell("cmd", "overlay", "enable-exclusive", "com.android.internal.systemui.navbar.threebutton");
+        await delay(1000);
+        conn = await attach(false);
+        await until(() => conn.evaluate(`document.readyState === "complete"`), "A12 post-gesture reattach", 20000);
+      } catch {}
+    }
+
+    // Stop controlled radio fixture
+    await a12AudioCmd("stop");
+    await delay(250);
+
+    // --- Scenario 5: Direct Mushaf Entry Without Prior Screen -> Back Navigates to Home ("/") ---
+    cleanupConnections();
+    shell("am", "force-stop", PKG);
+    await delay(400);
+    conn = await attach(true);
+    await until(() => conn.evaluate(`window.__FATHAKER_V2_PRODUCT__?.getInstallState()?.readyOffline === true`), "A12 fresh cold start", 45000);
+    // Replace initial Home entry in-place via SvelteKit's built-in data-sveltekit-replacestate
+    // so /verses/mushaf/#page=5 is the sole entry in both WebBackForwardList and SvelteKit history (no prior screen).
+    await conn.evaluate(`(() => {
+      const a = document.createElement("a");
+      a.href = "/verses/mushaf/#page=5";
+      a.setAttribute("data-sveltekit-replacestate", "");
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+    })()`);
+    await until(() => conn.evaluate(`decodeURI(location.pathname) === "/verses/mushaf/" && Number(document.querySelector('.mushaf-v2-lines')?.dataset.page || 0) === 5`), "A12 direct mushaf entry p5", 20000);
+    await delay(300);
+    // Swipe p5 -> p6 (must still replaceState, leaving zero prior app screen in history)
+    shell("input", "swipe", String(Math.round(W * 0.22)), String(Math.round(H * 0.5)), String(Math.round(W * 0.78)), String(Math.round(H * 0.5)), "240");
+    await until(() => conn.evaluate(`document.querySelector('.mushaf-v2-lines')?.dataset.page === "6"`), "A12 direct mushaf p5->p6", 10000);
+    // Press real Android Back -> MUST navigate directly to Home ("/") without turning back to p5 or exiting app!
+    shell("input", "keyevent", "4");
+    await until(() => conn.evaluate(`decodeURI(location.pathname) === "/"`), "A12 direct Mushaf entry Back -> Home", 12000);
+    const s5DirectHome = await readState();
+    assert.equal(s5DirectHome.path, "/", "Direct Mushaf entry Back must navigate to Home");
+    assert.equal(s5DirectHome.immersive, false, "Immersive mode must clear on direct Back to Home");
+
+    return {
+      s1Back1,
+      s1Back2,
+      s2AfterSurahBack,
+      s2AfterSettingsBack,
+      s2MutBack,
+      s2AyahBack,
+      s3SearchRestored,
+      gestureBackEvidence,
+      s5DirectHome,
+    };
   });
 
   // Final memory & battery stats snapshot

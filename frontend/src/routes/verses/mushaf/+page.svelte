@@ -154,7 +154,7 @@
     if (v2Reader) {
       v2Reader.goToPage(bm.page, vk);
     } else {
-      void goto("#page=" + bm.page + (vk ? "&ayah=" + vk : ""), { reset: false });
+      void goto("#page=" + bm.page + (vk ? "&ayah=" + vk : ""), { replaceState: true, reset: false });
     }
   }
 

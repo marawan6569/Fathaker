@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { afterNavigate } from "$app/navigation";
+  import { afterNavigate, goto } from "$app/navigation";
   import { page } from "$app/state";
   import AudioPlayer from "../lib/AudioPlayer.svelte";
+  import { installBackNavigation, recordAppRoute } from "../lib/backNavigation";
   import {
     refresh,
     state as offline,
@@ -25,6 +26,7 @@
   import "./shell.css";
   afterNavigate(() => {
     closePopovers();
+    recordAppRoute(page.url.pathname);
     if (typeof document !== "undefined" && !page.url.pathname.includes("/verses/mushaf/")) {
       document.documentElement.classList.remove("mushaf-immersive", "mushaf-chrome-visible");
       if (native) {
@@ -75,6 +77,7 @@
     scheme.addEventListener("change", updateScheme);
     const stop = observeTabs();
     const stopPopovers = observePopovers();
+    const stopBackNav = installBackNavigation(() => goto("/", { replaceState: true }));
     const timer = setTimeout(refresh, 50);
     window.addEventListener("online", refresh);
     const connection = (navigator as Navigator & {connection?: EventTarget}).connection;
@@ -109,6 +112,7 @@
     return () => {
       stop();
       stopPopovers();
+      stopBackNav();
       stopInstall();
       void keyboardHandle?.remove?.();
       document.documentElement.classList.remove("ime-open");
