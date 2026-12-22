@@ -491,7 +491,7 @@ self.addEventListener("fetch", (event) => {
 const shellHash = createHash("sha256").update(swCode);
 const urls = [];
 const hashes = {};
-let shellTotalBytes = 0;
+shellTotalBytes = 0;
 
 for (const f of files) {
   const raw = fs.readFileSync(path.join(stageDir, f));
