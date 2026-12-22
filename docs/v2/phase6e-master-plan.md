@@ -1,0 +1,101 @@
+# Fathaker V2 — Phase 6E Master Release Roadmap (Post-Separation Reset)
+
+**Status:** **PHASE 6E.0 COMPLETE — STOPPED FOR OWNER ACCEPTANCE**
+**Active Release Baseline:** `v2` restored to accepted Phase 6D checkpoint `d2693bffe84c16fc50d23584d256aaa5681cce70` (zero application code changes; `origin/v2` untouched @ `d2693bf`; production `main` & `origin/main` untouched @ `fc5c3b3aba3b5133faa396701731f66426c08c0b`).
+**Archived Experiment (Separated):** `experimental/quran-morphology` @ `3d15f5ffd86ebf7d11f632ce36a0a35dbcdb975c` (offline bundle SHA-256 `3d813b577d1a7f88928347c66f087fcd8d55d70264abfb84234635fd3900449a`).
+**Companion Specifications:** [Primary-Source Licence Reassessment & Attribution Strategy](phase6e0-licence-reassessment.md) · [Phase 6 Ledger](quran-core-phase6.md) · [Phase 6C Security Architecture](quran-core-phase6c-security.md) · [Phase 6D Mobile Qualification](quran-core-phase6d-mobile.md)
+
+---
+
+## 1. Strategic Separation Decision (`2026-12-22`)
+
+To prioritize completing and publicly releasing Fathaker V2:
+
+- **Officially removed from the active Fathaker V2 release roadmap:** Advanced Quran Search (**QQL**), Quran Morphology Engine (**QME**), linguistic search (`root:`/`lemma:`/`stem:`), and morphological reconciliation.
+- **Completely preserved and intact in Fathaker V2:** Ordinary Quran search (unified Uthmani + Imla'i default `norm-v1`, partial diacritics, shaping-safe `CSS.highlights` + WebView 91 `<mark>` fallback, `legacy_compat`, `uthmani_no_tashkeel`, opt-in `norm-v2`, offline Web Worker search), 604-page 1421H Printed & Flexible Mushaf, Digital Khatt V2 & UthmanicHafs V22, Mutashabihat architecture, 163 Radio stations & Media3 background audio, favorites/bookmarks/settings, and signed offline-first content architecture.
+- **Permanently archived outside `v2`:** Branch `experimental/quran-morphology` (containing `planning/phase6e0-master-plan`, `v2@2b00341`, `fix/phase6e1a-audit-remediation@4a9c1b9`, `EXPERIMENTAL_MORPHOLOGY_HANDOFF.md`, and `FUTURE_QQL_QME_SPECIFICATION.md`), backed up to a verified standalone offline Git bundle outside Git.
+- **Zero dependency rule:** Neither QQL, QME, advanced search, nor morphology is a dependency or blocker for any phase from `6E.0B` through `6F`.
+
+---
+
+## 2. Standalone Portability Assessment of Reusable General-Purpose Corrections
+
+Evaluated directly against the restored accepted Phase 6D baseline (`d2693bffe84c16fc50d23584d256aaa5681cce70`) — zero application code has been modified on `v2` during Phase 6E.0.
+
+| Candidate | Exists on Phase 6D (`d2693bf`)? | Caused by Morphology? | Affects Release / Security Boundary? | Independently Reusable? | Exact Required Changes & Dependencies | Regression Risk | Targeted Verification | Disposition |
+|---|---|---|---|---|---|---|---|---|
+| **`H6` — Production Content Packaging & Optional-Pack Eligibility Verification** | **YES** (`build-v2-product.mjs:159-214`, `build-debug.sh`, `integrity.ts:296-308`) | **No** (pre-existing gap) | **Yes — HIGH** (production web/APK bundle boundary) | **YES (100% morphology-free)** | Clean morphology-free `frontend/scripts/verify-v2-bundle.mjs` (Ed25519 channel+manifest auth, SHA-256 & byte verification, AJV schema validation of all required & optional packs against mode trust roots); atomic `stageDir` swap in `build-v2-product.mjs`; 5-line check hook in `build-debug.sh`; 7-line optional-pack `distributionEligible === true` check in `integrity.ts` (keep `PRODUCTION_TRUST_ROOTS = []` fail-closed). | **Low** | Sentinel packaging test (expect fail + `0` emitted files), empty `PRODUCTION_TRUST_ROOTS` fail-closed test, synthetic signed prod root rejecting ineligible optional pack, Android `build-debug.sh` static check, full `v2-public-failclosed` + `6C` suites. | **Schedule in Phase 6E.0B** (recommended immediate next checkpoint) |
+| **`M6` — Exact PostgreSQL Security Preflight Inventory Validation** | **YES** (`backend/quran_core/services/pg_preflight.py` checks aggregate counts `32`/`21`/`9` instead of exact object map) | **No** (pre-existing gap) | **Yes — MEDIUM** (staging & live Neon PG18 cutover boundary) | **YES (100% morphology-free)** | Exact `EXPECTED_GUARD_TRIGGERS` (**32** Phase 6C entries: `(table, trigger_name) -> (function_name, timing, events, row_level, enabled)`) and `EXPECTED_GUARD_FUNCTIONS` (**30** Phase 6C entries: `21` trigger + `9` helper: signature, return type, `SECURITY DEFINER`, `search_path`, owner, `REVOKE ALL FROM PUBLIC`) in `pg_preflight.py` + `deployment/PROVISIONING.md`. | **Very Low** | Owner-DDL trigger-substitution negative test on isolated PG17 (must fail naming missing & unexpected triggers), disabled-trigger test, clean PG17 preflight pass (`32/32`, `30/30`). | **Schedule in Phase 6E.0B** |
+| **`L2` — Explicit Isolated PG Test Connection Resolution & Server Identity Check** | **YES** (`backend/quran_core/test_phase6c_security.py:1690` falls back to `127.0.0.1:5432` when `HOST`/`PORT` empty; `safety.py:122` rejects Unix socket dirs) | **No** (pre-existing gap) | **Yes — LOW/MEDIUM** (developer/CI database safety boundary) | **YES (100% morphology-free)** | Add `resolve_effective_pg_connection_params()` + `_is_local_pg_socket_dir()` in `safety.py` (without weakening remote-host rejection); update `test_phase6c_security.py` secondary connections (`app_conn`, `hijack_conn`) to use resolved kwargs and assert live `(current_database(), pg_postmaster_start_time())`. | **Very Low** | Socket-via-`OPTIONS` isolated PG17 test, remote host rejection tests (`neon.tech`, public IP), single-invocation `145/145` PG17 suite. | **Schedule in Phase 6E.0B** |
+| **`sajda` & `legacyCompat` Attribution Completeness** *(found in Phase 6E.0 licence audit)* | **YES** (`quran-core` omits `qul-quran-metadata-sajda`; `source-attribution` omits Tanzil `verses_verse`) | **No** | **Yes** (attribution compliance before public release) | **YES** | Add `qul-quran-metadata-sajda` to `quran-core` `attributionRefs` & `SourceResource`; verify `verses_verse` against official `tanzil.net` export and add attribution record. | **Low** | Contract validation + `/المصادر/` offline rendering check. | **Schedule in Phase 6E.6** *(or earlier if authorized)* |
+| **`M4` Bounded PG Concurrency Retry** | **No deadlock on `d2693bf`** (the `40P01` upward lock was introduced in experimental `0010`) | Yes (for deadlock) | Low (optional defense-in-depth) | Optional | Small bounded retry helper in `releases.py` (`40P01`/`40001`). | Low | Concurrent PG publish test. | **Defer / Optional** |
+| **`H1`, `H2`, `H3`, `H4`, `H5`, `H7`, `M1`, `M2`, `M3`, `M5`** | **No** (all specific to morphology models/migrations `0009`–`0012` & `quran-morphology` pack) | **Yes (100%)** | N/A on `d2693bf` | **No** | Preserved solely on `experimental/quran-morphology`. | N/A | N/A | **DO NOT PORT** |
+
+---
+
+## 3. Official Fathaker V2 Release Roadmap (`Phase 6E.0` – `Phase 6F`)
+
+| Phase | Title | Status | Core Scope & Exit Criteria |
+|---|---|---|---|
+| **6E.0** | **Project Separation & Release Planning** | **COMPLETE — STOPPED FOR OWNER ACCEPTANCE** | Archive `experimental/quran-morphology` + offline bundle; restore local `v2` to `d2693bf`; audit `H6`/`M6`/`L2` portability; primary-source QUL licence reassessment (`2026-12-22`); qualify restored baseline; update roadmap, report & portable archive. |
+| **6E.0B** | **Focused Release Integrity Hardening** *(conditional on owner authorization)* | **RECOMMENDED NEXT** | Clean, morphology-free implementation of **`H6`**, **`M6`**, and **`L2`** only (zero new features, zero migrations, zero ordinary search changes). Verified by targeted sentinel/preflight/socket tests + full SQLite/PG17/frontend/Chromium regressions. |
+| **6E.1** | **Live Radio Services** | **PLANNED** | Reuse existing `backend/radio/urls.py` cleanly; `GET /radio/api/stats/` & `POST /radio/api/events/`; offline-first IndexedDB persistent FIFO queue; idempotent `eventId` receipts; transactional PG constraints (`RadioInstallationLike`, `RadioViewEventReceipt`); cross-tab Web Locks + IDB fallback sync; strict favorite vs like separation; preserve all historical production counters; full offline usability. |
+| **6E.2** | **Unified Analytics** | **PLANNED** | Existing production GA4 `G-6NHQ4PT7XH`; Web/PWA + native Android Firebase Analytics; separate staging GA4 property; zero duplicate WebView+native events; privacy-by-design (zero Quran search queries, zero personal reading history); consent/privacy disclosure; DebugView/Realtime verification; dev/test block against `G-6NHQ4PT7XH`. |
+| **6E.3** | **Isolated Staging & End-to-End Qualification** *(MUST precede 6E.4)* | **PLANNED** | Isolated GCP/Firebase project, Cloud Run backend, Firebase Hosting frontend, separate PostgreSQL with synthetic data, zero prod credentials/DB, separate GA4 property, Android `com.fathaker.app.staging`, access restrictions + `noindex`, cost controls, cleanup runbook, Web + physical Samsung Galaxy S24 Ultra E2E acceptance (incl. offline radio sync & analytics realtime). |
+| **6E.4** | **Dedicated Fathaker Recitation System** | **PLANNED** *(after 6E.3 accepted)* | Independent recitation-source management, verified audio rights, reciter/riwayah metadata, surah/ayah/range playback, memorization & repetition, Media3 background/lock-screen controls, verse highlighting & auto page-follow, offline downloads & storage management, resume playback, CDN delivery, SHA-256 integrity, availability monitoring, cost modeling. |
+| **6E.5** | **Integrated Release Qualification** | **PLANNED** | Security, performance, reliability, accessibility (incl. live TalkBack), offline behavior, browser matrix, Android device matrix, public content eligibility, upgrade/rollback, end-to-end acceptance. |
+| **6E.6** | **Release Candidate** | **PLANNED** | Production config, offline Ed25519 production trust-root ceremony (after approval), Android release signing / Play App Signing strategy, full licence & attribution compliance (`OFL-1.1`, KFGQPC EULA, CC BY 4.0, Tanzil, `sajda`), privacy policy, Google Play Data Safety, GitHub Release eligibility rules, deployment/rollback runbooks. |
+| **6E.7** | **Google Play Testing** | **PLANNED** | Internal testing -> Closed testing (where applicable), Play Console targetSdk 36 & policy verification, physical-device qualification, crash/ANR monitoring, owner acceptance. |
+| **6E.8** | **Production Launch** | **PLANNED** | Controlled deployment, production Neon PG18 provisioning & exact preflight (`M6`), production content signing, Web launch, Android launch, monitoring, rollback readiness, temporary staging cleanup after explicit acceptance. |
+| **6F** | **Post-Launch** | **PLANNED** | Usage monitoring, performance tuning, user feedback, bug fixes, future optional integration of standalone open-source projects (only once mature, independently verified & licence-cleared). |
+
+---
+
+## 4. Detailed Design Specifications for Upcoming Phases (`6E.1` – `6E.3`)
+
+### 4.1 Phase 6E.1 — Live Radio Services
+
+- **Existing Django Routes Preserved (`backend/radio/urls.py`):**
+  - `GET /radio/`, `GET /radio/rank/up/<int:id>/`, `GET /radio/rank/down/<int:id>/`, `POST /radio/api/<uslug:slug>/like/` (legacy compatibility preserved), `GET /radio/<uslug:slug>/`.
+  - Register all new `/radio/api/...` endpoints **above** `<uslug:slug>/`.
+- **New API Endpoints:**
+  - `GET /radio/api/stats/` — fresh live catalog/counter retrieval (`likesCount`, `viewsCount`, optional bounded `?ids=`, weak `ETag` / `304`, zero DB writes, preserves existing production counters across all 163 stations).
+  - `POST /radio/api/events/` — bounded bulk ingestion (max `50` events / `32 KiB`, cookie-free, explicit narrow CORS allowlist for `https://localhost` / `capacitor://localhost` / approved domains, never `*` with credentials).
+- **Transactional Database Constraints (Additive Models):**
+  - `RadioInstallationLike`: `UNIQUE (installation_id, radio_id)` — **at most one cumulative like per installation identity and station forever**; removing a local favorite NEVER decrements server likes; re-adding a previously liked station NEVER generates a second like.
+  - `RadioViewEventReceipt`: `PRIMARY KEY (event_id)` — idempotent retry-safe view counting; retries of the same `eventId` increment by `0`; independent genuine views generate fresh UUIDv4 `eventId`s and count separately. Prune receipts > `90 days` via management command without altering `Radio.views_count`.
+- **Client Sync & View Semantics:**
+  - IndexedDB persistent FIFO queue (bounded `max 250`, likes prioritized), exponential backoff retry, Web Locks + IDB fallback cross-tab coordination.
+  - Emit views ONLY on explicit playback start or visible detail-page visit (never SSR hydration, `load()`, or link prefetching) with `30 s` per-station duplicate-tap cooldown.
+  - Documented identity limitation without mandatory user accounts: an `installationId` persists locally per browser profile / app install; clearing browser storage, reinstalling the app, or using a second device creates a new installation identity.
+  - Full offline usability when server is unreachable.
+- **Validation & Abuse Prevention:** UUIDv4 validation, `occurredAt` skew window (`[-30 d, +5 min]`), rate limits per IP and per `(installation_id, radio_id)`, unknown `radioId` rejection without failing valid batch items.
+
+### 4.2 Phase 6E.2 — Unified Analytics
+
+- Preserve existing production GA4 measurement ID **`G-6NHQ4PT7XH`**.
+- Separate staging GA4 property; hard build-time/runtime guard preventing dev, test, or staging builds from emitting events to `G-6NHQ4PT7XH`.
+- Web/PWA uses GA4 (`gtag.js`); Android Capacitor uses native Firebase Analytics SDK — **explicitly disable WebView `gtag` on native Capacitor** so ZERO events double-fire across WebView and native layers.
+- Privacy-by-design taxonomy: **ZERO** raw Quran search queries, **ZERO** personal reading history, **ZERO** favorite ayah IDs, **ZERO** PII.
+- Include consent/privacy disclosure alignment (Web + Google Play Data Safety), offline queueing / graceful no-op when offline, and DebugView / Realtime qualification on staging.
+
+### 4.3 Phase 6E.3 — Isolated Staging & End-to-End Qualification
+
+- **Must precede Phase 6E.4 (Recitation System).**
+- Completely isolated GCP/Firebase project, separate Cloud Run backend service, separate Firebase Hosting site, separate PostgreSQL instance/branch populated strictly with synthetic/cleared fixture data, zero production credentials or production DB connections, separate GA4 property, and independent Android staging application ID **`com.fathaker.app.staging`**.
+- Enforce real access restrictions (not merely unlisted URLs) plus `X-Robots-Tag: noindex, nofollow`, budget alerts / scale-to-zero cost controls, reversible provisioning, and documented cleanup runbook.
+- Full Web + physical Samsung Galaxy S24 Ultra end-to-end qualification (offline radio sync, retry/idempotency, Analytics DebugView/Realtime) prior to owner acceptance.
+
+---
+
+## 5. Preserved Independent Release Gates (Phase 6E.0 Status)
+
+1. **QUL Resource Licences & Attribution Compliance (`#1239`):** Improved via primary-source reassessment (`2026-12-22`), **still conditional/open** — verbatim `OFL-1.1` & KFGQPC EULA files, `qul-quran-metadata-sajda` attribution, KFGQPC derived-search-index review, and legacy `verses_verse` (Tanzil) byte-match confirmation required before Phase 6E.6.
+2. **Mutashabihat Scholarly Approval (`#1238`):** **OPEN** (`0 / 814` phrases approved; `#1238` open with `0` comments).
+3. **Production Ed25519 Trust Roots (`PRODUCTION_TRUST_ROOTS = []`):** **OPEN** (fail-closed; no production keys generated).
+4. **Production HTTPS Signed OTA Content-Update Channel:** **OPEN**.
+5. **Live Neon PG18 Provisioning, Secret Rotation & Exact Preflight (`M6`):** **OPEN**.
+6. **Production / Store Signing (Play App Signing / Release Variant Enabled):** **OPEN**.
+7. **Physical iOS / Xcode Qualification:** **UNRUN** (Linux host; no macOS/Xcode).
+8. **Live TalkBack / VoiceOver Accessibility Qualification:** **UNRUN**.
+9. **Dedicated Fathaker Recitation System / Real External Ayah Audio Verification:** **DEFERRED** to Phase 6E.4 (after Phase 6E.3 staging acceptance).
