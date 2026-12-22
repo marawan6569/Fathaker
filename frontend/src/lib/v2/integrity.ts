@@ -256,7 +256,8 @@ export async function validateManifestForClient(
       manifest.trustDomain !== "production" ||
       !manifest.distributionEligible ||
       !manifest.deploymentEligible ||
-      manifest.containsPrivatePreviewData
+      manifest.containsPrivatePreviewData ||
+      manifest.mutashabihatStatus === "private_preview_unapproved"
     ) {
       throw new ManifestValidationError(
         "PRIVATE_MANIFEST_REJECTED",
@@ -275,6 +276,24 @@ export async function validateManifestForClient(
     throw new ManifestValidationError(
       "UNSIGNED_MANIFEST",
       `Manifest '${manifest.releaseId}' does not declare signed authenticityStatus ('${manifest.trustModel.authenticityStatus}').`,
+    );
+  }
+  if (
+    manifest.trustModel.sigContractVersion !== undefined &&
+    manifest.trustModel.sigContractVersion !== "fathaker-sig-v1"
+  ) {
+    throw new ManifestValidationError(
+      "INVALID_SCHEMA",
+      `Manifest '${manifest.releaseId}' declares unsupported sigContractVersion '${manifest.trustModel.sigContractVersion}'.`,
+    );
+  }
+  if (
+    manifest.trustModel.signatureAlgorithm !== undefined &&
+    manifest.trustModel.signatureAlgorithm !== "Ed25519"
+  ) {
+    throw new ManifestValidationError(
+      "INVALID_SCHEMA",
+      `Manifest '${manifest.releaseId}' declares unsupported signatureAlgorithm '${manifest.trustModel.signatureAlgorithm}'.`,
     );
   }
   if (options.expectedReleaseId && manifest.releaseId !== options.expectedReleaseId) {
@@ -296,12 +315,32 @@ export async function validateManifestForClient(
     if (pack.id.includes("qpc-v2") || pack.id.includes("qcf")) {
       throw new ManifestValidationError("EXCLUDED_ASSET", `Excluded pack '${pack.id}' is prohibited in core library.`);
     }
+    if (options.clientMode === "production" && !pack.distributionEligible) {
+      throw new ManifestValidationError(
+        "PRIVATE_MANIFEST_REJECTED",
+        `Production client refused ineligible pack '${pack.id}' (distributionEligible=false).`,
+      );
+    }
     packMap.set(pack.id, pack);
 
     let packSum = 0;
     for (const art of pack.artifacts) {
       if (!isSafeArtifactPath(art.path)) {
         throw new ManifestValidationError("UNSAFE_PATH", `Unsafe artifact path '${art.path}' in pack '${pack.id}'.`);
+      }
+      if (options.clientMode === "production") {
+        if (!art.distributionEligible) {
+          throw new ManifestValidationError(
+            "PRIVATE_MANIFEST_REJECTED",
+            `Production client refused ineligible artifact '${art.path}' in pack '${pack.id}' (distributionEligible=false).`,
+          );
+        }
+        if (!Array.isArray(art.attributionRefs) || art.attributionRefs.length === 0) {
+          throw new ManifestValidationError(
+            "PRIVATE_MANIFEST_REJECTED",
+            `Production client refused artifact '${art.path}' in pack '${pack.id}' with empty attributionRefs.`,
+          );
+        }
       }
       if (art.decodedBytes <= 0 || art.decodedBytes > MAX_ARTIFACT_BYTES) {
         throw new ManifestValidationError("SIZE_LIMIT_EXCEEDED", `Artifact '${art.path}' exceeds size limit.`);

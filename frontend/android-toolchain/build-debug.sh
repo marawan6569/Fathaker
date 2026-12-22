@@ -13,11 +13,39 @@ frontend_dir=$(dirname "$tools_dir")
 : "${FATHAKER_NPM:?Provide the npm package directory}"
 test -f "$site/index.html"
 if [ "${FATHAKER_ALLOW_REMOTE_CONTENT:-0}" != "1" ]; then
-  if [ ! -f "$site/content/manifest.json" ] && [ ! -d "$site/content-v2/channels" ]; then
-    echo "Site must contain either schema-v2 bundled content (content-v2/channels/) or legacy content/manifest.json (set FATHAKER_ALLOW_REMOTE_CONTENT=1 for remote-download benchmark builds)." >&2
+  if [ ! -f "$site/content/manifest.json" ] && [ ! -d "$site/content-v2/channels" ] && [ ! -d "$site/content-v2/releases" ]; then
+    echo "Site must contain either schema-v2 bundled content (content-v2/channels/ or content-v2/releases/) or legacy content/manifest.json (set FATHAKER_ALLOW_REMOTE_CONTENT=1 for remote-download benchmark builds)." >&2
     exit 1
   fi
 fi
+
+# Determine effective clientMode fail-closed before touching builder staging or invoking Docker
+effective_client_mode="${FATHAKER_CLIENT_MODE:-}"
+if [ -z "$effective_client_mode" ]; then
+  if [ -d "$site/_app" ] && grep -rnq "fathaker-product-pub-v2" "$site/_app"; then
+    effective_client_mode="production"
+  else
+    effective_client_mode="private_development"
+  fi
+fi
+if [ "$effective_client_mode" != "production" ] && [ "$effective_client_mode" != "private_development" ]; then
+  echo "Invalid effective client mode: $effective_client_mode" >&2
+  exit 1
+fi
+
+if [ "$effective_client_mode" = "production" ] && [ -d "$site/_app" ]; then
+  for marker in "fathaker-dev-2026-k1" "fathaker-dev-2026-k2" "BEGIN PRIVATE KEY" "BEGIN RSA PRIVATE KEY" "quran-morphology"; do
+    if grep -rnFq "$marker" "$site/_app"; then
+      echo "PRODUCTION_BUNDLE_LEAK: Refusing Android packaging with forbidden marker '$marker' in _app." >&2
+      exit 1
+    fi
+  done
+fi
+
+if [ -d "$site/content-v2" ]; then
+  "$FATHAKER_NODE" "$frontend_dir/scripts/verify-v2-bundle.mjs" "$site/content-v2" --staged-dir "$effective_client_mode"
+fi
+
 mkdir -p "$builder/home/.android" "$builder/gradle"
 chmod 700 "$builder/home/.android"
 if [ -n "${FATHAKER_DEBUG_KEYSTORE:-}" ]; then
@@ -32,6 +60,13 @@ if [ "${FATHAKER_PRIME_GRADLE_CACHE:-0}" != "1" ]; then
   test -d "$builder/gradle/caches/modules-2"
 fi
 stage=$(mktemp -d "$builder/project.XXXXXXXX")
+cleanup_failed_stage() {
+  local rc=$?
+  if [ "$rc" -ne 0 ] && [ -d "$stage" ]; then
+    rm -rf "$stage"
+  fi
+}
+trap cleanup_failed_stage EXIT
 # Mount only this copy and dedicated caches. Omit Git, local configuration and signing material.
 cp "$tools_dir"/package{,-lock}.json "$frontend_dir/capacitor.config.json" "$stage/"
 rsync -a --exclude=build --exclude=.gradle --exclude=.idea --exclude=local.properties \

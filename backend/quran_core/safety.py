@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import secrets
+from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from django.conf import settings
-from django.db import connections
+from django.db import DEFAULT_DB_ALIAS, connections
 
 from .exceptions import UnsafeDatabaseTargetError
 
@@ -21,6 +25,261 @@ PROTECTED_DB_DIGESTS = frozenset({
     PROTECTED_BACKUP_DB_SHA256,
 })
 ALLOWED_LOCAL_PG_HOSTS = frozenset({"", "localhost", "127.0.0.1", "::1"})
+ALLOWED_LOCAL_TCP_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+ALLOWED_LOCAL_HOSTADDRS = frozenset({"127.0.0.1", "::1"})
+SYSTEM_DEFAULT_PG_SOCKET_DIRS = frozenset({"/var/run/postgresql", "/run/postgresql"})
+SAFE_PG_DRIVER_OPTIONS = frozenset({"connect_timeout", "application_name", "options", "client_encoding", "sslmode"})
+FORBIDDEN_PG_REDIRECT_OPTIONS = frozenset({"service", "passfile", "target_session_attrs", "dbname", "user", "password"})
+
+
+def _is_local_pg_socket_dir(host: str) -> bool:
+    """Return True iff host is an existing absolute local Unix socket directory (no traversal)."""
+    if not host or not os.path.isabs(host):
+        return False
+    if ".." in Path(host).parts or any(ch.isspace() for ch in host):
+        return False
+    return Path(host).is_dir()
+
+
+def resolve_effective_pg_connection_params(
+    cfg: Mapping[str, Any] | None = None,
+    *,
+    using: str = DEFAULT_DB_ALIAS,
+    require_explicit_disposable_target: bool = False,
+) -> dict[str, Any]:
+    """Resolve and validate effective Django PostgreSQL connection parameters (Phase 6E.0B / L2).
+
+    Prevents:
+    - Hidden remote hosts inside OPTIONS['host'] / OPTIONS['hostaddr'] bypassing HOST checks.
+    - Conflicting HOST vs OPTIONS['host'] or PORT vs OPTIONS['port'].
+    - Combining Unix socket HOST with TCP OPTIONS['hostaddr'].
+    - Redirect driver options such as OPTIONS['service'].
+    - Implicit fallback to the default local PostgreSQL server (:5432 or /var/run/postgresql)
+      when require_explicit_disposable_target=True.
+    """
+    settings_dict = cfg if cfg is not None else connections[using].settings_dict
+    engine = str(settings_dict.get("ENGINE", "") or "")
+    if "postgresql" not in engine and "postgis" not in engine:
+        raise UnsafeDatabaseTargetError(f"Expected a PostgreSQL engine configuration, got '{engine}'.")
+
+    dbname = str(settings_dict.get("NAME") or "").strip()
+    if not dbname:
+        raise UnsafeDatabaseTargetError("Empty PostgreSQL database NAME is not permitted.")
+
+    raw_opts = settings_dict.get("OPTIONS")
+    if raw_opts is None:
+        opts: Mapping[str, Any] = {}
+    elif isinstance(raw_opts, Mapping):
+        opts = raw_opts
+    else:
+        raise UnsafeDatabaseTargetError("PostgreSQL OPTIONS must be a mapping.")
+
+    for forbidden_opt in sorted(FORBIDDEN_PG_REDIRECT_OPTIONS):
+        if str(opts.get(forbidden_opt) or "").strip():
+            raise UnsafeDatabaseTargetError(
+                f"Refusing PostgreSQL OPTIONS['{forbidden_opt}'] override on disposable target '{dbname}'."
+            )
+
+    top_host = str(settings_dict.get("HOST") or "").strip()
+    opt_host = str(opts.get("host") or "").strip()
+    opt_hostaddr = str(opts.get("hostaddr") or "").strip()
+    top_port = str(settings_dict.get("PORT") or "").strip()
+    opt_port = str(opts.get("port") or "").strip()
+
+    if top_host and opt_host and top_host != opt_host:
+        raise UnsafeDatabaseTargetError(
+            f"Inconsistent PostgreSQL target: HOST='{top_host}' conflicts with OPTIONS['host']='{opt_host}'."
+        )
+    if top_port and opt_port and top_port != opt_port:
+        raise UnsafeDatabaseTargetError(
+            f"Inconsistent PostgreSQL target: PORT='{top_port}' conflicts with OPTIONS['port']='{opt_port}'."
+        )
+
+    effective_host = top_host or opt_host
+    effective_port = top_port or opt_port
+
+    if effective_host:
+        if effective_host.startswith("/"):
+            if not _is_local_pg_socket_dir(effective_host):
+                raise UnsafeDatabaseTargetError(
+                    f"Refusing non-existent or unsafe local PostgreSQL socket directory '{effective_host}'."
+                )
+        elif effective_host not in ALLOWED_LOCAL_TCP_HOSTS:
+            raise UnsafeDatabaseTargetError(
+                f"Refusing to run Quran Core import/rehearsal against non-local PostgreSQL host '{effective_host}'. "
+                "Only loopback or private local Unix socket disposable PostgreSQL instances are permitted."
+            )
+
+    if opt_hostaddr:
+        if opt_hostaddr not in ALLOWED_LOCAL_HOSTADDRS:
+            raise UnsafeDatabaseTargetError(
+                f"Refusing non-local PostgreSQL OPTIONS['hostaddr']='{opt_hostaddr}'."
+            )
+        if effective_host.startswith("/"):
+            raise UnsafeDatabaseTargetError(
+                f"Inconsistent PostgreSQL target: Unix socket '{effective_host}' cannot be combined with OPTIONS['hostaddr']='{opt_hostaddr}'."
+            )
+        if effective_host in ALLOWED_LOCAL_HOSTADDRS and effective_host != opt_hostaddr:
+            raise UnsafeDatabaseTargetError(
+                f"Inconsistent PostgreSQL target: host '{effective_host}' conflicts with OPTIONS['hostaddr']='{opt_hostaddr}'."
+            )
+
+    if effective_port:
+        try:
+            port_num = int(effective_port)
+        except ValueError as exc:
+            raise UnsafeDatabaseTargetError(f"Invalid PostgreSQL port '{effective_port}'.") from exc
+        if not (1 <= port_num <= 65535):
+            raise UnsafeDatabaseTargetError(f"Out-of-range PostgreSQL port '{effective_port}'.")
+        effective_port = str(port_num)
+
+    if require_explicit_disposable_target:
+        is_private_socket = (
+            effective_host.startswith("/")
+            and os.path.normpath(effective_host) not in SYSTEM_DEFAULT_PG_SOCKET_DIRS
+        )
+        is_explicit_nondefault_tcp = (
+            effective_host in ALLOWED_LOCAL_TCP_HOSTS
+            and bool(effective_port)
+            and effective_port != "5432"
+        )
+        is_system_socket_nondefault_port = (
+            effective_host.startswith("/")
+            and os.path.normpath(effective_host) in SYSTEM_DEFAULT_PG_SOCKET_DIRS
+            and bool(effective_port)
+            and effective_port != "5432"
+        )
+        if not (is_private_socket or is_explicit_nondefault_tcp or is_system_socket_nondefault_port):
+            raise UnsafeDatabaseTargetError(
+                f"Ambiguous or default PostgreSQL target refused (host={effective_host!r}, port={effective_port!r}, "
+                f"dbname={dbname!r}). Configure an explicit private Unix socket directory or loopback TCP with a non-5432 port."
+            )
+
+    driver_options: dict[str, Any] = {}
+    for opt_name in sorted(SAFE_PG_DRIVER_OPTIONS):
+        if opt_name in opts and opts[opt_name] not in (None, ""):
+            if opt_name == "sslmode" and effective_host.startswith("/"):
+                continue
+            driver_options[opt_name] = opts[opt_name]
+
+    return {
+        "dbname": dbname,
+        "host": effective_host,
+        "port": effective_port,
+        "hostaddr": opt_hostaddr,
+        "user": str(settings_dict.get("USER") or "").strip(),
+        "password": str(settings_dict.get("PASSWORD") or ""),
+        "driver_options": driver_options,
+        "transport": "unix_socket" if effective_host.startswith("/") else "tcp",
+    }
+
+
+def build_disposable_psycopg_connect_kwargs(
+    cfg: Mapping[str, Any] | None = None,
+    *,
+    using: str = DEFAULT_DB_ALIAS,
+    user: str | None = None,
+    password: str | None = None,
+    require_explicit_disposable_target: bool = True,
+) -> dict[str, Any]:
+    """Build explicit psycopg.connect() keyword arguments with zero fallback to libpq defaults."""
+    params = resolve_effective_pg_connection_params(
+        cfg,
+        using=using,
+        require_explicit_disposable_target=require_explicit_disposable_target,
+    )
+    kwargs: dict[str, Any] = {
+        "dbname": params["dbname"],
+        "user": params["user"] if user is None else user,
+        "password": params["password"] if password is None else password,
+    }
+    if params["host"]:
+        kwargs["host"] = params["host"]
+    if params["port"]:
+        kwargs["port"] = int(params["port"])
+    if params["hostaddr"]:
+        kwargs["hostaddr"] = params["hostaddr"]
+    kwargs.update(params["driver_options"])
+    return kwargs
+
+
+def open_verified_secondary_pg_connection(
+    *,
+    primary_connection,
+    user: str,
+    password: str,
+    autocommit: bool = False,
+):
+    """Open a secondary psycopg connection and prove it hits the exact same live disposable cluster & DB.
+
+    Proof uses BOTH `(current_database(), pg_postmaster_start_time())` equality AND live shared-memory
+    session advisory-lock contention (`pg_try_advisory_lock(k1, k2)` MUST fail while the primary
+    connection holds the lock, then succeed after release), working identically inside transactions
+    and autocommit without requiring table writes or elevated privileges.
+    """
+    import psycopg
+
+    assert_disposable_database(primary_connection.alias)
+    kwargs = build_disposable_psycopg_connect_kwargs(
+        primary_connection.settings_dict,
+        using=primary_connection.alias,
+        user=user,
+        password=password,
+        require_explicit_disposable_target=True,
+    )
+
+    k1 = secrets.randbelow(2**30 - 1) + 1
+    k2 = secrets.randbelow(2**30 - 1) + 1
+
+    with primary_connection.cursor() as pcur:
+        pcur.execute("SELECT current_database(), pg_catalog.pg_postmaster_start_time()")
+        primary_db, primary_start = pcur.fetchone()
+        pcur.execute("SELECT pg_catalog.pg_try_advisory_lock(%s, %s)", [k1, k2])
+        if not pcur.fetchone()[0]:
+            raise UnsafeDatabaseTargetError("Failed to acquire primary disposable-cluster verification lock.")
+
+    secondary = None
+    try:
+        secondary = psycopg.connect(**kwargs, autocommit=autocommit)
+        with secondary.cursor() as scur:
+            scur.execute("SELECT current_database(), pg_catalog.pg_postmaster_start_time()")
+            sec_db, sec_start = scur.fetchone()
+            if (sec_db, sec_start) != (primary_db, primary_start):
+                raise UnsafeDatabaseTargetError(
+                    f"Secondary PostgreSQL connection target mismatch: primary=({primary_db}, {primary_start}) "
+                    f"!= secondary=({sec_db}, {sec_start})."
+                )
+            scur.execute("SELECT pg_catalog.pg_try_advisory_lock(%s, %s)", [k1, k2])
+            if scur.fetchone()[0]:
+                scur.execute("SELECT pg_catalog.pg_advisory_unlock(%s, %s)", [k1, k2])
+                raise UnsafeDatabaseTargetError(
+                    "Secondary PostgreSQL connection failed live advisory-lock contention proof "
+                    "(not connected to the same disposable postmaster instance)."
+                )
+        with primary_connection.cursor() as pcur:
+            pcur.execute("SELECT pg_catalog.pg_advisory_unlock(%s, %s)", [k1, k2])
+        with secondary.cursor() as scur:
+            scur.execute("SELECT pg_catalog.pg_try_advisory_lock(%s, %s)", [k1, k2])
+            if not scur.fetchone()[0]:
+                raise UnsafeDatabaseTargetError(
+                    "Secondary PostgreSQL connection could not acquire verification lock after primary release."
+                )
+            scur.execute("SELECT pg_catalog.pg_advisory_unlock(%s, %s)", [k1, k2])
+        if not autocommit:
+            secondary.commit()
+        return secondary
+    except Exception:
+        try:
+            with primary_connection.cursor() as pcur:
+                pcur.execute("SELECT pg_catalog.pg_advisory_unlock(%s, %s)", [k1, k2])
+        except Exception:
+            pass
+        if secondary is not None:
+            try:
+                secondary.close()
+            except Exception:
+                pass
+        raise
 
 
 def _repo_root() -> Path:
@@ -118,13 +377,14 @@ def assert_disposable_database(
             raise UnsafeDatabaseTargetError(reason)
         return {"engine": "sqlite3", "name": name}
 
-    if "postgresql" in engine:
-        host = str(cfg.get("HOST", "") or "").strip()
-        if host not in ALLOWED_LOCAL_PG_HOSTS:
-            raise UnsafeDatabaseTargetError(
-                f"Refusing to run Quran Core import/rehearsal against non-local PostgreSQL host '{host}'. "
-                "Only loopback disposable PostgreSQL instances are permitted."
-            )
-        return {"engine": "postgresql", "name": name, "host": host or "localhost"}
+    if "postgresql" in engine or "postgis" in engine:
+        params = resolve_effective_pg_connection_params(cfg, using=using)
+        return {
+            "engine": "postgresql",
+            "name": params["dbname"],
+            "host": params["host"] or "localhost",
+            "port": params["port"],
+            "transport": params["transport"],
+        }
 
     raise UnsafeDatabaseTargetError(f"Unsupported database engine for Quran Core command: {engine}")

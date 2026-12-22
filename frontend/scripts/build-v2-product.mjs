@@ -13,18 +13,22 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
+import {
+  verifyStagedContentDirectory,
+  verifyV2BundleForPackaging,
+} from "./verify-v2-bundle.mjs";
 
 const outDirArg = process.argv[2];
 const contentRepoArg = process.argv[3];
 const legacyMediaArg = process.argv[4] || "";
 const clientMode = process.argv[5] === "production" ? "production" : "private_development";
-const channelPath =
+const entryPath =
   process.argv[6] ||
   (clientMode === "production" ? "channels/public.json" : "channels/private-dev.json");
 
 if (!outDirArg || !contentRepoArg) {
   console.error(
-    "Usage: build-v2-product.mjs <privateOutDir> <publishedV2RepoDir> [legacyMediaDir] [clientMode] [channelPath]",
+    "Usage: build-v2-product.mjs <privateOutDir> <publishedV2RepoDir> [legacyMediaDir] [clientMode] [entryPath]",
   );
   process.exit(1);
 }
@@ -38,13 +42,39 @@ if (outDir === repoRoot || outDir.startsWith(repoRoot + path.sep)) {
   throw new Error(`Refusing to build private V2 product inside Git repository: ${outDir}`);
 }
 
+const bundleV2Content = process.env.FATHAKER_BUNDLE_V2_CONTENT === "1";
+const syntheticPackagingTest = process.env.FATHAKER_SYNTHETIC_PACKAGING_TEST === "1";
+const rawSyntheticRoots =
+  syntheticPackagingTest && process.env.FATHAKER_SYNTHETIC_TEST_TRUST_ROOTS_JSON
+    ? JSON.parse(process.env.FATHAKER_SYNTHETIC_TEST_TRUST_ROOTS_JSON)
+    : undefined;
+
+if (clientMode === "production" && !syntheticPackagingTest && process.env.FATHAKER_V2_TRUST_ROOTS_JSON) {
+  throw new Error(
+    "PRODUCTION_TRUST_ROOT_OVERRIDE_FORBIDDEN: FATHAKER_V2_TRUST_ROOTS_JSON is prohibited on real production builds.",
+  );
+}
+
 // 1. Ensure generated v1 + v2 contracts/validators are up to date
 execFileSync(process.execPath, [path.join(frontendRoot, "scripts/prepare.mjs")], {
   cwd: frontendRoot,
   stdio: "inherit",
 });
 
-// 2. Read station & navigation entries from the verified schema-v2 radio-catalog pack
+// 2. Cryptographically authenticate channel/direct-manifest BEFORE reading metadata or emitting any files
+const entryFile = path.join(contentRepoDir, entryPath);
+const entryExists = fs.existsSync(entryFile);
+let verifiedBundle = null;
+
+if (bundleV2Content || entryExists) {
+  verifiedBundle = await verifyV2BundleForPackaging(contentRepoDir, entryPath, {
+    clientMode,
+    overrideTrustRoots: rawSyntheticRoots,
+    syntheticPackagingTest,
+  });
+}
+
+// 3. Extract station & navigation entries strictly from the VERIFIED radio-catalog pack
 let stationEntries = [];
 let navEntries = [];
 let mediaCatalog = null;
@@ -56,49 +86,54 @@ if (legacyMediaArg) {
   }
 }
 
-const channelFile = path.join(contentRepoDir, channelPath);
-if (fs.existsSync(channelFile)) {
-  const channel = JSON.parse(fs.readFileSync(channelFile, "utf8"));
-  const manifestPath = path.join(contentRepoDir, channel.manifestPath);
-  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-  const radioPackMeta = manifest.packs.find((p) => p.id === "radio-catalog");
-  if (radioPackMeta && radioPackMeta.artifacts?.[0]?.path) {
-    const radioFile = path.join(contentRepoDir, radioPackMeta.artifacts[0].path);
-    const radioPack = JSON.parse(fs.readFileSync(radioFile, "utf8"));
-    stationEntries = [...radioPack.stations]
-      .sort((a, b) => a.rank - b.rank)
-      .map(({ slug, name }) => ({ slug, name }));
-    if (mediaCatalog?.navigation) {
-      navEntries = radioPack.navigation
-        .map((link) => ({
-          name: link.displayName,
-          type: link.linkType,
-          href: mediaCatalog.navigation[link.id],
-        }))
-        .filter((l) => l.href);
-    }
+const radioPack = verifiedBundle?.radioCatalogPack;
+if (radioPack && Array.isArray(radioPack.stations)) {
+  stationEntries = [...radioPack.stations]
+    .sort((a, b) => a.rank - b.rank)
+    .map(({ slug, name }) => ({ slug, name }));
+  if (mediaCatalog?.navigation && Array.isArray(radioPack.navigation)) {
+    navEntries = radioPack.navigation
+      .map((link) => ({
+        name: link.displayName,
+        type: link.linkType,
+        href: mediaCatalog.navigation[link.id],
+      }))
+      .filter((l) => l.href);
   }
 }
 
 const dbName = clientMode === "production" ? "fathaker-product-pub-v2" : "fathaker-product-v2";
 const assetCacheName =
   clientMode === "production" ? "fathaker-product-pub-v2-assets" : "fathaker-product-v2-assets";
-const bundleV2Content = process.env.FATHAKER_BUNDLE_V2_CONTENT === "1";
 const v2ContentBase = process.env.FATHAKER_V2_CONTENT_BASE || "/content-v2";
+
+// Isolate build into a fresh sibling staging directory so failures NEVER leave partial or stale output
+fs.mkdirSync(path.dirname(outDir), { recursive: true });
+const stageDir = path.join(
+  path.dirname(outDir),
+  `.${path.basename(outDir)}.stage-${process.pid}-${Date.now()}`,
+);
+const backupDir = path.join(
+  path.dirname(outDir),
+  `.${path.basename(outDir)}.bak-${process.pid}-${Date.now()}`,
+);
 
 const env = {
   ...process.env,
   FATHAKER_CONTENT_SCHEMA: "v2",
   FATHAKER_CLIENT_MODE: clientMode,
-  FATHAKER_V2_CHANNEL: channelPath,
+  FATHAKER_V2_CHANNEL: entryPath,
   FATHAKER_V2_CONTENT_BASE: v2ContentBase,
   FATHAKER_BUNDLE_V2_CONTENT: bundleV2Content ? "1" : "0",
   FATHAKER_V2_DB_NAME: dbName,
   FATHAKER_V2_ASSET_CACHE: assetCacheName,
   FATHAKER_STATION_ENTRIES: JSON.stringify(stationEntries),
   FATHAKER_NAVIGATION: JSON.stringify(navEntries),
-  FATHAKER_BUILD_DIR: outDir,
+  FATHAKER_BUILD_DIR: stageDir,
 };
+if (syntheticPackagingTest && rawSyntheticRoots !== undefined) {
+  env.FATHAKER_V2_TRUST_ROOTS_JSON = JSON.stringify(rawSyntheticRoots);
+}
 
 const identity = createHash("sha256")
   .update(env.FATHAKER_CONTENT_SCHEMA)
@@ -107,7 +142,8 @@ const identity = createHash("sha256")
   .update(env.FATHAKER_V2_CONTENT_BASE)
   .update(env.FATHAKER_BUNDLE_V2_CONTENT)
   .update(env.FATHAKER_STATION_ENTRIES)
-  .update(env.FATHAKER_NAVIGATION);
+  .update(env.FATHAKER_NAVIGATION)
+  .update(env.FATHAKER_V2_TRUST_ROOTS_JSON || "");
 
 for (const root of ["src", "scripts", "static", "../shared/contracts/v2"]) {
   const absRoot = path.join(frontendRoot, root);
@@ -121,99 +157,115 @@ for (const root of ["src", "scripts", "static", "../shared/contracts/v2"]) {
 }
 env.FATHAKER_APP_VERSION = identity.digest("hex");
 
-// 3. Build the actual SvelteKit product with adapter-static
-execFileSync(process.execPath, [path.join(frontendRoot, "node_modules/vite/bin/vite.js"), "build"], {
-  cwd: frontendRoot,
-  env,
-  stdio: "inherit",
-});
+let bundledContentSummary = null;
+let stationRoutes = stationEntries.length;
+let shellAssetCount = 0;
+let shellTotalBytes = 0;
+let cacheName = "";
 
-// 4. Mount optional legacy local-media (station thumbs/artwork + 18,708 ayah audio links)
-const localMediaDir = path.join(outDir, "local-media");
-fs.mkdirSync(localMediaDir, { recursive: true });
-if (legacyMediaArg && fs.existsSync(path.resolve(legacyMediaArg))) {
-  const from = path.resolve(legacyMediaArg);
-  fs.copyFileSync(path.join(from, "catalog.json"), path.join(localMediaDir, "catalog.json"));
-  for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
-    if (entry.isFile() && /^\d+-(thumb|artwork)\.webp$/.test(entry.name)) {
-      fs.copyFileSync(path.join(from, entry.name), path.join(localMediaDir, entry.name));
+try {
+  // 4. Build the actual SvelteKit product with adapter-static into isolated stageDir
+  execFileSync(process.execPath, [path.join(frontendRoot, "node_modules/vite/bin/vite.js"), "build"], {
+    cwd: frontendRoot,
+    env,
+    stdio: "inherit",
+  });
+
+  // 4a. Audit compiled production JS bundle to ensure ZERO dev trust roots, private keys, or morphology refs
+  if (clientMode === "production") {
+    const appDir = path.join(stageDir, "_app");
+    if (fs.existsSync(appDir)) {
+      const forbiddenNeedles = [
+        "fathaker-dev-2026-k1",
+        "fathaker-dev-2026-k2",
+        "BEGIN PRIVATE KEY",
+        "BEGIN RSA PRIVATE KEY",
+        "quran-morphology",
+      ];
+      for (const entry of fs.readdirSync(appDir, { recursive: true })) {
+        const full = path.join(appDir, String(entry));
+        if (!fs.statSync(full).isFile() || !/\.(?:js|mjs|css|json)$/i.test(String(entry))) continue;
+        const text = fs.readFileSync(full, "utf8");
+        for (const needle of forbiddenNeedles) {
+          if (text.includes(needle)) {
+            throw new Error(
+              `PRODUCTION_BUNDLE_LEAK: Forbidden marker '${needle}' found in compiled production asset '${entry}'.`,
+            );
+          }
+        }
+      }
     }
   }
-} else {
-  fs.writeFileSync(
-    path.join(localMediaDir, "catalog.json"),
-    JSON.stringify({ revision: null, navigation: {}, stations: {}, audio: {} }),
-  );
-}
 
-// 4b. Optionally bundle the exact verified signed schema-v2 core release into `<outDir>/content-v2/`
-// for native Capacitor offline bootstrap (Strategy A). The app still runs full Ed25519 signature,
-// SHA-256, schema, compatibility, and atomic-activation checks on every bundled artifact.
-let bundledContentSummary = null;
-if (bundleV2Content) {
-  if (!fs.existsSync(channelFile)) {
-    throw new Error(`Cannot bundle V2 content: channel pointer missing at ${channelFile}`);
-  }
-  const channel = JSON.parse(fs.readFileSync(channelFile, "utf8"));
-  const channelSigPath = channelPath.replace(/\.json$/, ".sig.json");
-  const manifestRel = channel.manifestPath;
-  const manifestSigRel = manifestRel.replace(/\.json$/, ".sig.json");
-  const manifestAbs = path.join(contentRepoDir, manifestRel);
-  if (!fs.existsSync(manifestAbs)) {
-    throw new Error(`Cannot bundle V2 content: manifest missing at ${manifestAbs}`);
-  }
-  const manifest = JSON.parse(fs.readFileSync(manifestAbs, "utf8"));
-  if (clientMode === "production" && manifest.publicationMode !== "public_eligible") {
-    throw new Error(
-      `Refusing to bundle non-public release (${manifest.publicationMode}) into a production build.`,
+  // 5. Mount optional legacy local-media (station thumbs/artwork + 18,708 ayah audio links)
+  const localMediaDir = path.join(stageDir, "local-media");
+  fs.mkdirSync(localMediaDir, { recursive: true });
+  if (legacyMediaArg && fs.existsSync(path.resolve(legacyMediaArg))) {
+    const from = path.resolve(legacyMediaArg);
+    fs.copyFileSync(path.join(from, "catalog.json"), path.join(localMediaDir, "catalog.json"));
+    for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+      if (entry.isFile() && /^\d+-(thumb|artwork)\.webp$/.test(entry.name)) {
+        fs.copyFileSync(path.join(from, entry.name), path.join(localMediaDir, entry.name));
+      }
+    }
+  } else {
+    fs.writeFileSync(
+      path.join(localMediaDir, "catalog.json"),
+      JSON.stringify({ revision: null, navigation: {}, stations: {}, audio: {} }),
     );
   }
-  const relPaths = new Set([channelPath, channelSigPath, manifestRel, manifestSigRel]);
-  for (const pack of manifest.packs || []) {
-    for (const art of pack.artifacts || []) {
-      if (art?.path) relPaths.add(art.path);
-    }
-  }
-  for (const asset of manifest.assets || []) {
-    if (asset?.path) relPaths.add(asset.path);
-  }
-  const bundledRoot = path.join(outDir, "content-v2");
-  fs.rmSync(bundledRoot, { recursive: true, force: true });
-  let bundledBytes = 0;
-  const copied = [];
-  for (const rel of [...relPaths].sort()) {
-    if (rel.includes("..") || rel.includes("QCF_SurahHeader_COLOR")) {
-      throw new Error(`Refusing unsafe/excluded bundled content path: ${rel}`);
-    }
-    const src = path.resolve(contentRepoDir, rel);
-    if (!src.startsWith(contentRepoDir + path.sep) || !fs.existsSync(src)) {
-      throw new Error(`Missing required signed content artifact for bundling: ${rel}`);
-    }
-    const dst = path.resolve(bundledRoot, rel);
-    if (!dst.startsWith(bundledRoot + path.sep)) {
-      throw new Error(`Bundled destination escapes content-v2 root: ${rel}`);
-    }
-    fs.mkdirSync(path.dirname(dst), { recursive: true });
-    fs.copyFileSync(src, dst);
-    bundledBytes += fs.statSync(dst).size;
-    copied.push(rel);
-  }
-  bundledContentSummary = {
-    releaseId: manifest.releaseId,
-    publicationMode: manifest.publicationMode,
-    channelPath,
-    fileCount: copied.length,
-    uncompressedBytes: bundledBytes,
-  };
-}
 
-// 5. Generate verified Product Service Worker (`sw.js`) covering full SvelteKit shell + `/content-v2/assets/*`
-const files = fs
-  .readdirSync(outDir, { recursive: true })
-  .map((f) => String(f).replace(/\\/g, "/"))
-  .filter(
-    (f) =>
-      fs.statSync(path.join(outDir, f)).isFile() &&
+  // 5b. Copy ONLY cryptographically verified content-v2 files into stageDir/content-v2/
+  if (bundleV2Content) {
+    if (!verifiedBundle) {
+      throw new Error("VERIFICATION_MISSING: Cannot bundle V2 content without a verified bundle result.");
+    }
+    const bundledRoot = path.join(stageDir, "content-v2");
+    fs.mkdirSync(bundledRoot, { recursive: true });
+    let bundledBytes = 0;
+    for (const rel of verifiedBundle.relPaths) {
+      if (rel.includes("..") || rel.includes("QCF_SurahHeader_COLOR")) {
+        throw new Error(`Refusing unsafe/excluded bundled content path: ${rel}`);
+      }
+      const src = path.resolve(contentRepoDir, rel);
+      if (!src.startsWith(contentRepoDir + path.sep) || !fs.existsSync(src)) {
+        throw new Error(`Missing required verified content artifact for bundling: ${rel}`);
+      }
+      const dst = path.resolve(bundledRoot, rel);
+      if (!dst.startsWith(bundledRoot + path.sep)) {
+        throw new Error(`Bundled destination escapes content-v2 root: ${rel}`);
+      }
+      fs.mkdirSync(path.dirname(dst), { recursive: true });
+      fs.copyFileSync(src, dst);
+      bundledBytes += fs.statSync(dst).size;
+    }
+
+    // Re-verify the exact staged directory with strict recursive unlisted-file rejection
+    await verifyStagedContentDirectory(bundledRoot, {
+      clientMode,
+      entryRelPath: entryPath,
+      overrideTrustRoots: rawSyntheticRoots,
+      syntheticPackagingTest,
+    });
+
+    bundledContentSummary = {
+      releaseId: verifiedBundle.manifest.releaseId,
+      publicationMode: verifiedBundle.manifest.publicationMode,
+      entryType: verifiedBundle.entryType,
+      entryPath,
+      fileCount: verifiedBundle.relPaths.length,
+      uncompressedBytes: bundledBytes,
+      verifiedPacks: verifiedBundle.verifiedPackIds.length,
+    };
+  }
+
+  // 6. Generate verified Product Service Worker (`sw.js`) covering full SvelteKit shell
+  const files = fs
+    .readdirSync(stageDir, { recursive: true })
+    .map((f) => String(f).replace(/\\/g, "/"))
+    .filter(
+      (f) =>
+        fs.statSync(path.join(stageDir, f)).isFile() &&
       (/^radio\/[-\p{L}\p{M}\p{N}_]+\/(?:index\.html|__data\.json)$/u.test(f) ||
         /^(?:_app\/|brand\/)/.test(f) ||
         /^local-media\/\d+-thumb\.webp$/.test(f) ||
@@ -442,7 +494,7 @@ const hashes = {};
 let shellTotalBytes = 0;
 
 for (const f of files) {
-  const raw = fs.readFileSync(path.join(outDir, f));
+  const raw = fs.readFileSync(path.join(stageDir, f));
   shellTotalBytes += raw.length;
   shellHash.update(f).update(raw);
   const urlPath = new URL("/" + f.replace(/(^|\/)index\.html$/, "$1"), "https://localhost").pathname;
@@ -450,15 +502,37 @@ for (const f of files) {
   hashes[urlPath] = createHash("sha256").update(raw).digest("hex");
 }
 
-const cacheName = "fathaker-product-v2-shell-" + shellHash.digest("hex").slice(0, 24);
-fs.writeFileSync(
-  path.join(outDir, "sw.js"),
-  `const hashes=${JSON.stringify(hashes)}, shell=${JSON.stringify(urls)}, ` +
-    `cacheName=${JSON.stringify(cacheName)}, assetCacheName=${JSON.stringify(assetCacheName)}, ` +
-    `v2DbName=${JSON.stringify(dbName)}, appSchemaVersion=2, readerContractVersion="fathaker-v2.0";\n` +
-    swCode,
-  "utf8",
-);
+  shellAssetCount = urls.length;
+  cacheName = "fathaker-product-v2-shell-" + shellHash.digest("hex").slice(0, 24);
+  fs.writeFileSync(
+    path.join(stageDir, "sw.js"),
+    `const hashes=${JSON.stringify(hashes)}, shell=${JSON.stringify(urls)}, ` +
+      `cacheName=${JSON.stringify(cacheName)}, assetCacheName=${JSON.stringify(assetCacheName)}, ` +
+      `v2DbName=${JSON.stringify(dbName)}, appSchemaVersion=2, readerContractVersion="fathaker-v2.0";\n` +
+      swCode,
+    "utf8",
+  );
+
+  // 7. Atomic activation: preserve any prior valid outDir until the replacement is completely ready
+  if (fs.existsSync(outDir)) {
+    fs.renameSync(outDir, backupDir);
+    try {
+      fs.renameSync(stageDir, outDir);
+    } catch (swapErr) {
+      fs.renameSync(backupDir, outDir);
+      throw swapErr;
+    }
+    fs.rmSync(backupDir, { recursive: true, force: true });
+  } else {
+    fs.renameSync(stageDir, outDir);
+  }
+} catch (err) {
+  fs.rmSync(stageDir, { recursive: true, force: true });
+  if (fs.existsSync(backupDir) && !fs.existsSync(outDir)) {
+    fs.renameSync(backupDir, outDir);
+  }
+  throw err;
+}
 
 console.log(
   JSON.stringify(
@@ -466,12 +540,13 @@ console.log(
       status: "PASS",
       outDir,
       clientMode,
-      channelPath,
+      entryPath,
+      channelPath: entryPath,
       dbName,
       assetCacheName,
       cacheName,
-      stationRoutes: stationEntries.length,
-      shellAssetCount: urls.length,
+      stationRoutes,
+      shellAssetCount,
       shellTotalBytes,
       bundledContent: bundledContentSummary,
     },

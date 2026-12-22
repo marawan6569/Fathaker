@@ -1688,12 +1688,14 @@ class Phase6CPostgreSQLConcurrencyAndRoleTests(TransactionTestCase):
             self.assertFalse(has_legacy_public_fn, "Legacy unqualified public.quran_core_* functions must be removed")
 
         try:
-            conn_str = (
-                f"host={db_settings.get('HOST') or '127.0.0.1'} "
-                f"port={db_settings.get('PORT') or 5432} "
-                f"dbname={db_name} user={role_name} password={role_pw}"
-            )
-            with psycopg.connect(conn_str, autocommit=False) as app_conn:
+            from .safety import open_verified_secondary_pg_connection
+
+            with open_verified_secondary_pg_connection(
+                primary_connection=connection,
+                user=role_name,
+                password=role_pw,
+                autocommit=False,
+            ) as app_conn:
                 with app_conn.cursor() as cur:
                     # 1. Ordinary role CAN read locked Quran data
                     cur.execute("SELECT text_raw FROM quran_core_tokenscripttext WHERE id = %s", [fx["tst1"].id])
@@ -1791,7 +1793,12 @@ class Phase6CPostgreSQLConcurrencyAndRoleTests(TransactionTestCase):
                     """
                 )
 
-            with psycopg.connect(conn_str, autocommit=False) as hijack_conn:
+            with open_verified_secondary_pg_connection(
+                primary_connection=connection,
+                user=role_name,
+                password=role_pw,
+                autocommit=False,
+            ) as hijack_conn:
                 with hijack_conn.cursor() as cur:
                     # Plant shadowing temp tables AND temp functions in pg_temp
                     cur.execute("CREATE TEMP TABLE quran_core_contentrelease (id BIGINT, status TEXT, corpus_id BIGINT)")

@@ -22,6 +22,7 @@ from typing import Any
 from django.db import connection as default_connection
 
 GUARD_SCHEMA = "quran_core_guard"
+EXPECTED_MIGRATION_HEAD = "0008_phase6c_pg_immutability_hardening"
 EXPECTED_GUARD_TRIGGER_COUNT = 32
 EXPECTED_GUARD_TRIGGER_FUNCTION_COUNT = 21
 EXPECTED_GUARD_HELPER_FUNCTION_COUNT = 9
@@ -29,6 +30,100 @@ EXPECTED_GUARD_TOTAL_FUNCTION_COUNT = (
     EXPECTED_GUARD_TRIGGER_FUNCTION_COUNT + EXPECTED_GUARD_HELPER_FUNCTION_COUNT
 )
 REQUIRED_SEARCH_PATH_CONFIG = "search_path=pg_catalog, pg_temp"
+
+# Exact active Phase 6D (migration 0008) guard inventory:
+# 32 BEFORE ... FOR EACH ROW triggers (no WHEN condition, no column-subset UPDATE OF filter).
+EXPECTED_GUARD_TRIGGERS: dict[tuple[str, str], tuple[str, str, tuple[str, ...]]] = {
+    ("quran_core_assetfile", "trg_qc_guard_assetfile"): ("guard_assetfile", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_assetpack", "trg_qc_guard_assetpack"): ("guard_assetpack", "BEFORE", ("DELETE", "UPDATE")),
+    ("quran_core_ayah", "trg_qc_guard_ayah"): ("guard_canonical_corpus_child", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_ayahsearchprofile", "trg_qc_guard_ayahsearchprofile"): ("guard_ayahsearchprofile", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_contentrelease", "trg_qc_guard_contentrelease"): ("guard_contentrelease", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_contentreleaseassetpack", "trg_qc_guard_pin_assetpack"): ("guard_release_pin", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_contentreleasecorrection", "trg_qc_guard_pin_correction"): ("guard_release_pin", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_contentreleasemushaflayout", "trg_qc_guard_pin_mushaflayout"): ("guard_release_pin", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_contentreleasemutashabihat", "trg_qc_guard_pin_mutashabihat"): ("guard_release_pin", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_contentreleaserenderprofile", "trg_qc_guard_pin_renderprofile"): ("guard_release_pin", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_contentreleasescriptvariant", "trg_qc_guard_pin_scriptvariant"): ("guard_release_pin", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_contentreleasesearchprofile", "trg_qc_guard_pin_searchprofile"): ("guard_release_pin", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_contentreleasesourceversion", "trg_qc_guard_pin_sourceversion"): ("guard_release_pin", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_editorialcorrection", "trg_qc_guard_editorialcorrection"): ("guard_editorialcorrection", "BEFORE", ("DELETE", "UPDATE")),
+    ("quran_core_mushafedition", "trg_qc_guard_mushafedition"): ("guard_mushafedition", "BEFORE", ("DELETE", "UPDATE")),
+    ("quran_core_mushaflayoutversion", "trg_qc_guard_mushaflayoutversion"): ("guard_mushaflayoutversion", "BEFORE", ("DELETE", "UPDATE")),
+    ("quran_core_mushaflayoutversion_equivalent_source_versions", "trg_qc_guard_layout_equiv_sources"): ("guard_layout_equiv_sources", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_mushafline", "trg_qc_guard_mushafline"): ("guard_mushaf_layout_child", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_mushafpage", "trg_qc_guard_mushafpage"): ("guard_mushaf_layout_child", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_mutashabihatoccurrence", "trg_qc_guard_mutashabihatoccurrence"): ("guard_mutashabihatoccurrence", "BEFORE", ("DELETE", "UPDATE")),
+    ("quran_core_mutashabihatphrase", "trg_qc_guard_mutashabihatphrase"): ("guard_mutashabihatphrase", "BEFORE", ("DELETE", "UPDATE")),
+    ("quran_core_qurancorpus", "trg_qc_guard_qurancorpus"): ("guard_qurancorpus", "BEFORE", ("DELETE", "UPDATE")),
+    ("quran_core_qurandivision", "trg_qc_guard_qurandivision"): ("guard_canonical_corpus_child", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_qurantoken", "trg_qc_guard_qurantoken"): ("guard_canonical_corpus_child", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_rawsourcerecord", "trg_qc_guard_rawsourcerecord"): ("guard_rawsourcerecord", "BEFORE", ("DELETE", "UPDATE")),
+    ("quran_core_renderprofile", "trg_qc_guard_renderprofile"): ("guard_renderprofile", "BEFORE", ("DELETE", "UPDATE")),
+    ("quran_core_scriptfontcompatibility", "trg_qc_guard_scriptfontcompatibility"): ("guard_scriptfontcompatibility", "BEFORE", ("DELETE",)),
+    ("quran_core_scriptvariant", "trg_qc_guard_scriptvariant"): ("guard_scriptvariant", "BEFORE", ("DELETE", "UPDATE")),
+    ("quran_core_searchprofileversion", "trg_qc_guard_searchprofileversion"): ("guard_searchprofileversion", "BEFORE", ("DELETE", "UPDATE")),
+    ("quran_core_sourceversion", "trg_qc_guard_sourceversion"): ("guard_sourceversion", "BEFORE", ("DELETE", "UPDATE")),
+    ("quran_core_surah", "trg_qc_guard_surah"): ("guard_canonical_corpus_child", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+    ("quran_core_tokenscripttext", "trg_qc_guard_tokenscripttext"): ("guard_tokenscripttext", "BEFORE", ("DELETE", "INSERT", "UPDATE")),
+}
+
+# 30 SECURITY DEFINER functions in quran_core_guard (21 trigger + 9 helper).
+EXPECTED_GUARD_FUNCTIONS: dict[str, tuple[str, str]] = {
+    # 9 helpers
+    "asset_pack_is_pinned_locked": ("p_pack_id bigint", "boolean"),
+    "corpus_has_locked_release": ("p_corpus_id bigint", "boolean"),
+    "is_locked_status": ("p_status text", "boolean"),
+    "layout_version_is_frozen": ("p_lv_id bigint, p_require_locked_release boolean", "boolean"),
+    "mutashabihat_source_is_pinned_locked": ("p_sv_id bigint", "boolean"),
+    "release_is_locked": ("p_release_id bigint", "boolean"),
+    "render_profile_is_frozen": ("p_rp_id bigint", "boolean"),
+    "script_variant_is_frozen": ("p_sv_id bigint", "boolean"),
+    "search_profile_is_frozen": ("p_sp_id bigint", "boolean"),
+    # 21 trigger functions
+    "guard_assetfile": ("", "trigger"),
+    "guard_assetpack": ("", "trigger"),
+    "guard_ayahsearchprofile": ("", "trigger"),
+    "guard_canonical_corpus_child": ("", "trigger"),
+    "guard_contentrelease": ("", "trigger"),
+    "guard_editorialcorrection": ("", "trigger"),
+    "guard_layout_equiv_sources": ("", "trigger"),
+    "guard_mushaf_layout_child": ("", "trigger"),
+    "guard_mushafedition": ("", "trigger"),
+    "guard_mushaflayoutversion": ("", "trigger"),
+    "guard_mutashabihatoccurrence": ("", "trigger"),
+    "guard_mutashabihatphrase": ("", "trigger"),
+    "guard_qurancorpus": ("", "trigger"),
+    "guard_rawsourcerecord": ("", "trigger"),
+    "guard_release_pin": ("", "trigger"),
+    "guard_renderprofile": ("", "trigger"),
+    "guard_scriptfontcompatibility": ("", "trigger"),
+    "guard_scriptvariant": ("", "trigger"),
+    "guard_searchprofileversion": ("", "trigger"),
+    "guard_sourceversion": ("", "trigger"),
+    "guard_tokenscripttext": ("", "trigger"),
+}
+
+
+def _decode_tgtype(tgtype: int) -> tuple[str, bool, tuple[str, ...]]:
+    """Decode PostgreSQL pg_trigger.tgtype bitmask into (timing, is_row, sorted_events)."""
+    if tgtype & 2:
+        timing = "BEFORE"
+    elif tgtype & 64:
+        timing = "INSTEAD OF"
+    else:
+        timing = "AFTER"
+    is_row = bool(tgtype & 1)
+    events: list[str] = []
+    if tgtype & 4:
+        events.append("INSERT")
+    if tgtype & 8:
+        events.append("DELETE")
+    if tgtype & 16:
+        events.append("UPDATE")
+    if tgtype & 32:
+        events.append("TRUNCATE")
+    return timing, is_row, tuple(sorted(events))
 
 _IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_$]*$")
 
@@ -607,25 +702,48 @@ def run_pg_runtime_security_preflight(
                 """
                 SELECT
                     p.proname,
+                    pg_catalog.pg_get_function_identity_arguments(p.oid) AS fn_args,
+                    pg_catalog.pg_get_function_result(p.oid) AS fn_result,
                     (p.prorettype = 'trigger'::regtype) AS is_trigger_fn,
                     p.prosecdef,
                     COALESCE(%s = ANY(p.proconfig), FALSE) AS has_pinned_search_path,
                     pg_catalog.has_function_privilege(%s, p.oid, 'EXECUTE') AS rt_exec,
                     pg_catalog.has_function_privilege('public', p.oid, 'EXECUTE') AS pub_exec,
-                    pg_catalog.pg_has_role(%s, p.proowner, 'MEMBER') AS rt_owns_fn
+                    pg_catalog.pg_has_role(%s, p.proowner, 'MEMBER') AS rt_owns_fn,
+                    pg_catalog.pg_get_userbyid(p.proowner) AS fn_owner
                 FROM pg_catalog.pg_proc p
                 JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
                 WHERE n.nspname = %s
-                ORDER BY p.proname
+                ORDER BY p.proname, fn_args
                 """,
                 [REQUIRED_SEARCH_PATH_CONFIG, target_role, target_role, GUARD_SCHEMA],
             )
             fn_rows = cursor.fetchall()
-            trig_fn_count = sum(1 for r in fn_rows if r[1])
-            helper_fn_count = sum(1 for r in fn_rows if not r[1])
+            trig_fn_count = sum(1 for r in fn_rows if r[3])
+            helper_fn_count = sum(1 for r in fn_rows if not r[3])
             catalog_counts["guardFunctionsTotal"] = len(fn_rows)
             catalog_counts["guardTriggerFunctions"] = trig_fn_count
             catalog_counts["guardHelperFunctions"] = helper_fn_count
+
+            observed_fns_by_name: dict[str, list[tuple[Any, ...]]] = {}
+            for r in fn_rows:
+                observed_fns_by_name.setdefault(r[0], []).append(r)
+
+            missing_fns = sorted(set(EXPECTED_GUARD_FUNCTIONS) - set(observed_fns_by_name))
+            unexpected_fns = sorted(set(observed_fns_by_name) - set(EXPECTED_GUARD_FUNCTIONS))
+            sig_mismatches: list[str] = []
+            for fn_name, (exp_args, exp_ret) in sorted(EXPECTED_GUARD_FUNCTIONS.items()):
+                matches = observed_fns_by_name.get(fn_name, [])
+                if not matches:
+                    continue
+                if len(matches) != 1:
+                    sig_mismatches.append(f"{fn_name}(overloaded x{len(matches)})")
+                    continue
+                _name, obs_args, obs_ret = matches[0][0], matches[0][1], matches[0][2]
+                if obs_args != exp_args or obs_ret != exp_ret:
+                    sig_mismatches.append(
+                        f"{fn_name}(got ({obs_args})->{obs_ret}, expected ({exp_args})->{exp_ret})"
+                    )
 
             if (
                 len(fn_rows) != EXPECTED_GUARD_TOTAL_FUNCTION_COUNT
@@ -642,11 +760,30 @@ def run_pg_runtime_security_preflight(
                             f"{EXPECTED_GUARD_HELPER_FUNCTION_COUNT} helper), found {len(fn_rows)} "
                             f"({trig_fn_count} trigger + {helper_fn_count} helper)."
                         ),
-                        remediation="Verify migration quran_core.0008_phase6c_pg_immutability_hardening is applied cleanly.",
+                        remediation=f"Verify migration quran_core.{EXPECTED_MIGRATION_HEAD} is applied cleanly.",
                     )
                 )
 
-            unhardened = [r[0] for r in fn_rows if not (r[2] and r[3])]
+            if missing_fns or unexpected_fns or sig_mismatches:
+                parts = []
+                if missing_fns:
+                    parts.append(f"missing={','.join(missing_fns[:5])}")
+                if unexpected_fns:
+                    parts.append(f"unexpected={','.join(unexpected_fns[:5])}")
+                if sig_mismatches:
+                    parts.append(f"signature_mismatch={'; '.join(sig_mismatches[:5])}")
+                findings.append(
+                    PreflightFinding(
+                        code="GUARD_FUNCTION_INVENTORY_MISMATCH",
+                        severity="ERROR",
+                        message=(
+                            f"Exact function inventory mismatch in '{GUARD_SCHEMA}': {' | '.join(parts)}."
+                        ),
+                        remediation=f"Reconcile '{GUARD_SCHEMA}' strictly against migration quran_core.{EXPECTED_MIGRATION_HEAD}.",
+                    )
+                )
+
+            unhardened = [r[0] for r in fn_rows if not (r[4] and r[5])]
             if unhardened:
                 findings.append(
                     PreflightFinding(
@@ -656,11 +793,11 @@ def run_pg_runtime_security_preflight(
                             f"{len(unhardened)} function(s) in '{GUARD_SCHEMA}' lack SECURITY DEFINER "
                             f"or pinned '{REQUIRED_SEARCH_PATH_CONFIG}': {', '.join(unhardened[:5])}."
                         ),
-                        remediation="Re-apply migration quran_core.0008_phase6c_pg_immutability_hardening.",
+                        remediation=f"Re-apply migration quran_core.{EXPECTED_MIGRATION_HEAD}.",
                     )
                 )
 
-            rt_exec_fns = [r[0] for r in fn_rows if r[4]]
+            rt_exec_fns = [r[0] for r in fn_rows if r[6]]
             if rt_exec_fns:
                 findings.append(
                     PreflightFinding(
@@ -677,7 +814,7 @@ def run_pg_runtime_security_preflight(
                     )
                 )
 
-            pub_exec_fns = [r[0] for r in fn_rows if r[5]]
+            pub_exec_fns = [r[0] for r in fn_rows if r[7]]
             if pub_exec_fns:
                 findings.append(
                     PreflightFinding(
@@ -690,7 +827,7 @@ def run_pg_runtime_security_preflight(
                     )
                 )
 
-            rt_owned_fns = [r[0] for r in fn_rows if r[6]]
+            rt_owned_fns = [f"{r[0]}(owner={r[9]})" for r in fn_rows if r[8]]
             if rt_owned_fns:
                 findings.append(
                     PreflightFinding(
@@ -698,16 +835,27 @@ def run_pg_runtime_security_preflight(
                         severity="ERROR",
                         message=(
                             f"Runtime role '{target_role}' owns (or inherits ownership of) {len(rt_owned_fns)} "
-                            f"function(s) in '{GUARD_SCHEMA}'."
+                            f"function(s) in '{GUARD_SCHEMA}': {', '.join(rt_owned_fns[:5])}."
                         ),
                         remediation=f"Ensure all functions in '{GUARD_SCHEMA}' are owned by the migration/owner role.",
                     )
                 )
 
-        # Verify all 32 immutability triggers exist, are enabled, and point to quran_core_guard
+        # Verify exact 32 immutability triggers: schema, table, trigger name, function, signature,
+        # timing, event set, FOR EACH ROW, enabled state, no WHEN filter, no column-scoped filter.
         cursor.execute(
             """
-            SELECT t.tgname, c.relname, t.tgenabled, fn_ns.nspname
+            SELECT
+                c.relname,
+                t.tgname,
+                t.tgenabled,
+                fn_ns.nspname,
+                p.proname,
+                pg_catalog.pg_get_function_identity_arguments(p.oid) AS fn_args,
+                pg_catalog.pg_get_function_result(p.oid) AS fn_result,
+                t.tgtype,
+                (t.tgqual IS NOT NULL) AS has_when_clause,
+                COALESCE(pg_catalog.cardinality(t.tgattr), 0) AS scoped_col_count
             FROM pg_catalog.pg_trigger t
             JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
             JOIN pg_catalog.pg_namespace tbl_ns ON tbl_ns.oid = c.relnamespace
@@ -716,15 +864,57 @@ def run_pg_runtime_security_preflight(
             WHERE NOT t.tgisinternal
               AND tbl_ns.nspname = %s
               AND t.tgname LIKE 'trg_qc_guard_%%'
-            ORDER BY t.tgname
+            ORDER BY c.relname, t.tgname
             """,
             [data_schema],
         )
         trigger_rows = cursor.fetchall()
         catalog_counts["guardTriggersTotal"] = len(trigger_rows)
-        catalog_counts["guardTriggersEnabled"] = sum(
-            1 for r in trigger_rows if r[2] in ("O", "A") and r[3] == GUARD_SCHEMA
-        )
+        observed_triggers = {(r[0], r[1]): r for r in trigger_rows}
+
+        exact_valid_triggers = 0
+        disabled_or_misplaced: list[str] = []
+        trigger_config_mismatches: list[str] = []
+        for key, row in sorted(observed_triggers.items()):
+            tbl_name, trg_name, enabled, fn_schema, fn_name, fn_args, fn_ret, tgtype, has_when, scoped_cols = row
+            timing, is_row, events = _decode_tgtype(int(tgtype))
+            if enabled not in ("O", "A") or fn_schema != GUARD_SCHEMA:
+                disabled_or_misplaced.append(f"{trg_name}@{tbl_name}(enabled={enabled},schema={fn_schema})")
+                continue
+            spec = EXPECTED_GUARD_TRIGGERS.get(key)
+            if spec is None:
+                continue
+            exp_fn, exp_timing, exp_events = spec
+            reasons: list[str] = []
+            if fn_name != exp_fn:
+                reasons.append(f"fn={fn_name}!={exp_fn}")
+            if fn_args != "" or fn_ret != "trigger":
+                reasons.append(f"sig=({fn_args})->{fn_ret}")
+            if timing != exp_timing:
+                reasons.append(f"timing={timing}!={exp_timing}")
+            if events != exp_events:
+                reasons.append(f"events={','.join(events)}!={','.join(exp_events)}")
+            if not is_row:
+                reasons.append("orientation=STATEMENT!=ROW")
+            if has_when:
+                reasons.append("has_when_clause=True")
+            if int(scoped_cols) > 0:
+                reasons.append(f"column_scoped_cols={scoped_cols}")
+            if reasons:
+                trigger_config_mismatches.append(f"{trg_name}@{tbl_name}({';'.join(reasons)})")
+            else:
+                exact_valid_triggers += 1
+
+        catalog_counts["guardTriggersEnabled"] = exact_valid_triggers
+
+        missing_triggers = [
+            f"{t}@{tbl}"
+            for (tbl, t) in sorted(set(EXPECTED_GUARD_TRIGGERS) - set(observed_triggers))
+        ]
+        unexpected_triggers = [
+            f"{t}@{tbl}"
+            for (tbl, t) in sorted(set(observed_triggers) - set(EXPECTED_GUARD_TRIGGERS))
+        ]
 
         if len(trigger_rows) != EXPECTED_GUARD_TRIGGER_COUNT:
             findings.append(
@@ -735,15 +925,27 @@ def run_pg_runtime_security_preflight(
                         f"Expected {EXPECTED_GUARD_TRIGGER_COUNT} immutability triggers in schema '{data_schema}', "
                         f"found {len(trigger_rows)}."
                     ),
-                    remediation="Apply migration quran_core.0008_phase6c_pg_immutability_hardening as the migration/owner role.",
+                    remediation=f"Apply migration quran_core.{EXPECTED_MIGRATION_HEAD} as the migration/owner role.",
                 )
             )
 
-        disabled_or_misplaced = [
-            f"{r[0]}@{r[1]}(enabled={r[2]},schema={r[3]})"
-            for r in trigger_rows
-            if r[2] not in ("O", "A") or r[3] != GUARD_SCHEMA
-        ]
+        if missing_triggers or unexpected_triggers:
+            parts = []
+            if missing_triggers:
+                parts.append(f"missing={','.join(missing_triggers[:5])}")
+            if unexpected_triggers:
+                parts.append(f"unexpected={','.join(unexpected_triggers[:5])}")
+            findings.append(
+                PreflightFinding(
+                    code="GUARD_TRIGGER_INVENTORY_MISMATCH",
+                    severity="ERROR",
+                    message=(
+                        f"Exact trigger inventory mismatch in schema '{data_schema}': {' | '.join(parts)}."
+                    ),
+                    remediation=f"Reconcile triggers strictly against migration quran_core.{EXPECTED_MIGRATION_HEAD}.",
+                )
+            )
+
         if disabled_or_misplaced:
             findings.append(
                 PreflightFinding(
@@ -753,7 +955,20 @@ def run_pg_runtime_security_preflight(
                         f"{len(disabled_or_misplaced)} immutability trigger(s) are disabled or not bound to "
                         f"'{GUARD_SCHEMA}': {', '.join(disabled_or_misplaced[:5])}."
                     ),
-                    remediation="Re-enable all trg_qc_guard_* triggers and ensure migration 0008 is cleanly applied.",
+                    remediation=f"Re-enable all trg_qc_guard_* triggers and ensure migration {EXPECTED_MIGRATION_HEAD} is cleanly applied.",
+                )
+            )
+
+        if trigger_config_mismatches:
+            findings.append(
+                PreflightFinding(
+                    code="GUARD_TRIGGER_CONFIG_MISMATCH",
+                    severity="ERROR",
+                    message=(
+                        f"{len(trigger_config_mismatches)} immutability trigger(s) have invalid definitions: "
+                        f"{', '.join(trigger_config_mismatches[:5])}."
+                    ),
+                    remediation=f"Recreate mismatched triggers per migration quran_core.{EXPECTED_MIGRATION_HEAD}.",
                 )
             )
 
