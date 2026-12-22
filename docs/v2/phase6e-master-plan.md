@@ -1,7 +1,7 @@
 # Fathaker V2 — Phase 6E Master Release Roadmap (Post-Separation Reset)
 
-**Status:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED** *(Phase 6E.0B authorized locally next; Phase 6E.1 NOT started)*
-**Active Release Baseline:** `v2` restored to accepted Phase 6D checkpoint `d2693bffe84c16fc50d23584d256aaa5681cce70` (Phase 6E.0 checkpoint `530e73c98f55c54fcf43626dc138ceb90517168b` owner accepted & closed; production `main` & `origin/main` untouched @ `fc5c3b3aba3b5133faa396701731f66426c08c0b`).
+**Status:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED · PHASE 6E.0B — IMPLEMENTED — PENDING OWNER REVIEW** *(Phase 6E.1 NOT started)*
+**Active Release Baseline:** `v2` above pushed Phase 6E.0 closure commit `3dec490c394d42c0783bf2462061057c86fc1c92` (`origin/v2` @ `3dec490c394d42c0783bf2462061057c86fc1c92`; Phase 6E.0B commits are local-only awaiting owner review; production `main` & `origin/main` untouched @ `fc5c3b3aba3b5133faa396701731f66426c08c0b`).
 **Archived Experiment (Separated):** `experimental/quran-morphology` @ `3d15f5ffd86ebf7d11f632ce36a0a35dbcdb975c` (offline bundle SHA-256 `3d813b577d1a7f88928347c66f087fcd8d55d70264abfb84234635fd3900449a`).
 **Companion Specifications:** [Primary-Source Licence Reassessment & Attribution Strategy](phase6e0-licence-reassessment.md) · [Phase 6 Ledger](quran-core-phase6.md) · [Phase 6C Security Architecture](quran-core-phase6c-security.md) · [Phase 6D Mobile Qualification](quran-core-phase6d-mobile.md)
 
@@ -38,7 +38,7 @@ Evaluated directly against the restored accepted Phase 6D baseline (`d2693bffe84
 | Phase | Title | Status | Core Scope & Exit Criteria |
 |---|---|---|---|
 | **6E.0** | **Project Separation & Release Planning** | **OWNER ACCEPTED — CLOSED** | Archive `experimental/quran-morphology` + offline bundle; restore local `v2` to `d2693bf`; audit `H6`/`M6`/`L2` portability; primary-source QUL licence reassessment (`2026-12-22`); qualify restored baseline; update roadmap, report & portable archive. QQL & QME formally separated as future independent projects. |
-| **6E.0B** | **Focused Release Integrity Hardening** | **AUTHORIZED NEXT (LOCAL)** | Clean, morphology-free implementation of **`H6`**, **`M6`**, and **`L2`** only (zero new features, zero migrations, zero ordinary search changes). Verified by targeted sentinel/preflight/socket tests + full SQLite/PG17/frontend/Chromium regressions + private Android scratch APK packaging check. |
+| **6E.0B** | **Focused Release Integrity Hardening** | **IMPLEMENTED — PENDING OWNER REVIEW** *(local-only)* | Clean, morphology-free implementation of **`H6`** (authenticated build-time packaging, `verify-v2-bundle.mjs`, optional-pack eligibility, source-attribution closure, atomic staging, Android `build-debug.sh` gate), **`M6`** (exact 32-trigger / 30-function Phase 6D `0008` PG preflight inventory), and **`L2`** (effective PG `HOST`/`PORT`/`OPTIONS` resolution + advisory-lock cluster-identity proof). Zero new deps, zero new migrations, zero ordinary search changes. |
 | **6E.1** | **Live Radio Services** | **PLANNED** | Reuse existing `backend/radio/urls.py` cleanly; `GET /radio/api/stats/` & `POST /radio/api/events/`; offline-first IndexedDB persistent FIFO queue; idempotent `eventId` receipts; transactional PG constraints (`RadioInstallationLike`, `RadioViewEventReceipt`); cross-tab Web Locks + IDB fallback sync; strict favorite vs like separation; preserve all historical production counters; full offline usability. |
 | **6E.2** | **Unified Analytics** | **PLANNED** | Existing production GA4 `G-6NHQ4PT7XH`; Web/PWA + native Android Firebase Analytics; separate staging GA4 property; zero duplicate WebView+native events; privacy-by-design (zero Quran search queries, zero personal reading history); consent/privacy disclosure; DebugView/Realtime verification; dev/test block against `G-6NHQ4PT7XH`. |
 | **6E.3** | **Isolated Staging & End-to-End Qualification** *(MUST precede 6E.4)* | **PLANNED** | Isolated GCP/Firebase project, Cloud Run backend, Firebase Hosting frontend, separate PostgreSQL with synthetic data, zero prod credentials/DB, separate GA4 property, Android `com.fathaker.app.staging`, access restrictions + `noindex`, cost controls, cleanup runbook, Web + physical Samsung Galaxy S24 Ultra E2E acceptance (incl. offline radio sync & analytics realtime). |
@@ -88,13 +88,23 @@ Evaluated directly against the restored accepted Phase 6D baseline (`d2693bffe84
 
 ---
 
-## 5. Preserved Independent Release Gates (Phase 6E.0 Status)
+## 5. Preserved Independent Release Gates & Early Licence Follow-Up Schedule (`Phase 6E.0B` Status)
 
-1. **QUL Resource Licences & Attribution Compliance (`#1239`):** Improved via primary-source reassessment (`2026-12-22`), **still conditional/open** — verbatim `OFL-1.1` & KFGQPC EULA files, `qul-quran-metadata-sajda` attribution, KFGQPC derived-search-index review, and legacy `verses_verse` (Tanzil) byte-match confirmation required before Phase 6E.6.
+### Early Licence Follow-Up Items (Scheduled Before Phase 6E.3 Staging Qualification Where Feasible)
+
+> Documentation and scheduling only during Phase 6E.0B — zero licences silently assigned, zero eligibility flags edited, and zero Quran text, normalization, source archive, or published content changes made.
+
+1. **`quran-search.legacyCompat` (`verses_verse`) Original Source & Redistribution Evidence:** Establish byte-level provenance and exact redistribution terms (e.g., comparison against official `tanzil.net` export) before Phase 6E.3 staging qualification where feasible, and before Phase 6E.6 release candidate.
+2. **`qul-quran-metadata-sajda` Attribution Coverage:** Complete missing `sajda` attribution reference coverage inside the `source-attribution` contract (and `quran-core` `attributionRefs`) before Phase 6E.3 staging qualification where feasible.
+3. **KFGQPC Derived-Search-Index Licensing Review (Retained):** Complete legal/licensing review covering derived search indexes built from `qpc-hafs-wbw` / KFGQPC text alongside verbatim `OFL-1.1` (`DigitalKhattV2`) and KFGQPC EULA notice bundling.
+
+### All Independent Release Gates
+
+1. **QUL Resource Licences & Attribution Compliance (`#1239`):** Improved via primary-source reassessment (`2026-12-22`), **still conditional/open** — early follow-ups above (`quran-search.legacyCompat`, `qul-quran-metadata-sajda`, KFGQPC derived-search-index review) plus verbatim `OFL-1.1` & KFGQPC EULA files required before Phase 6E.6.
 2. **Mutashabihat Scholarly Approval (`#1238`):** **OPEN** (`0 / 814` phrases approved; `#1238` open with `0` comments).
-3. **Production Ed25519 Trust Roots (`PRODUCTION_TRUST_ROOTS = []`):** **OPEN** (fail-closed; no production keys generated).
+3. **Production Ed25519 Trust Roots (`PRODUCTION_TRUST_ROOTS = []`):** **OPEN** (fail-closed; no production keys generated; enforced at runtime AND build time via `H6`).
 4. **Production HTTPS Signed OTA Content-Update Channel:** **OPEN**.
-5. **Live Neon PG18 Provisioning, Secret Rotation & Exact Preflight (`M6`):** **OPEN**.
+5. **Live Neon PG18 Provisioning, Secret Rotation & Exact Preflight (`M6`):** **OPEN** (exact 32-trigger / 30-function preflight ready locally; live Neon untouched).
 6. **Production / Store Signing (Play App Signing / Release Variant Enabled):** **OPEN**.
 7. **Physical iOS / Xcode Qualification:** **UNRUN** (Linux host; no macOS/Xcode).
 8. **Live TalkBack / VoiceOver Accessibility Qualification:** **UNRUN**.

@@ -509,10 +509,23 @@ execute the following provisioning upgrades (full SQL and commands in
    - Keep the **direct** migration/owner URL strictly in operator-only credential storage
      (never mounted on Cloud Run and never granted to the runtime service account).
    - After verified cutover, disable or destroy the superseded owner-role secret version.
-4. **Run fail-closed deployment preflight before cutover:**
+4. **Run fail-closed deployment preflight before cutover (updated in Phase 6E.0B / `M6`):**
    - Run `python manage.py check_pg_runtime_security --role fathaker_app_runtime` via the
      direct migration URL and `python manage.py check_pg_runtime_security --json` via the
      pooled runtime URL. Both must exit `0` (`PASS`) before routing production traffic.
+   - As of Phase 6E.0B (`M6`), `check_pg_runtime_security` enforces the **exact** Phase 6D
+     migration `0008_phase6c_pg_immutability_hardening` catalog inventory rather than
+     aggregate counts alone:
+     - **32 exact `BEFORE ... FOR EACH ROW` triggers** (`trg_qc_guard_*` on `public.quran_core_*`),
+       verifying target table, trigger name, `quran_core_guard` function name/signature, timing,
+       sorted event set, row-level orientation, enabled state (`O`/`A`), no `WHEN` filter
+       (`tgqual IS NULL`), no column-scoped `UPDATE OF` filter (`cardinality(tgattr) = 0`), and
+       zero unexpected `trg_qc_guard_*` triggers.
+     - **30 exact `SECURITY DEFINER` functions in `quran_core_guard`** (**21 trigger functions**
+       returning `trigger` + **9 helper functions** returning `boolean`), verifying exact identity
+       arguments, return type, `search_path=pg_catalog, pg_temp`, non-runtime ownership, zero
+       `EXECUTE` grants to `PUBLIC` or the runtime role, zero unexpected extra functions in
+       `quran_core_guard`, and zero legacy `public.quran_core_*` functions.
 5. **Safe rollback discipline:**
    - Create a Neon branch/snapshot before applying `0007`/`0008`.
    - Reversing `0008 → 0007` preserves all database/schema privilege restrictions (never
