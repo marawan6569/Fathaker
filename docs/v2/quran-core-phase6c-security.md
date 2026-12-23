@@ -307,7 +307,7 @@ Phase 6C implementation and defensive/operational verification are **OWNER ACCEP
 
 ## 11. Phases 6E.0B and 6E.0B-R1 to R3 — Release Integrity Hardening (`H6`, `M6`, `L2`)
 
-Status: **PHASE 6E.0B-R3 — IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION** *(local commits on `v2` above `origin/v2@3dec490c394d42c0783bf2462061057c86fc1c92`; no new dependency, no new migration, `PRODUCTION_TRUST_ROOTS = []` unchanged)*.
+Status: **PHASE 6E.0B — OWNER ACCEPTED — CLOSED** *(final independent review: PASS; commits on `v2` above `origin/v2@3dec490c394d42c0783bf2462061057c86fc1c92`; no new dependency, no new migration, `PRODUCTION_TRUST_ROOTS = []` unchanged)*.
 
 The first independent audit returned `H6` **BLOCKED**, `M6` **PASS** and `L2` **BLOCKED**. The second one, of Phase 6E.0B-R1, passed everything except `H6.3` (an approved phrase could declare a source range that ran backwards) and `L2.2` (the approved PostgreSQL endpoint could differ from the one Django used). It also questioned how the web builder replaces an earlier output. Phase 6E.0B-R2 corrects all three. Its audit passed `H6.3` and `L2.2` and blocked only the deletion of replaced web outputs, which Phase 6E.0B-R3 removes. This section describes the code after Phase 6E.0B-R3.
 

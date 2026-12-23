@@ -2,9 +2,9 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
-## Priority 17 · Phase 6E.0B-R3 — Focused Filesystem Remediation (IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION)
+## Priority 17 · Phase 6E.0B-R3 — Focused Filesystem Remediation (OWNER ACCEPTED — PHASE 6E.0B CLOSED)
 
-**Status:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.0B-R3 — IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION** · **PHASE 6E.1 — NOT STARTED**. Local on `v2`. Nothing was pushed, merged, deployed or published.
+**Status:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.0B — OWNER ACCEPTED — CLOSED** (with R1, R2 and R3, on 2026-12-23) · **PHASE 6E.1 — AUTHORIZED, LOCAL ONLY**. The final independent review returned `PASS — READY FOR OWNER ACCEPTANCE` without material blockers. This closure was pushed to `origin/v2`. Nothing was merged into `main`, deployed or published.
 
 The independent audit of 6E.0B-R2 passed `H6.3` and `L2.2`. It blocked one issue: while deleting a replaced web output, the builder could follow a nested directory that had just become a link and delete an identical file elsewhere.
 
@@ -15,9 +15,11 @@ The independent audit of 6E.0B-R2 passed `H6.3` and `L2.2`. It blocked one issue
 - **Inherited, not repeated:** all other results of Priority 16.
 - **Limits:** [security document, §11](docs/v2/quran-core-phase6c-security.md).
 
-**Next Action:** Stop for the focused independent verification of `feec984`. Do NOT push any 6E.0B commit, and do NOT start **Phase 6E.1 — Live Radio Services**, until the owner accepts this phase.
+**Accepted, non-blocking limitations:** kept outputs accumulate until removed by hand, a crash between the two renames can need a manual rename, other build tools work by path in the private directory, and build records are unsigned.
 
-## Priority 16 · Phase 6E.0B-R2 — Final Focused Remediation Following Independent Re-Audit (NOT ACCEPTED — COMPLETED BY PRIORITY 17)
+**Next Action:** Phase 6E.1 — Live Radio Services. Its commits stay local until an independent review.
+
+## Priority 16 · Phase 6E.0B-R2 — Final Focused Remediation Following Independent Re-Audit (ACCEPTED WITH PRIORITY 17)
 
 > **Read this section as history.** The independent audit passed `H6.3` and `L2.2`. The deletion of a replaced output described here no longer exists.
 
@@ -54,7 +56,7 @@ Qualification of `762f2b3` from a clean clone:
 
 **Not repeated**, because everything these suites run on is unchanged since R1: the PWA suite, 6B reliability and 6C security. The export tests ran only as part of the SQLite CI leg. **Not executed:** the GitHub workflow itself, an emulator, a physical device. `versionCode` is still 5. Evidence and the review archive are listed in the gitignored `HANDOFF.local.md`.
 
-## Priority 15 · Phase 6E.0B-R1 — Independent Audit Remediation & Release Integrity Qualification (NOT ACCEPTED — COMPLETED BY PRIORITY 16)
+## Priority 15 · Phase 6E.0B-R1 — Independent Audit Remediation & Release Integrity Qualification (ACCEPTED WITH PRIORITY 17)
 
 > **Read this section as history.** The second independent audit passed everything here except `H6.3` and `L2.2`.
 
@@ -97,7 +99,7 @@ No emulator or physical device was used. The scratch APK is not for distribution
 
 **Deletion rule from the owner (2026-12-23):** never delete recursively through a variable that could be empty, least of all in an `EXIT` trap. Delete only the exact temporary directory you created, after checking its canonical path and owner, and delete nothing if a check fails.
 
-## Priority 14 · Phase 6E.0B — Focused Release Integrity Hardening (`H6`, `M6`, `L2`) (NOT ACCEPTED — SUPERSEDED BY PRIORITY 15)
+## Priority 14 · Phase 6E.0B — Focused Release Integrity Hardening (`H6`, `M6`, `L2`) (ACCEPTED WITH PRIORITY 17)
 
 > **Read this section as history.** The independent audit returned `H6` BLOCKED, `M6` PASS and `L2` BLOCKED. The logs cited below predate the last executable commit and do not record which revision they tested. The "atomic" output swap covers ordinary failures only, not a crash.
 
