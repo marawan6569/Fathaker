@@ -1,5 +1,6 @@
 <script lang="ts">
   import { afterNavigate } from "$app/navigation";
+  import { track } from "../../../lib/analytics";
   import { catalog, catalogLoaded, type Station } from "../../../lib/catalog";
   import { recordV2StationView, syncV2Radio } from "../../../lib/v2/runtime";
   import {
@@ -32,6 +33,7 @@
     if (entered.id || !found) return;
     entered.id = found.id;
     void recordV2StationView(found.id);
+    track("radio_open", { station_id: found.id });
   }
   // A station that was unknown at first, as soon as a refresh brings it.
   $effect(() => {

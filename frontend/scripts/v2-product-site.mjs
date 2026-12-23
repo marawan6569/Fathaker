@@ -17,6 +17,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
+import { PRODUCTION_WEB_ID } from "./analytics-config.mjs";
+import { FRAME_PATHS, frameFiles } from "./analytics-frame.mjs";
 import { STATIC_ASSET_PATHS } from "./static-sources.mjs";
 import { isJsonDocument } from "./v2-publication-policy.mjs";
 import {
@@ -45,6 +47,7 @@ const PRECACHED_PATHS = [
   /^radio\/[-\p{L}\p{M}\p{N}_]+\/index\.html$/u,
   /^_app\/(?:version\.json|immutable\/[\w./-]+\.(?:js|css|woff2|svg|png|webp))$/,
   /^local-media\/(?:catalog\.json|\d+-thumb\.webp)$/,
+  /^analytics\/frame\.(?:html|js)$/, // assertAnalytics() knows which build may have them
 ];
 const OTHER_PATHS = [/^(?:sw\.js|fathaker-build\.json)$/, /^local-media\/\d+-artwork\.webp$/];
 
@@ -85,9 +88,9 @@ const shellHashes = (files) =>
   );
 
 /** Call this last, because it records every other file of the site. */
-export function writeBuildMetadata(siteDir, { clientMode, syntheticTrustRoots, appVersion, bundledContent }) {
+export function writeBuildMetadata(siteDir, { clientMode, syntheticTrustRoots, appVersion, analytics, bundledContent }) {
   const shellFiles = shellHashes(readTree(siteDir));
-  const meta = { schema: 1, product: "fathaker-v2", clientMode, syntheticTrustRoots, appVersion, bundledContent, shellFiles };
+  const meta = { schema: 1, product: "fathaker-v2", clientMode, syntheticTrustRoots, appVersion, analytics, bundledContent, shellFiles };
   fs.writeFileSync(path.join(siteDir, BUILD_METADATA_FILE), JSON.stringify(meta) + "\n");
 }
 
@@ -161,6 +164,30 @@ function assertCompiledMode(files, clientMode) {
 }
 
 /**
+ * Only the website build that the record names may reach Google, only with the configuration in the record,
+ * and only from the frame. Builds from before analytics have no such entry and must contain none of it.
+ */
+function assertAnalytics(files, meta) {
+  const config = meta?.analytics ?? null;
+  const expected = frameFiles(config);
+  for (const rel of FRAME_PATHS) {
+    if (files.get(rel)?.toString("utf8") !== expected[rel]) {
+      reject("ANALYTICS_MISMATCH", `'${rel}' does not belong to a build with analytics ${JSON.stringify(config)}.`);
+    }
+  }
+  const live = config?.environment === "production" && config.target === "web";
+  for (const [rel, bytes] of files) {
+    if (isContent(rel) || rel === BUILD_METADATA_FILE) continue;
+    if (bytes.includes("googletagmanager.com") && !Object.hasOwn(expected, rel)) {
+      reject("ANALYTICS_LEAK", `'${rel}' loads Google's tag outside the analytics frame.`);
+    }
+    if (bytes.includes(PRODUCTION_WEB_ID) && !live) {
+      reject("ANALYTICS_LEAK", `'${rel}' names the live property, but this is not the public website.`);
+    }
+  }
+}
+
+/**
  * Verify a finished site. Returns its mode, bundled content identity and complete file inventory.
  *
  * A site without build metadata is a schema-v1 site, or a V2 site from before the metadata existed.
@@ -195,6 +222,7 @@ export async function verifyProductSite(
   }
   const clientMode = meta?.clientMode ?? requestedMode;
   if (isV2) assertCompiledMode(files, clientMode);
+  if (isV2) assertAnalytics(files, meta);
   if (meta?.syntheticTrustRoots && !syntheticPackagingTest) {
     reject("SYNTHETIC_BUILD_REFUSED", "This site was compiled with synthetic test trust roots.");
   }
@@ -255,6 +283,7 @@ export async function verifyProductSite(
   return {
     product: isV2 ? "fathaker-v2" : "fathaker-v1",
     clientMode: clientMode ?? null,
+    analytics: meta?.analytics ?? null,
     bundledContent: content,
     files: [...files].map(([rel, bytes]) => ({ path: rel, bytes: bytes.length, sha256: sha256(bytes) })),
   };
@@ -324,10 +353,15 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.met
         allowRemoteContent: process.env.FATHAKER_ALLOW_REMOTE_CONTENT === "1",
         ...syntheticTrustOptionsFromEnv(),
       });
+      // This command is the first step of packaging an app.
+      const analytics = result.analytics?.environment ?? "off";
+      if (result.analytics?.target === "web") {
+        reject("ANALYTICS_TARGET_CONFLICT", "This site reports as a website. Build it with FATHAKER_ANALYTICS_TARGET=android.");
+      }
       fs.writeFileSync(inventoryPath, JSON.stringify(result), { mode: 0o600 });
       const content = result.bundledContent;
       console.log(
-        `SITE_VERIFIED product=${result.product} mode=${result.clientMode} files=${result.files.length} ` +
+        `SITE_VERIFIED product=${result.product} mode=${result.clientMode} analytics=${analytics} files=${result.files.length} ` +
           `release=${content?.releaseId ?? "none"} manifest=${content?.manifestSha256 ?? "none"} contentFiles=${content?.files.length ?? 0}`,
       );
     } else {

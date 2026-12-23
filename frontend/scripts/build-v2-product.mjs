@@ -13,6 +13,7 @@
  *   whichever one the build was given.
  * - FATHAKER_RADIO_API names the server of the live radio catalog and counters: `same-origin`, an exact
  *   origin such as https://api.example.org, or `off` (the default). See `radio-api.mjs`.
+ * - FATHAKER_ANALYTICS turns on usage statistics (off by default). See `analytics-config.mjs`.
  * - FATHAKER_BUNDLE_V2_CONTENT=1 ships the release inside the site. Otherwise the site has no
  *   content-v2/ directory at all.
  *
@@ -37,6 +38,8 @@ import {
   syntheticTrustOptionsFromEnv,
   verifyV2BundleForPackaging,
 } from "./verify-v2-bundle.mjs";
+import { analyticsConfig } from "./analytics-config.mjs";
+import { frameFiles } from "./analytics-frame.mjs";
 import { inspectOutput, openStage, resolveOutputDir } from "./output-dir.mjs";
 import { radioApiBase } from "./radio-api.mjs";
 import { assertStaticSources } from "./static-sources.mjs";
@@ -112,6 +115,7 @@ const assetCacheName = `${dbName}-assets`;
 const v2ContentBase = process.env.FATHAKER_V2_CONTENT_BASE || "/content-v2";
 
 const radioApi = radioApiBase(process.env.FATHAKER_RADIO_API, clientMode);
+const analytics = analyticsConfig(process.env, clientMode); // vite.config.js reads the same settings
 
 const env = {
   ...process.env,
@@ -138,6 +142,7 @@ const identity = createHash("sha256")
   .update(env.FATHAKER_V2_MANIFEST)
   .update(env.FATHAKER_V2_CONTENT_BASE)
   .update(env.FATHAKER_RADIO_API_BASE)
+  .update(JSON.stringify(analytics))
   .update(env.FATHAKER_BUNDLE_V2_CONTENT)
   .update(env.FATHAKER_STATION_ENTRIES)
   .update(env.FATHAKER_NAVIGATION)
@@ -193,6 +198,11 @@ try {
       path.join(localMediaDir, "catalog.json"),
       JSON.stringify({ revision: null, navigation: {}, stations: {}, audio: {} }),
     );
+  }
+
+  for (const [rel, text] of Object.entries(frameFiles(analytics))) {
+    fs.mkdirSync(path.dirname(path.join(stageDir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(stageDir, rel), text);
   }
 
   // 5. Write the verified bytes themselves. The repository may have changed since it was read.
@@ -463,6 +473,7 @@ for (const f of files) {
     clientMode,
     syntheticTrustRoots: syntheticPackagingTest,
     appVersion: env.FATHAKER_APP_VERSION,
+    analytics,
     bundledContent: bundleV2Content ? verifiedBundle.identity : null,
   });
   await verifyProductSite(stageDir, { requestedMode: clientMode, allowRemoteContent: true, ...trustOptions });
@@ -494,6 +505,7 @@ console.log(
       assetCacheName,
       cacheName,
       radioApi: radioApi || "off",
+      analytics: analytics ?? "off",
       stationRoutes,
       shellAssetCount,
       shellTotalBytes,

@@ -1,7 +1,9 @@
 <script lang="ts">
   import { afterNavigate, beforeNavigate, goto } from "$app/navigation";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { get } from "svelte/store";
+  import { track } from "../../../lib/analytics";
+  import { observeReading } from "../../../lib/analytics/observe";
   import { catalog, type Verse } from "../../../lib/catalog";
   import { read, preference } from "../../../lib/db";
   import { digits, listen, segments } from "../../../lib/reader";
@@ -33,6 +35,18 @@
 
   let v2Reader = $state<ReturnType<typeof MushafReader> | null>(null);
   let v2CurrentPos = $state<CanonicalReadingPosition | null>(null);
+  // How the Mushaf is used: that it was opened, its mode, and for how long. Never which page.
+  let readingMode: ReadingMode = "printed";
+  let reading: ReturnType<typeof observeReading> | undefined;
+  let v2Open = $derived(IS_V2_PRODUCT && !!$v2Provider);
+  $effect(() => {
+    if (!v2Open) return;
+    readingMode = untrack(() => v2CurrentPos?.mode ?? $v2Personal.readingPosition?.mode ?? "printed");
+    track("mushaf_open", { reading_mode: readingMode });
+    const observed = (reading = observeReading(() => readingMode));
+    return () => observed.stop();
+  });
+
   let v2StatusMsg = $state("");
   let v2StatusTimer: ReturnType<typeof setTimeout> | undefined;
   let v2MutModal = $state<{
@@ -58,6 +72,7 @@
     pageNum: number,
     initialPhraseId: number | null = null,
   ) {
+    track("mutashabihat_open", { open_source: "mushaf" });
     const id = ++modalSeq;
     v2MutModal = {
       id,
@@ -134,6 +149,11 @@
       verseKey: null,
       mode: pos.mode,
     };
+    if (v2CurrentPos && pos.page !== v2CurrentPos.page) reading?.turned();
+    if (v2CurrentPos && pos.mode !== v2CurrentPos.mode) {
+      readingMode = pos.mode;
+      track("mushaf_mode", { reading_mode: pos.mode });
+    }
     v2CurrentPos = cleanPos;
     void updateV2ReadingPosition(cleanPos);
   }
@@ -342,6 +362,7 @@
           playingVerseKey={v2PlayingVerseKey}
           isAudioPlaying={$playback.playing}
           onThemeToggle={handleV2ThemeToggle}
+          onImmersiveChange={(entered) => track("mushaf_immersive", { immersive: entered ? "entered" : "exited" })}
           onShowMutashabihatChange={(show) => void setV2ReaderPreference("showMutashabihat", show)}
           onFontScaleChange={(sc) => void setV2ReaderPreference("fontScale", sc)}
           onOpenMutashabihat={(ayah, p, pid) => handleV2OpenMutashabihat(ayah, p, pid ?? null)}

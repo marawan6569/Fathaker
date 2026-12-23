@@ -1,6 +1,8 @@
 <script lang="ts">
   import { snapshot } from "$app/navigation";
   import { onDestroy, onMount } from "svelte";
+  import { track } from "../../../lib/analytics";
+  import { resultsBucket } from "../../../lib/analytics/events";
   import { catalog, type Verse } from "../../../lib/catalog";
   import { state as library } from "../../../lib/offline";
   import type { Mode, Query } from "../../../lib/search";
@@ -110,6 +112,7 @@
   );
 
   function openV2Mut(hit: SearchHitV2) {
+    track("mutashabihat_open", { open_source: "search" });
     const id = ++modalSeq;
     v2MutModal = {
       id,
@@ -146,7 +149,7 @@
 
   function runV2Search(
     customQuery?: Partial<SearchQueryV2>,
-    options: { append?: boolean } = {},
+    options: { append?: boolean; restored?: boolean } = {},
   ) {
     const rel = $v2PinnedReleaseId ?? $v2InstallState.activeReleaseId;
     if (!rel) return;
@@ -190,6 +193,7 @@
 
     const request = ++v2Seq;
     const append = Boolean(options.append);
+    const style = v2MatchingStyle;
     if (append) {
       v2LoadingMore = true;
     } else {
@@ -211,6 +215,15 @@
         v2LastMatchMode = data.matchMode ?? plainQuery.matchMode ?? "contains";
         term = (plainQuery.text ?? "").trim();
         v2Error = "";
+        // How the search is used. Never what for: not the text, not the filters, not what was found.
+        if (!append && !options.restored) {
+          track("quran_search", {
+            match_mode: v2LastMatchMode,
+            match_style: style,
+            search_scope: !term ? "filters" : hasFilter ? "text_and_filters" : "text",
+            results: resultsBucket(v2Total),
+          });
+        }
       } else if (data.kind === "error") {
         v2Error = data.error || "تعذر تنفيذ البحث المحلي";
       }
@@ -409,7 +422,7 @@
     if (IS_V2_PRODUCT && v2RestoreQuery && $v2InstallState.activeReleaseId) {
       const saved = v2RestoreQuery;
       v2RestoreQuery = undefined;
-      runV2Search({ ...saved.query, offset: 0, limit: Math.max(V2_BATCH, saved.count) });
+      runV2Search({ ...saved.query, offset: 0, limit: Math.max(V2_BATCH, saved.count) }, { restored: true });
     } else if (IS_V2_PRODUCT && v2PendingUrlSearch && $v2InstallState.activeReleaseId) {
       v2PendingUrlSearch = false;
       runV2Search();
@@ -848,6 +861,7 @@
             <a
               class="ds-button ds-secondary ds-result-open"
               href={"/verses/mushaf/#page=" + hit.page1421h + "&ayah=" + hit.verseKey}
+              onclick={() => track("search_result_open", {})}
             >
               في المصحف
             </a>

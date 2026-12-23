@@ -1,9 +1,13 @@
 import { sveltekit } from "@sveltejs/kit/vite";
 import adapter from "@sveltejs/adapter-static";
+import { analyticsConfig } from "./scripts/analytics-config.mjs";
 
 const v2ContentBase = process.env.FATHAKER_V2_CONTENT_BASE || "/content-v2";
 // build-v2-product.mjs derives and checks this from FATHAKER_RADIO_API. Empty: no live radio.
 const radioApiBase = process.env.FATHAKER_RADIO_API_BASE || "";
+const clientMode = process.env.FATHAKER_CLIENT_MODE || "production";
+// Checked here as well, so that no way of building can pass by the rules. Schema v1 never has analytics.
+const analytics = process.env.FATHAKER_CONTENT_SCHEMA === "v2" ? analyticsConfig(process.env, clientMode) : null;
 const connectSrc = ["self"];
 for (const base of [v2ContentBase, radioApiBase]) {
   if (!/^https?:\/\//.test(base)) continue;
@@ -21,7 +25,7 @@ export default {
     __STATIONS__: process.env.FATHAKER_STATION_ENTRIES || "[]",
     __NAVIGATION__: process.env.FATHAKER_NAVIGATION || "[]",
     __FATHAKER_CONTENT_SCHEMA__: JSON.stringify(process.env.FATHAKER_CONTENT_SCHEMA || "v1"),
-    __FATHAKER_CLIENT_MODE__: JSON.stringify(process.env.FATHAKER_CLIENT_MODE || "production"),
+    __FATHAKER_CLIENT_MODE__: JSON.stringify(clientMode),
     __FATHAKER_V2_CHANNEL__: JSON.stringify(process.env.FATHAKER_V2_CHANNEL || "channels/public.json"),
     __FATHAKER_V2_MANIFEST__: JSON.stringify(process.env.FATHAKER_V2_MANIFEST || ""),
     __FATHAKER_V2_CONTENT_BASE__: JSON.stringify(v2ContentBase),
@@ -29,6 +33,7 @@ export default {
     __FATHAKER_V2_DB_NAME__: JSON.stringify(process.env.FATHAKER_V2_DB_NAME || "fathaker-product-v2"),
     __FATHAKER_V2_ASSET_CACHE__: JSON.stringify(process.env.FATHAKER_V2_ASSET_CACHE || "fathaker-product-v2-assets"),
     __FATHAKER_RADIO_API_BASE__: JSON.stringify(radioApiBase),
+    __FATHAKER_ANALYTICS__: JSON.stringify(analytics),
     __FATHAKER_V2_TRUST_ROOTS__: process.env.FATHAKER_V2_TRUST_ROOTS_JSON || "undefined",
   },
   plugins: [

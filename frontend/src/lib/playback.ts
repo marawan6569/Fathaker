@@ -5,6 +5,9 @@ import { AudioController,idle,type PlayerState,type Track } from "./audio";
 export const playback=writable<PlayerState>({...idle});
 type Controller = Pick<AudioController, "select" | "toggle" | "stop" | "volume" | "mute" | "seek" | "next" | "previous" | "dispose">;
 let engine: Controller | undefined;
+let media: HTMLAudioElement | undefined;
+/** Seconds the current source has played. Null in the app, where the player is not on this page. */
+export const mediaTime=()=>media?.currentTime ?? null;
 export const phaseLabel: Record<PlayerState["phase"],string>={idle:"",loading:"جارٍ الاتصال",playing:"قيد التشغيل",paused:"متوقف مؤقتاً",buffering:"جارٍ تحميل الصوت",interrupted:"انقطع التشغيل",failed:"تعذر التشغيل",ended:"انتهى التسجيل"};
 export function attach(element:HTMLAudioElement){
   const native = android();
@@ -13,6 +16,7 @@ export function attach(element:HTMLAudioElement){
     engine = controller;
     return () => { controller.dispose(); engine = undefined; };
   }
+  media=element;
   const session=navigator.mediaSession;
   const actions:MediaSessionAction[]=[];
   let previousKey:string|undefined;

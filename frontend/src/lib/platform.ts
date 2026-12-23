@@ -4,10 +4,15 @@ export interface NativeAudioPlugin {
   command(options: {action: string; tracks?: Track[]; value?: number}): Promise<Partial<PlayerState>>;
   addListener(event: "state", handler: (state: Partial<PlayerState>) => void): {remove(): Promise<void>};
 }
+export interface NativeAnalyticsPlugin {
+  consent(options: {granted: boolean}): Promise<void>;
+  log(options: {name: string; params: Record<string, string | number>}): Promise<void>;
+}
 interface NativePlatform {
   getPlatform(): string;
   Plugins: {
     FathakerAudio: NativeAudioPlugin;
+    FathakerAnalytics?: NativeAnalyticsPlugin;
     FathakerDevice: {
       library(): Promise<{revision: string}>;
       share(options: {url: string}): Promise<void>;

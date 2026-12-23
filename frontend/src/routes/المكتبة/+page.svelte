@@ -2,6 +2,8 @@
   import { onMount } from "svelte";
   import { state as offline, pause, resume } from "../../lib/offline";
   import { preference } from "../../lib/db";
+  import AnalyticsSettings from "../../lib/ui/AnalyticsSettings.svelte";
+  import { startAnalytics, track } from "../../lib/analytics";
   import { android } from "../../lib/platform";
   import BrandInfo from "../../lib/ui/BrandInfo.svelte";
   import { installPrompt, installApp, iosInstructions } from "../../lib/pwa";
@@ -21,6 +23,7 @@
   } from "../../lib/v2/runtime";
   let theme = $state("system");
   let native = $state(false);
+  let analytics = $state(false);
   let used = $state(0);
   let lifecycleBusy = $state(false);
   let lifecycleNote = $state("");
@@ -31,6 +34,7 @@
   ] as const;
   onMount(() => {
     native = !!android();
+    analytics = startAnalytics();
     theme = localStorage.getItem("fathaker-theme") ?? "system";
     const syncTheme = (event: StorageEvent) => {
       if (event.key === "fathaker-theme") theme = event.newValue ?? "system";
@@ -71,12 +75,24 @@
     else void preference("theme", value);
   }
 
+  const report = (library_action: "pause" | "resume" | "verify" | "rollback" | "apply_update", ok = true) =>
+    track("library_action", { library_action, action_result: ok ? "done" : "failed" });
+  function pauseLibrary() {
+    void pause();
+    report("pause");
+  }
+  function resumeLibrary() {
+    void resume();
+    report("resume");
+  }
+
   async function handleV2VerifyRepair() {
     if (lifecycleBusy) return;
     lifecycleBusy = true;
     lifecycleNote = "جارٍ فحص سلامة ملفات المكتبة...";
     try {
       const res = await verifyAndRepairV2({ allowOfflineRollback: true });
+      report("verify", res.ok);
       lifecycleNote = res.ok
         ? res.repaired
           ? "تم فحص المكتبة وإصلاح الملفات بنجاح."
@@ -94,6 +110,7 @@
     lifecycleNote = "جارٍ الرجوع إلى الإصدار السابق المحفوظ...";
     try {
       const res = await rollbackV2();
+      report("rollback", res.ok);
       lifecycleNote = res.ok
         ? "تم الرجوع إلى الإصدار السابق بنجاح دون فقدان بياناتك."
         : res.error || "تعذر الرجوع إلى الإصدار السابق.";
@@ -106,7 +123,7 @@
     if (lifecycleBusy) return;
     lifecycleBusy = true;
     try {
-      await adoptActiveV2Release();
+      report("apply_update", !!(await adoptActiveV2Release()));
       lifecycleNote = "تم التبديل إلى الإصدار المحدّث في هذا التبويب.";
     } finally {
       lifecycleBusy = false;
@@ -150,9 +167,9 @@
     {/if}
     <div class="settings-actions">
       {#if ["preparing", "downloading"].includes($offline.phase)}
-        <button class="ds-button ds-secondary" onclick={pause}>إيقاف التنزيل</button>
+        <button class="ds-button ds-secondary" onclick={pauseLibrary}>إيقاف التنزيل</button>
       {:else if $offline.phase === "ready" || $offline.phase === "update"}
-        <button class="ds-button ds-secondary" onclick={resume} disabled={lifecycleBusy}>التحقق من التحديثات</button>
+        <button class="ds-button ds-secondary" onclick={resumeLibrary} disabled={lifecycleBusy}>التحقق من التحديثات</button>
         {#if IS_V2_PRODUCT}
           <button class="ds-button ds-secondary" onclick={handleV2VerifyRepair} disabled={lifecycleBusy} data-testid="btn-verify-repair">فحص السلامة</button>
           {#if $v2PendingReleaseId}
@@ -163,10 +180,10 @@
           {/if}
         {/if}
         {#if !native}
-          <button class="ds-button ds-secondary" onclick={pause}>إيقاف التحديثات التلقائية</button>
+          <button class="ds-button ds-secondary" onclick={pauseLibrary}>إيقاف التحديثات التلقائية</button>
         {/if}
       {:else}
-        <button class="ds-button ds-primary" onclick={resume} disabled={lifecycleBusy}>استئناف</button>
+        <button class="ds-button ds-primary" onclick={resumeLibrary} disabled={lifecycleBusy}>استئناف</button>
         {#if IS_V2_PRODUCT}
           <button class="ds-button ds-secondary" onclick={handleV2VerifyRepair} disabled={lifecycleBusy} data-testid="btn-verify-repair">فحص وإصلاح</button>
           {#if $v2InstallState.canRollbackOffline}
@@ -264,6 +281,8 @@
       </div>
     </section>
   {/if}
+
+  {#if analytics}<AnalyticsSettings {native} />{/if}
 
   {#if $installPrompt || $iosInstructions}
     <section class="settings-card">

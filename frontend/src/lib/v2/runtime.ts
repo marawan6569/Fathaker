@@ -21,6 +21,7 @@ import type {
   ReaderNavigation,
   ReadingMode,
 } from "../mushaf/types";
+import { track } from "../analytics";
 import { digits } from "../reader";
 import type { Track } from "../audio";
 import { play } from "../playback";
@@ -477,6 +478,7 @@ export async function toggleFavoriteAyah(verseKey: string): Promise<boolean> {
   );
   v2Personal.update((cur) => ({ ...cur, loaded: true, favoriteAyahs: nextFavs }));
   notifyPersonalUpdated();
+  track("ayah_favorite", { change: added ? "added" : "removed" });
   return added;
 }
 
@@ -500,6 +502,7 @@ export async function saveV2Bookmark(
   );
   v2Personal.update((cur) => ({ ...cur, loaded: true, bookmarks: nextBms }));
   notifyPersonalUpdated();
+  track("bookmark", { change: "added" });
   return entry;
 }
 
@@ -511,6 +514,7 @@ export async function removeV2Bookmark(verseKey: string): Promise<void> {
   );
   v2Personal.update((cur) => ({ ...cur, loaded: true, bookmarks: nextBms }));
   notifyPersonalUpdated();
+  track("bookmark", { change: "removed" });
 }
 
 export async function setV2ReaderPreference(

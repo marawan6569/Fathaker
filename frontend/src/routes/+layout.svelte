@@ -14,6 +14,10 @@
   import NavLinks from "../lib/ui/NavLinks.svelte";
   import BrandInfo from "../lib/ui/BrandInfo.svelte";
   import LibraryNotice from "../lib/ui/LibraryNotice.svelte";
+  import AnalyticsNotice from "../lib/ui/AnalyticsNotice.svelte";
+  import { track } from "../lib/analytics";
+  import { routeLabel } from "../lib/analytics/events";
+  import { observeApp } from "../lib/analytics/observe";
   import { android } from "../lib/platform";
   import { observeInstall } from "../lib/pwa";
   import { observePopovers, closePopovers } from "../lib/popovers";
@@ -24,8 +28,10 @@
     setV2Theme,
   } from "../lib/v2/runtime";
   import "./shell.css";
-  afterNavigate(() => {
+  afterNavigate(({ from, to }) => {
     closePopovers();
+    // The Mushaf changes its fragment with every page. That is not another page view.
+    if (from?.url.pathname !== to?.url.pathname) track("page_view", { route: routeLabel(to?.route.id) });
     recordAppRoute(page.url.pathname);
     if (typeof document !== "undefined" && !page.url.pathname.includes("/verses/mushaf/")) {
       document.documentElement.classList.remove("mushaf-immersive", "mushaf-chrome-visible");
@@ -35,6 +41,7 @@
     }
   });
   let native = $state(false);
+  let analytics = $state(false);
   let theme = $state("system");
   let systemDark = $state(false);
   let dark = $derived(theme === "dark" || (theme === "system" && systemDark));
@@ -76,6 +83,8 @@
     updateScheme();
     scheme.addEventListener("change", updateScheme);
     const stop = observeTabs();
+    const usage = observeApp();
+    analytics = usage.available;
     const stopPopovers = observePopovers();
     const stopBackNav = installBackNavigation(() => goto("/", { replaceState: true }));
     const timer = setTimeout(refresh, 50);
@@ -111,6 +120,7 @@
     document.addEventListener("visibilitychange", syncResume);
     return () => {
       stop();
+      usage.stop();
       stopPopovers();
       stopBackNav();
       stopInstall();
@@ -204,6 +214,7 @@
   </div>
 </header>
 <LibraryNotice />
+{#if analytics}<AnalyticsNotice />{/if}
 <main id="main-content" tabindex="-1">{@render children()}</main>
 <nav class="mobile-navigation" class:native aria-label="التنقل الرئيسي للجوال">
   {#if native}<a href="/" class="brand-nav-link" class:active={page.url.pathname === "/"} aria-current={page.url.pathname === "/" ? "page" : undefined}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 4.5 10v9.5a1 1 0 0 0 1 1h4.5v-6h4v6h4.5a1 1 0 0 0 1-1V10L12 3.5Z"/></svg><span>الرئيسية</span></a>{/if}

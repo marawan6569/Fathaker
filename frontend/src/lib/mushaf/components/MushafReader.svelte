@@ -55,6 +55,8 @@
     onFontScaleChange?: (scale: number) => void;
     onOpenMutashabihat?: (ayah: ReaderAyahMeta, page: number, initialPhraseId?: number | null) => void;
     onThemeToggle?: (nextDark: boolean) => void;
+    /** Only when the reader asks for it. Small screens start immersive by themselves. */
+    onImmersiveChange?: (entered: boolean) => void;
     onTelemetry?: (telemetry: {
       page: number;
       mode: ReadingMode;
@@ -88,6 +90,7 @@
     onFontScaleChange,
     onOpenMutashabihat,
     onThemeToggle,
+    onImmersiveChange,
     onTelemetry,
   }: Props = $props();
 
@@ -645,11 +648,13 @@
       chromeVisible = true;
       clearAutoHideTimer();
       announce("تم إظهار القوائم الدائمة");
+      onImmersiveChange?.(false);
     } else {
       immersiveUserExited = false;
       chromeVisible = false;
       clearAutoHideTimer();
       announce("تم تفعيل وضع القراءة الكاملة");
+      onImmersiveChange?.(true);
     }
   }
 

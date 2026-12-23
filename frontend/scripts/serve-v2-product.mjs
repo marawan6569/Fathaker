@@ -115,7 +115,7 @@ const server = http.createServer((req, res) => {
   const headers = {
     "Content-Type": MIME[ext] || "application/octet-stream",
     "X-Content-Type-Options": "nosniff",
-    "X-Frame-Options": "DENY",
+    "X-Frame-Options": rawPath === "/analytics/frame.html" ? "SAMEORIGIN" : "DENY",
     "Referrer-Policy": "no-referrer",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
     "Cache-Control":
@@ -127,7 +127,8 @@ const server = http.createServer((req, res) => {
   };
   if (ext === ".html") {
     headers["Content-Security-Policy"] =
-      "frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'";
+      `frame-ancestors ${rawPath === "/analytics/frame.html" ? "'self'" : "'none'"}; ` +
+      "object-src 'none'; base-uri 'self'; form-action 'self'";
   }
 
   let servePath = filePath;
