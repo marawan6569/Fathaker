@@ -1,0 +1,177 @@
+#!/usr/bin/env node
+/**
+ * Phase 6E.0B-R1: publication eligibility (H6.3) and direct manifests (H6.4) in the packaging verifier.
+ *
+ * Every rejection is asserted by its exact code and by the detail that names the culprit, and has a
+ * valid twin that differs in one respect only. Fixtures are neutral synthetic releases signed with
+ * ephemeral keys.
+ */
+
+import assert from "node:assert/strict";
+import { after, before, describe, test } from "node:test";
+
+import { PUBLICATION_POLICY } from "../scripts/v2-publication-policy.mjs";
+import { verifyV2BundleForPackaging } from "../scripts/verify-v2-bundle.mjs";
+import { createDisposableDir, removeDisposableDir } from "./support/disposable-dir.mjs";
+import {
+  approvedMutashabihat,
+  buildSyntheticRepo,
+  makeEd25519Key,
+  rejects,
+  verifySynthetic,
+} from "./support/synthetic-release.mjs";
+
+let tmp;
+before(() => {
+  tmp = createDisposableDir("fathaker-r1-");
+});
+after(() => removeDisposableDir(tmp));
+
+describe("H6.3 publication eligibility comes from the records", () => {
+  const resource = (index, change) => ({ attributionMutator: (pack) => change(pack.resources[index]) });
+  const phrases = (change) => ({ mutashabihatMutator: approvedMutashabihat(change) });
+  const occurrence = (change) => phrases((list) => change(list[1].occs[1]));
+  const approvedThen = (change) => ({
+    mutashabihatMutator: (pack) => {
+      approvedMutashabihat()(pack);
+      change(pack);
+    },
+  });
+  const mutashabihatPack = (manifest) => manifest.packs.find((pack) => pack.id === "mutashabihat");
+
+  test("valid twins: empty and approved datasets, and every cleared rights status", async () => {
+    assert.equal((await verifySynthetic(buildSyntheticRepo(tmp))).identity.mutashabihatStatus, "empty_pending_scholarly_approval");
+    assert.equal((await verifySynthetic(buildSyntheticRepo(tmp, phrases()))).identity.mutashabihatStatus, "approved_complete");
+    for (const status of PUBLICATION_POLICY.clearedRightsStatuses) {
+      await verifySynthetic(buildSyntheticRepo(tmp, resource(0, (res) => { res.rightsStatus = status; })));
+    }
+  });
+
+  for (const [label, options, code, detail] of [
+    // Rights and attribution. The second resource is not first-party.
+    ...["blocked_do_not_ship", "unresolved_gate", "cleared_synthetic_test", "Cleared_With_Attribution", "cleared"].map((status) => [
+      `eligible resource with rights status '${status}'`,
+      resource(1, (res) => { res.rightsStatus = status; }),
+      "CONTRADICTORY_RIGHTS_METADATA",
+      new RegExp(`'synthetic-mutashabihat'.*'${status}'`),
+    ]),
+    ["cleared resource that is not eligible", resource(1, (res) => { res.distributionEligible = false; }), "INELIGIBLE_RIGHTS_SOURCE", /'synthetic-mutashabihat'/],
+    ["uncleared resource that no artifact cites", { attributionMutator: (pack) => { pack.resources.push({ ...pack.resources[1], id: "synthetic-uncited", distributionEligible: false, rightsStatus: "unresolved_gate" }); } }, "INELIGIBLE_RIGHTS_SOURCE", /'synthetic-uncited'/],
+    ["duplicate resource", { attributionMutator: (pack) => { pack.resources.push({ ...pack.resources[1] }); } }, "DUPLICATE_ATTRIBUTION_ID", /'synthetic-mutashabihat'/],
+    ["blank attribution text", resource(1, (res) => { res.requiredAttribution = " "; }), "INCOMPLETE_ATTRIBUTION", /'synthetic-mutashabihat'/],
+    ["third-party resource without a licence URL", resource(1, (res) => { res.licenseUrl = ""; }), "INCOMPLETE_ATTRIBUTION_URLS", /'synthetic-mutashabihat'/],
+
+    // Scholarly review of each phrase and occurrence, with totals and digest still consistent.
+    ["unapproved phrase", phrases((list) => { list[1].status = "pending"; list[1].isApproved = false; }), "UNAPPROVED_MUTASHABIHAT_PHRASE", /Phrase 2 has status='pending'/],
+    ["phrase flagged unapproved", phrases((list) => { list[1].isApproved = false; }), "UNAPPROVED_MUTASHABIHAT_PHRASE", /Phrase 2 .*isApproved=false/],
+    ["phrase without approved provenance", phrases((list) => { list[1].approval = "unverified"; }), "UNAPPROVED_MUTASHABIHAT_PHRASE", /Phrase 2 .*approval='unverified'/],
+    ["phrase with a blocked source range", phrases((list) => { list[1].srcBlocked = true; }), "UNAPPROVED_MUTASHABIHAT_PHRASE", /Phrase 2 .*srcBlocked=true/],
+    ["pending occurrence", occurrence((occ) => { occ[6] = "pending"; }), "UNAPPROVED_MUTASHABIHAT_OCCURRENCE", /'syn:2:2' .*status='pending'/],
+    ["occurrence without approved provenance", occurrence((occ) => { occ[7] = "unverified"; }), "UNAPPROVED_MUTASHABIHAT_OCCURRENCE", /'syn:2:2' .*approval='unverified'/],
+    ["occurrence without a token range", occurrence((occ) => { occ[4] = null; }), "INVALID_MUTASHABIHAT_OCCURRENCE", /'syn:2:2'/],
+    ["duplicate occurrence range", phrases((list) => { list[1].occs[1] = ["syn:2:3", ...list[1].occs[0].slice(1)]; }), "DUPLICATE_MUTASHABIHAT_RECORD", /'syn:2:3'/],
+    ["duplicate phrase", phrases((list) => { list[1].id = 1; }), "DUPLICATE_MUTASHABIHAT_RECORD", /Phrase 1 appears twice/],
+    ["phrase with a single occurrence", phrases((list) => { list[1].occs.pop(); }), "INSUFFICIENT_MUTASHABIHAT_OCCURRENCES", /Phrase 2 has 1/],
+
+    // Summary fields must agree with the records.
+    ["overstated phrase total", approvedThen((pack) => { pack.includedPhraseCount += 1; }), "MUTASHABIHAT_TOTALS_MISMATCH", /Declared 3 phrases .*found 2 \/ 4/],
+    ["overstated approved occurrence total", approvedThen((pack) => { pack.approvedOccurrenceCount += 1; }), "MUTASHABIHAT_TOTALS_MISMATCH", /5 approved occurrences, found 2 \/ 4/],
+    ["stale relationship digest", approvedThen((pack) => { pack.relationshipSha256 = "a".repeat(64); }), "MUTASHABIHAT_DIGEST_MISMATCH", /relationshipSha256/],
+    ["approved status on an empty dataset", { mutashabihatMutator: (pack) => { pack.datasetStatus = "approved_complete"; } }, "CONTRADICTORY_MUTASHABIHAT_PACK", /does not fit 0 phrases/],
+    ["quarantined entries in a public dataset", approvedThen((pack) => { pack.quarantined = [[1, 9, 1, 1, "blocked", "exact", false, []]]; }), "CONTRADICTORY_MUTASHABIHAT_PACK", /1 quarantined/],
+    ["manifest status that differs from the dataset", { ...phrases(), manifestMutator: (m) => { m.mutashabihatStatus = "empty_pending_scholarly_approval"; } }, "MUTASHABIHAT_STATUS_MISMATCH", /'approved_complete'/],
+    ["private visibility in a public release", approvedThen((pack) => { pack.visibility = "private_preview"; }), "INELIGIBLE_MUTASHABIHAT_PACK", /visibility='private_preview'/],
+    ["approved phrases that cite no Mutashabihat source", { ...phrases(), manifestMutator: (m) => { mutashabihatPack(m).artifacts[0].attributionRefs = ["synthetic-first-party"]; } }, "MISSING_MUTASHABIHAT_PROVENANCE", /mutashabihat source/],
+
+    // Pack identity and kind.
+    ["core JSON pack relabelled as binary assets", { manifestMutator: (m) => { mutashabihatPack(m).kind = "cache-assets"; } }, "PACK_KIND_MISMATCH", /'mutashabihat' must be a required 'indexeddb-json'/],
+    ["core pack made optional", { manifestMutator: (m) => { mutashabihatPack(m).required = false; } }, "PACK_KIND_MISMATCH", /'mutashabihat' .*required=false/],
+    ["JSON artifact declared in a binary pack", { extraOptionalPack: { id: "extra", kind: "cache-assets", payload: { a: 1 }, distributionEligible: true } }, "PACK_KIND_MISMATCH", /'extra' artifacts do not match/],
+    ["JSON bytes disguised as a binary asset", { extraOptionalPack: { id: "extra", kind: "cache-assets", mediaType: "application/octet-stream", path: "assets/extra.bin", payload: { a: 1 }, distributionEligible: true } }, "CACHE_ASSET_CONTAINS_JSON", /assets\/extra\.bin/],
+    ["missing radio catalog", { manifestMutator: (m) => { m.packs = m.packs.filter((pack) => pack.id !== "radio-catalog"); } }, "MISSING_CORE_PACK", /'radio-catalog'/],
+    ["attribution of another release", { packMutator: (packs) => { packs["source-attribution"].releaseId = "syn-other"; } }, "PACK_RELEASE_ID_MISMATCH", /'syn-other'/],
+    ["pack of another corpus", { packMutator: (packs) => { packs["quran-search"].corpusCode = "OTHER"; } }, "PACK_CORPUS_MISMATCH", /'quran-search' .*'OTHER'/],
+    ["ineligible render profile", { packMutator: (packs) => { packs["render-profiles"].profiles[0].distributionEligible = false; } }, "INELIGIBLE_RENDER_PROFILE", /'syn-printed'/],
+    ["research-only render profile", { packMutator: (packs) => { packs["render-profiles"].profiles[0].isPrivateResearchOnly = true; } }, "INELIGIBLE_RENDER_PROFILE", /'syn-printed'/],
+  ]) {
+    test(`rejects: ${label}`, () => rejects(verifySynthetic(buildSyntheticRepo(tmp, options)), code, detail, label));
+  }
+
+  test("private development keeps unapproved data but still checks its totals", async () => {
+    const key = makeEd25519Key("syn-private-k1", "private_development");
+    const preview = (change = () => {}) => ({
+      trustDomain: "private_development",
+      publicationMode: "private_development",
+      channelName: "private-dev",
+      signingKeys: [key],
+      attributionMutator: (pack) => {
+        pack.resources[1].rightsStatus = "unresolved_gate";
+        pack.resources[1].distributionEligible = false;
+      },
+      mutashabihatMutator: (pack) => {
+        approvedMutashabihat((list) => { list[1].occs[1][6] = "pending"; list[1].occs[1][7] = "unverified"; })(pack);
+        Object.assign(pack, { datasetStatus: "private_preview_unapproved", visibility: "private_preview", containsPrivatePreviewData: true, approvedPhraseCount: 0, approvedOccurrenceCount: 0 });
+        change(pack);
+      },
+      manifestMutator: (m) => { m.containsPrivatePreviewData = true; },
+    });
+    const check = (options) => {
+      const fx = buildSyntheticRepo(tmp, options);
+      return verifyV2BundleForPackaging(fx.repoDir, fx.channelRel, {
+        clientMode: "private_development",
+        overrideTrustRoots: [key.trustRoot],
+        syntheticPackagingTest: true,
+      });
+    };
+    assert.equal((await check(preview())).identity.containsPrivatePreviewData, true);
+    await rejects(check(preview((pack) => { pack.includedPhraseCount = 9; })), "MUTASHABIHAT_TOTALS_MISMATCH", /Declared 9 phrases/);
+    await rejects(
+      check({ ...preview(), manifestMutator: (m) => { m.containsPrivatePreviewData = true; mutashabihatPack(m).kind = "cache-assets"; } }),
+      "PACK_KIND_MISMATCH",
+      /'mutashabihat'/,
+    );
+  });
+});
+
+describe("H6.4 direct manifests have no channel sequence", () => {
+  const releaseSignedBy = (window, channelSequence = 5) => {
+    const key = makeEd25519Key("syn-window-k1", "production", "active", window);
+    const fx = buildSyntheticRepo(tmp, { signingKeys: [key], channelSequence });
+    return { ...fx, trustRoots: [key.trustRoot] };
+  };
+
+  test("a key without a sequence window authenticates both entry types", async () => {
+    const fx = releaseSignedBy({});
+    const viaChannel = await verifySynthetic(fx);
+    const direct = await verifySynthetic(fx, fx.manifestRel);
+    assert.equal(viaChannel.identity.channel.sequence, 5);
+    assert.equal(direct.identity.channel, null);
+    assert.equal(direct.identity.entryType, "manifest");
+    assert.equal(direct.identity.manifestSha256, viaChannel.identity.manifestSha256);
+  });
+
+  // releaseSequence is also 5 here, inside every window. It must not stand in for channelSequence.
+  for (const window of [{ minChannelSequence: 3 }, { maxChannelSequence: 9 }, { minChannelSequence: 5, maxChannelSequence: 5 }]) {
+    test(`key window ${JSON.stringify(window)} needs a signed channel`, async () => {
+      const fx = releaseSignedBy(window);
+      assert.equal((await verifySynthetic(fx)).identity.channel.sequence, 5);
+      await rejects(verifySynthetic(fx, fx.manifestRel), "CHANNEL_SEQUENCE_REQUIRED", /releases\/syn-2026-r1\/manifest\.json/);
+    });
+  }
+
+  test("windows and revocation keep their meaning on a channel", async () => {
+    await rejects(verifySynthetic(releaseSignedBy({ minChannelSequence: 6 })), "KEY_NOT_YET_VALID", /syn-window-k1/);
+    await rejects(verifySynthetic(releaseSignedBy({ maxChannelSequence: 4 })), "RETIRED_KEY", /channels\/public\.json/);
+    const revoked = releaseSignedBy({ revokedAtSequence: 9 });
+    await verifySynthetic(revoked);
+    await rejects(verifySynthetic(revoked, revoked.manifestRel), "REVOKED_KEY", /syn-window-k1/);
+  });
+
+  test("a second key without a window still authenticates a direct manifest", async () => {
+    const windowed = makeEd25519Key("syn-window-k1", "production", "active", { maxChannelSequence: 9 });
+    const open = makeEd25519Key("syn-open-k1");
+    const fx = buildSyntheticRepo(tmp, { signingKeys: [windowed, open] });
+    const result = await verifySynthetic(fx, fx.manifestRel, [windowed.trustRoot, open.trustRoot]);
+    assert.deepEqual(result.verifiedManifestKeyIds, ["syn-open-k1"]);
+  });
+});

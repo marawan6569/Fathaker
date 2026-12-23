@@ -684,10 +684,19 @@ test("v2 diacritic-aware partial search, Quranic orthography, and exact substrin
   assert.deepEqual(unmappedSynthetic.ranges, []);
 });
 
-// Optional full-corpus verification against private published schema-v2 repository!
+// Optional full-corpus verification against private published schema-v2 repository! A fixture path
+// that is given must exist, and the title names only the comparisons that really run.
 const repoDir = process.env.P5_PUBLISHED_REPO;
-if (repoDir && fs.existsSync(repoDir)) {
-  test("PRIVATE FULL CORPUS: offline schema-v2 packs pass 604p, 83,668 tokens, 296 text oracle, 604 page oracle, 43 historical page scenarios, and phrase search", async () => {
+const pageOraclePath = process.env.P5_PAGE_ORACLE;
+const legacyOraclePath = process.env.P5_LEGACY_ORACLE;
+if (repoDir) {
+  const compared = [
+    legacyOraclePath
+      ? "296 text oracle, 43 historical page scenarios, and phrase search"
+      : "NO text oracle (P5_LEGACY_ORACLE unset)",
+    pageOraclePath ? "604 page oracle" : "NO page oracle (P5_PAGE_ORACLE unset)",
+  ].join(", ");
+  test(`PRIVATE FULL CORPUS: offline schema-v2 packs pass 604p, 83,668 tokens, ${compared}`, async () => {
     const channelPath = path.join(repoDir, "channels/private-dev.json");
     const channel = JSON.parse(fs.readFileSync(channelPath, "utf8"));
     const manifestPath = path.join(repoDir, channel.manifestPath);
@@ -766,8 +775,7 @@ if (repoDir && fs.existsSync(repoDir)) {
     assert.equal(rub106.page, 264);
 
     // Verify all 604 canonical 1421H page mappings against Phase 4 oracle if provided
-    const pageOraclePath = process.env.P5_PAGE_ORACLE;
-    if (pageOraclePath && fs.existsSync(pageOraclePath)) {
+    if (pageOraclePath) {
       const pageOracle = JSON.parse(fs.readFileSync(pageOraclePath, "utf8"));
       assert.equal(pageOracle.pages.length, 604);
       const searchDs = { releaseId: manifest.releaseId, core, hafs, search, mutashabihat, indexes };
@@ -779,8 +787,7 @@ if (repoDir && fs.existsSync(repoDir)) {
     }
 
     // Verify legacy 340-query oracle separated into: 296 text + 43 historical page scenarios (37 identical + 6 shifts) + 1 phrase!
-    const legacyOraclePath = process.env.P5_LEGACY_ORACLE;
-    if (legacyOraclePath && fs.existsSync(legacyOraclePath)) {
+    if (legacyOraclePath) {
       const legacyOracle = JSON.parse(fs.readFileSync(legacyOraclePath, "utf8"));
       const cases = Array.isArray(legacyOracle) ? legacyOracle : legacyOracle.cases;
       const searchDs = { releaseId: manifest.releaseId, core, hafs, search, mutashabihat, indexes };

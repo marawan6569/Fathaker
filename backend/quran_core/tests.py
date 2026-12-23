@@ -189,8 +189,9 @@ class DatabaseSafetyTests(TestCase):
 
     @override_settings(PRODUCTION=True)
     def test_blocks_production_mode(self):
-        with self.assertRaises(UnsafeDatabaseTargetError):
+        with self.assertRaises(UnsafeDatabaseTargetError) as caught:
             assert_disposable_database()
+        self.assertEqual(caught.exception.code, "PRODUCTION_MODE")
 
     def test_blocks_non_local_postgres_host(self):
         fake_conn = mock.Mock()
@@ -200,8 +201,9 @@ class DatabaseSafetyTests(TestCase):
             "HOST": "10.20.30.40",
         }
         with mock.patch("quran_core.safety.connections", {"default": fake_conn}):
-            with self.assertRaises(UnsafeDatabaseTargetError):
+            with self.assertRaises(UnsafeDatabaseTargetError) as caught:
                 assert_disposable_database()
+        self.assertEqual(caught.exception.code, "NON_LOCAL_HOST")
 
 
 class CanonicalConstraintsAndValidationTests(TestCase):

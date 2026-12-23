@@ -5,6 +5,11 @@
  * Verifies in real Chromium that a build compiled with `FATHAKER_CLIENT_MODE=production`
  * HARD-REJECTS a `private_development` manifest (with `containsPrivatePreviewData: true`),
  * activates ZERO packs, never leaks private Mutashabihat data, and ignores query-param bypasses.
+ *
+ * The server must offer a genuine signed private release at the production client's own path: copy
+ * channels/private-dev.json and .sig.json to channels/public.json and .sig.json. Otherwise the client
+ * would only meet a missing file. The control, a trusted production release that installs in a
+ * production client, is in v2-first-install.mjs.
  */
 
 import assert from "node:assert/strict";
@@ -25,6 +30,13 @@ const results = {
   timestamp: new Date().toISOString(),
   checks: {},
 };
+
+const offered = await fetch(new URL("/content-v2/channels/public.json", BASE));
+assert.equal(offered.status, 200, "Serve a private release at /content-v2/channels/public.json (see the header).");
+const offeredChannel = await offered.json();
+assert.equal(offeredChannel.trustDomain, "private_development");
+const offeredManifest = await fetch(new URL(`/content-v2/${offeredChannel.manifestPath}`, BASE));
+assert.equal((await offeredManifest.json()).containsPrivatePreviewData, true);
 
 const browser = await chromium.launch({ headless: true });
 
@@ -63,6 +75,7 @@ try {
   });
 
   assert.equal(statusAttr.phase, "recovery", `Expected recovery/rejected phase, got ${JSON.stringify(statusAttr)}`);
+  assert.match(statusAttr.message, /فشل التحقق التشفيري من توقيع الإصدار/, "The signature must be the reason for the rejection");
   assert.equal(statusAttr.ready, "false", "Production client must NEVER mark private manifest ready");
   assert.equal(statusAttr.version, "", "Production client must NOT activate any private releaseId");
   assert.equal(statusAttr.hasDevHook, false, "Production build must NOT expose __FATHAKER_V2_PRODUCT__ debug hook");

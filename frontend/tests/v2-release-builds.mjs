@@ -1,0 +1,187 @@
+#!/usr/bin/env node
+/**
+ * Phase 6E.0B-R1: real product builds from clean checkouts (H6.1, H6.2, H6.4, H6.5, H6.6).
+ *
+ * Every rejection is asserted by its exact code and by the detail that names the culprit, and has a
+ * valid twin that differs in one respect only. Fixtures are neutral synthetic releases signed with
+ * ephemeral keys.
+ */
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { after, before, describe, test } from "node:test";
+
+import { BUILD_METADATA_FILE } from "../scripts/v2-product-site.mjs";
+import { verifyStagedContentDirectory } from "../scripts/verify-v2-bundle.mjs";
+import {
+  assertBuilt,
+  assertBuildRejected,
+  buildSite,
+  cleanCheckout,
+  GENERATED_FILES,
+  run,
+  syntheticEnv,
+} from "./support/disposable-build.mjs";
+import { createDisposableDir, removeDisposableDir } from "./support/disposable-dir.mjs";
+import {
+  buildSyntheticRepo,
+  makeEd25519Key,
+  snapshotTree,
+  verifySynthetic,
+} from "./support/synthetic-release.mjs";
+
+let tmp;
+before(() => {
+  tmp = createDisposableDir("fathaker-r1-");
+});
+after(() => removeDisposableDir(tmp));
+
+const scratch = (name) => fs.mkdtempSync(path.join(tmp, `${name}-`));
+
+describe("H6.1, H6.2 and H6.5: real builds", { concurrency: 5 }, () => {
+  test("clean checkout: shell-only build is content-free, and replaces a build that had content", async () => {
+    const frontend = cleanCheckout(tmp);
+    for (const rel of GENERATED_FILES) assert.equal(fs.existsSync(path.join(frontend, rel)), false, rel);
+    const out = path.join(scratch("shell"), "site");
+    const fx = buildSyntheticRepo(tmp);
+
+    const full = assertBuilt(await buildSite(frontend, { out, repo: fx.repoDir, roots: fx.trustRoots }));
+    const { identity } = await verifySynthetic(fx);
+    const shipped = fs.readdirSync(path.join(out, "content-v2"), { recursive: true, withFileTypes: true }).filter((e) => e.isFile());
+    assert.equal(full.bundledContent.releaseId, "syn-2026-r1");
+    assert.equal(shipped.length, identity.files.length);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(out, BUILD_METADATA_FILE))).bundledContent, identity);
+    assert.equal(fs.existsSync(path.join(out, "content")), false, "the neutral v1 corpus is not part of V2");
+
+    const shell = assertBuilt(await buildSite(frontend, { out, repo: scratch("empty"), bundle: false }));
+    assert.equal(shell.bundledContent, null);
+    const inventory = Object.keys(snapshotTree(out));
+    assert.deepEqual(inventory.filter((rel) => /content|packs\/|releases\/|channels\/|manifest\.json/.test(rel)), []);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(out, BUILD_METADATA_FILE))).bundledContent, null);
+    // The worker's routing code names content paths. Its precache list must not.
+    const [, precached] = /^const hashes=(\{.*?\}), shell=/.exec(fs.readFileSync(path.join(out, "sw.js"), "utf8"));
+    assert.deepEqual(Object.keys(JSON.parse(precached)).filter((url) => /content|fathaker-build/.test(url)), []);
+  });
+
+  test("clean checkout: standalone verification generates what it imports", async () => {
+    const frontend = cleanCheckout(tmp);
+    for (const rel of GENERATED_FILES) assert.equal(fs.existsSync(path.join(frontend, rel)), false, rel);
+    const fx = buildSyntheticRepo(tmp);
+    // From another directory, as a release script would call it.
+    const verifyCli = (entry) =>
+      run(process.execPath, [path.join(frontend, "scripts/verify-v2-bundle.mjs"), fx.repoDir, entry, "production"], { cwd: tmp, env: syntheticEnv(fx.trustRoots) });
+    const ok = await verifyCli(fx.channelRel);
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.equal(JSON.parse(ok.stdout).status, "PASS");
+    const bad = await verifyCli("channels/other.json");
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /^MISSING_FILE: .*channels\/other\.json/);
+  });
+
+  // A file under static/ is copied into the output by Vite itself, whatever the builder bundles.
+  for (const [label, bundle, planted, code, detail] of [
+    ["content-v2/ in a shell-only build", false, "content-v2/packs/sentinel.json", "UNEXPECTED_CONTENT_IN_SHELL", /content-v2/],
+    ["an unlisted pack in a content build", true, "content-v2/packs/sentinel.json", "UNEXPECTED_UNLISTED_FILE", /packs\/sentinel\.json/],
+    ["an unknown file in a shell-only build", false, "library/sentinel.json", "UNEXPECTED_SITE_FILE", /library\/sentinel\.json/],
+  ]) {
+    test(`planted static file: ${label}`, async () => {
+      const frontend = cleanCheckout(tmp);
+      const fx = buildSyntheticRepo(tmp);
+      const out = path.join(scratch("planted"), "site");
+      const build = () =>
+        buildSite(frontend, { out, repo: bundle ? fx.repoDir : scratch("empty"), bundle, roots: bundle ? fx.trustRoots : undefined });
+      assertBuilt(await build());
+      const before = snapshotTree(out);
+      const file = path.join(frontend, "static", planted);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, "{}");
+      assertBuildRejected(await build(), code, detail, out, before);
+    });
+  }
+
+  test("a repository swapped during the build cannot change what is shipped", async () => {
+    const frontend = cleanCheckout(tmp);
+    const key = makeEd25519Key("syn-swap-k1");
+    const roots = [key.trustRoot];
+    // Same signer, release ID and paths. Only the sequence, and with it the manifest digest, differs.
+    const newer = buildSyntheticRepo(tmp, { signingKeys: [key], channelSequence: 2 });
+    const older = buildSyntheticRepo(tmp, { signingKeys: [key], channelSequence: 1 });
+    const identityOf = async (fx) => (await verifySynthetic(fx, fx.channelRel, roots)).identity;
+    const [identity, olderIdentity] = [await identityOf(newer), await identityOf(older)];
+    assert.deepEqual(olderIdentity.files.map((file) => file.path), identity.files.map((file) => file.path));
+    assert.notEqual(olderIdentity.manifestSha256, identity.manifestSha256);
+    // Vite starts after verification, so this swaps in another valid release at the audited moment.
+    fs.appendFileSync(
+      path.join(frontend, "vite.config.js"),
+      `\nimport { cpSync, existsSync, renameSync } from "node:fs";
+const [target, older, aside] = ${JSON.stringify([newer.repoDir, older.repoDir, `${newer.repoDir}-before-swap`])};
+if (!existsSync(aside)) { // Vite loads this file more than once
+  renameSync(target, aside);
+  cpSync(older, target, { recursive: true });
+}\n`,
+    );
+    const out = path.join(scratch("swap"), "site");
+    const summary = assertBuilt(await buildSite(frontend, { out, repo: newer.repoDir, roots }));
+
+    assert.deepEqual(await identityOf(newer), olderIdentity, "the swap must have happened");
+    assert.equal(summary.bundledContent.channelSequence, 2);
+    const staged = await verifyStagedContentDirectory(path.join(out, "content-v2"), {
+      clientMode: "production",
+      overrideTrustRoots: roots,
+      syntheticPackagingTest: true,
+    });
+    assert.deepEqual(staged.identity, identity);
+  });
+
+  test("direct-manifest builds install through the manifest, channel builds through the channel", async () => {
+    const fx = buildSyntheticRepo(tmp);
+    const dir = scratch("entry");
+    const [direct, channel] = (await Promise.all([["direct", fx.manifestRel], ["channel", fx.channelRel]].map(([name, entry]) =>
+      buildSite(cleanCheckout(tmp), { out: path.join(dir, name), repo: fx.repoDir, entry, roots: fx.trustRoots }),
+    ))).map(assertBuilt);
+    assert.deepEqual([direct.entryType, direct.manifestPath, direct.channelPath], ["manifest", fx.manifestRel, "channels/public.json"]);
+    assert.equal(direct.bundledContent.channelSequence, null);
+    assert.equal(fs.existsSync(path.join(dir, "direct/content-v2/channels")), false);
+    assert.deepEqual([channel.entryType, channel.manifestPath, channel.channelPath], ["channel", null, fx.channelRel]);
+  });
+
+  test("a build refuses a direct manifest signed only by a sequence-limited key", async () => {
+    const frontend = cleanCheckout(tmp);
+    const windowed = makeEd25519Key("syn-window-k1", "production", "active", { maxChannelSequence: 9 });
+    const limited = buildSyntheticRepo(tmp, { signingKeys: [windowed] });
+    const out = path.join(scratch("limited"), "site");
+    const build = (entry) => buildSite(frontend, { out, repo: limited.repoDir, entry, roots: [windowed.trustRoot] });
+    assertBuildRejected(await build(limited.manifestRel), "CHANNEL_SEQUENCE_REQUIRED", /signed channel pointer/, out);
+    assertBuilt(await build(limited.channelRel));
+  });
+
+  test("an existing directory that is not an earlier site is never replaced", async () => {
+    const frontend = cleanCheckout(tmp);
+    const dir = scratch("replace");
+    const build = (out) => buildSite(frontend, { out, repo: dir, bundle: false });
+    const documents = path.join(dir, "documents");
+    fs.mkdirSync(path.join(documents, "nested"), { recursive: true });
+    fs.writeFileSync(path.join(documents, "nested/keep.txt"), "keep");
+    fs.writeFileSync(path.join(documents, "sw.js"), "// some other worker");
+    const before = snapshotTree(documents);
+    assertBuildRejected(await build(documents), "OUTPUT_NOT_REPLACEABLE", /documents' exists and is not an earlier/, documents, before);
+
+    // Controls: an empty directory, then the site that was built there, reached through a link or not.
+    const site = path.join(dir, "site");
+    fs.mkdirSync(site);
+    assertBuilt(await build(site));
+    const link = path.join(dir, "link");
+    fs.symlinkSync(site, link);
+    assertBuildRejected(await build(link), "OUTPUT_NOT_REPLACEABLE", /link' exists/, link, snapshotTree(site));
+    fs.writeFileSync(path.join(site, "stale.js"), "left over from the earlier build");
+    assertBuilt(await build(site));
+    assert.equal(fs.existsSync(path.join(site, "stale.js")), false);
+  });
+
+  test("an unknown client mode is refused instead of becoming private", async () => {
+    const out = path.join(scratch("mode"), "site");
+    const result = await buildSite(cleanCheckout(tmp), { out, repo: tmp, mode: "prod", bundle: false });
+    assertBuildRejected(result, "INVALID_CLIENT_MODE", /got 'prod'/, out);
+  });
+});
