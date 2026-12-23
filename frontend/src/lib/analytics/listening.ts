@@ -35,6 +35,8 @@ export class ListeningMeter {
   private requestedAt = 0;
   private playing: { at: number; media: number | null } | null = null;
   private heardMs = 0;
+  private hidden = false;
+  private hiddenMs = 0;
   private interval = FIRST_INTERVAL_MS;
 
   constructor(emit: Emit) {
@@ -49,7 +51,7 @@ export class ListeningMeter {
       this.station = state.station;
       this.status = "failed";
       this.playing = null;
-      this.heardMs = 0;
+      this.heardMs = this.hiddenMs = 0;
       this.interval = FIRST_INTERVAL_MS;
     }
     const station_id = this.station;
@@ -82,6 +84,17 @@ export class ListeningMeter {
     this.interval = Math.min(2 * this.interval, LONGEST_INTERVAL_MS);
   }
 
+  /** The app is no longer on the screen: another tab, another app, or the screen is off. */
+  hide(now: number, media: number | null = null): void {
+    this.settle(now, media);
+    this.hidden = true;
+  }
+
+  show(now: number, media: number | null = null): void {
+    this.settle(now, media);
+    this.hidden = false;
+  }
+
   /** The page or the service ends. */
   close(now: number, media: number | null = null): void {
     this.settle(now, media);
@@ -91,7 +104,7 @@ export class ListeningMeter {
   /** Consent was just given: nothing from before may be reported. */
   forget(now: number, media: number | null = null): void {
     this.settle(now, media);
-    this.heardMs = 0;
+    this.heardMs = this.hiddenMs = 0;
   }
 
   private settle(now: number, media: number | null): void {
@@ -104,13 +117,16 @@ export class ListeningMeter {
       ms = Math.min(ms, media >= from ? (media - from) * 1000 : 2 * TICK_MS);
     }
     this.heardMs += ms;
+    if (this.hidden) this.hiddenMs += ms;
     this.playing = { at: now, media };
   }
 
   private report(listen_end: End): void {
     const listen_seconds = Math.min(3600, Math.floor(this.heardMs / 1000));
     if (this.station === null || listen_seconds < 1) return;
+    const background_seconds = Math.min(listen_seconds, Math.floor(this.hiddenMs / 1000));
     this.heardMs -= listen_seconds * 1000;
-    this.emit("radio_listen", { station_id: this.station, listen_seconds, listen_end });
+    this.hiddenMs -= background_seconds * 1000;
+    this.emit("radio_listen", { station_id: this.station, listen_seconds, background_seconds, listen_end });
   }
 }

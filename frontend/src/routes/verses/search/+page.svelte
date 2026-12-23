@@ -1,8 +1,14 @@
+<script lang="ts" module>
+  /** Survives going to the Mushaf and back, which shows the same search again. */
+  let resultOpened = true;
+</script>
+
 <script lang="ts">
   import { snapshot } from "$app/navigation";
   import { onDestroy, onMount } from "svelte";
   import { track } from "../../../lib/analytics";
-  import { resultsBucket } from "../../../lib/analytics/events";
+  import { lengthBucket, resultsBucket } from "../../../lib/analytics/events";
+  import { searchTerm } from "../../../lib/analytics/search-terms";
   import { catalog, type Verse } from "../../../lib/catalog";
   import { state as library } from "../../../lib/offline";
   import type { Mode, Query } from "../../../lib/search";
@@ -13,6 +19,7 @@
   import MutashabihatModal from "../../../lib/ui/MutashabihatModal.svelte";
   import Intro from "../../../lib/ui/Intro.svelte";
   import {
+    normalizeUthmaniFolded,
     sliceHighlightParts,
     type MatchMode,
     type SearchHitV2,
@@ -112,7 +119,7 @@
   );
 
   function openV2Mut(hit: SearchHitV2) {
-    track("mutashabihat_open", { open_source: "search" });
+    track("mutashabihat_open", { open_source: "search", surah_id: hit.surahNumber });
     const id = ++modalSeq;
     v2MutModal = {
       id,
@@ -124,6 +131,16 @@
         if (v2MutModal?.id === id) v2MutModal = undefined;
       },
     };
+  }
+
+  /** A search counts once as successful, however many of its results are opened. */
+  function reportOpened(hit: SearchHitV2) {
+    track("search_result_open", {
+      surah_id: hit.surahNumber,
+      ayah_number: hit.numberInSurah,
+      selection: resultOpened ? "further" : "first",
+    });
+    resultOpened = true;
   }
 
   function buildV2Query(overrides?: Partial<SearchQueryV2>): SearchQueryV2 {
@@ -215,13 +232,18 @@
         v2LastMatchMode = data.matchMode ?? plainQuery.matchMode ?? "contains";
         term = (plainQuery.text ?? "").trim();
         v2Error = "";
-        // How the search is used. Never what for: not the text, not the filters, not what was found.
-        if (!append && !options.restored) {
+        // Never the text: a word of the short list by its name, and nothing about a search without a result
+        // but its mode and rough length.
+        if (!append && !options.restored) resultOpened = false;
+        if (!append && !options.restored && v2Total === 0) {
+          track("quran_search_empty", { match_mode: v2LastMatchMode, query_length: lengthBucket(term.length) });
+        } else if (!append && !options.restored) {
           track("quran_search", {
             match_mode: v2LastMatchMode,
             match_style: style,
             search_scope: !term ? "filters" : hasFilter ? "text_and_filters" : "text",
             results: resultsBucket(v2Total),
+            quran_term: searchTerm(term, normalizeUthmaniFolded),
           });
         }
       } else if (data.kind === "error") {
@@ -861,7 +883,7 @@
             <a
               class="ds-button ds-secondary ds-result-open"
               href={"/verses/mushaf/#page=" + hit.page1421h + "&ayah=" + hit.verseKey}
-              onclick={() => track("search_result_open", {})}
+              onclick={() => reportOpened(hit)}
             >
               في المصحف
             </a>

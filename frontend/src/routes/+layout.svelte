@@ -17,7 +17,7 @@
   import AnalyticsNotice from "../lib/ui/AnalyticsNotice.svelte";
   import { track } from "../lib/analytics";
   import { routeLabel } from "../lib/analytics/events";
-  import { observeApp } from "../lib/analytics/observe";
+  import { appMode, observeApp } from "../lib/analytics/observe";
   import { android } from "../lib/platform";
   import { observeInstall } from "../lib/pwa";
   import { observePopovers, closePopovers } from "../lib/popovers";
@@ -31,7 +31,9 @@
   afterNavigate(({ from, to }) => {
     closePopovers();
     // The Mushaf changes its fragment with every page. That is not another page view.
-    if (from?.url.pathname !== to?.url.pathname) track("page_view", { route: routeLabel(to?.route.id) });
+    if (from?.url.pathname !== to?.url.pathname) {
+      track("page_view", { route: routeLabel(to?.route.id), app_mode: appMode() });
+    }
     recordAppRoute(page.url.pathname);
     if (typeof document !== "undefined" && !page.url.pathname.includes("/verses/mushaf/")) {
       document.documentElement.classList.remove("mushaf-immersive", "mushaf-chrome-visible");

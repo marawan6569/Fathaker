@@ -57,6 +57,8 @@
     onThemeToggle?: (nextDark: boolean) => void;
     /** Only when the reader asks for it. Small screens start immersive by themselves. */
     onImmersiveChange?: (entered: boolean) => void;
+    /** A surah, or an ayah of it, was chosen in the navigation. */
+    onSurahChosen?: (surahNumber: number) => void;
     onTelemetry?: (telemetry: {
       page: number;
       mode: ReadingMode;
@@ -91,6 +93,7 @@
     onOpenMutashabihat,
     onThemeToggle,
     onImmersiveChange,
+    onSurahChosen,
     onTelemetry,
   }: Props = $props();
 
@@ -541,6 +544,7 @@
     if (!navigation) return;
     const dest = resolveCanonicalDestination(navigation, { kind: "surah", surahNumber });
     if (dest) {
+      onSurahChosen?.(surahNumber);
       void loadPage(dest.page, {
         focusVerseKey: variant === "product" ? null : dest.verseKey,
         pushHistory: false,
@@ -555,6 +559,7 @@
       verseKey: `${surahNumber}:${ayahNumber}`,
     });
     if (dest) {
+      onSurahChosen?.(surahNumber);
       void loadPage(dest.page, {
         focusVerseKey: dest.verseKey,
         pushHistory: false,

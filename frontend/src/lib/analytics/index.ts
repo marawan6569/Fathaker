@@ -26,7 +26,8 @@ export interface Adapter {
 }
 export type Consent = "granted" | "denied" | null;
 
-const KEY = "fathaker-analytics-consent";
+/** The number belongs to what the question names. Whoever agreed to less is asked again. */
+const KEY = "fathaker-analytics-consent-2";
 /** Null until the visitor has chosen. */
 export const consent = writable<Consent>(null);
 let current: Consent = null;

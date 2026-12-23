@@ -35,7 +35,7 @@
 
   let v2Reader = $state<ReturnType<typeof MushafReader> | null>(null);
   let v2CurrentPos = $state<CanonicalReadingPosition | null>(null);
-  // How the Mushaf is used: that it was opened, its mode, and for how long. Never which page.
+  // How the Mushaf is used: that it was opened, the surah chosen, its mode, and for how long. Never which page.
   let readingMode: ReadingMode = "printed";
   let reading: ReturnType<typeof observeReading> | undefined;
   let v2Open = $derived(IS_V2_PRODUCT && !!$v2Provider);
@@ -72,7 +72,7 @@
     pageNum: number,
     initialPhraseId: number | null = null,
   ) {
-    track("mutashabihat_open", { open_source: "mushaf" });
+    track("mutashabihat_open", { open_source: "mushaf", surah_id: ayah.surahNumber });
     const id = ++modalSeq;
     v2MutModal = {
       id,
@@ -362,6 +362,7 @@
           playingVerseKey={v2PlayingVerseKey}
           isAudioPlaying={$playback.playing}
           onThemeToggle={handleV2ThemeToggle}
+          onSurahChosen={(surah_id) => track("surah_open", { surah_id })}
           onImmersiveChange={(entered) => track("mushaf_immersive", { immersive: entered ? "entered" : "exited" })}
           onShowMutashabihatChange={(show) => void setV2ReaderPreference("showMutashabihat", show)}
           onFontScaleChange={(sc) => void setV2ReaderPreference("fontScale", sc)}

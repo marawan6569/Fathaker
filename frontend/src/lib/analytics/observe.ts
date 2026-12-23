@@ -33,11 +33,15 @@ function observeRadio(): () => void {
     whenGranted(() => meter.forget(now(), mediaTime())),
   ];
   const timer = setInterval(() => meter.tick(now(), mediaTime()), TICK_MS);
+  const visibility = () => meter[document.hidden ? "hide" : "show"](now(), mediaTime());
+  visibility();
+  document.addEventListener("visibilitychange", visibility);
   const close = () => meter.close(now(), mediaTime());
   window.addEventListener("pagehide", close);
   return () => {
     close();
     clearInterval(timer);
+    document.removeEventListener("visibilitychange", visibility);
     window.removeEventListener("pagehide", close);
     for (const run of stop) run();
   };
@@ -99,21 +103,47 @@ function observeInstall(): () => void {
 }
 
 /** Only after a start that the visitor had already agreed to: the start itself lies before a new answer. */
-function observeStartup(): () => void {
-  if (get(consent) !== "granted") return () => {};
+function reportStartup(): void {
+  if (get(consent) !== "granted") return;
   const startup_time = waitBucket(performance.now());
-  // The library is looked at first, or it would always be reported as missing.
+  track("app_ready", { startup_time, network: navigator.onLine ? "online" : "offline" });
+}
+
+/**
+ * Whether the library is there, once per start of the app: when it has been looked at, or when the visitor
+ * agrees later than that. It says nothing about when it was installed, and is not repeated.
+ */
+function observeLibraryStatus(): () => void {
+  let known = false;
+  let reported = false;
+  const report = () => {
+    if (!known || reported || get(consent) !== "granted") return;
+    reported = true;
+    track("library_status", { library: get(v2InstallState).readyOffline ? "ready" : "not_ready" });
+  };
   const timer = setTimeout(() => {
-    const library = get(v2InstallState).readyOffline ? "ready" : "not_ready";
-    track("app_ready", { startup_time, network: navigator.onLine ? "online" : "offline", library });
+    known = true;
+    report();
   }, 3_000);
-  return () => clearTimeout(timer);
+  const agreed = whenGranted(report);
+  return () => {
+    clearTimeout(timer);
+    agreed();
+  };
+}
+
+/** Where the app runs: the same page can be a tab, an installed web app or the Android app. */
+export function appMode(): EventParams<"page_view">["app_mode"] {
+  if (android()) return "android";
+  const ios = (navigator as { standalone?: boolean }).standalone === true;
+  return ios || matchMedia("(display-mode: standalone)").matches ? "installed" : "browser";
 }
 
 /** True if this build has analytics here. */
 export function observeApp(): { available: boolean; stop: () => void } {
   if (!startAnalytics()) return { available: false, stop: () => {} };
-  const stop = [observeRadio(), observeLibrary(), observeConnection(), observeInstall(), observeStartup()];
+  const stop = [observeRadio(), observeLibrary(), observeConnection(), observeInstall(), observeLibraryStatus()];
+  reportStartup();
   return { available: true, stop: () => stop.forEach((run) => run()) };
 }
 

@@ -61,7 +61,8 @@ function frame(config) {
       if (stopped || (!ready && ++early > 50)) return;
       if (name !== "page_view") return gtag("event", name, params);
       const { route, ...rest } = params;
-      const page = { page_location: location.origin + route, page_title: `Fathaker ${route}`, page_referrer: "" };
+      // The title is the name of the Android screen, so that GA4 shows both platforms in one row.
+      const page = { page_location: location.origin + route, page_title: route, page_referrer: "" };
       gtag("set", page);
       gtag("event", name, { ...rest, ...page });
     },
