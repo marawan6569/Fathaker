@@ -7,8 +7,9 @@
  * - Built SvelteKit product application (`siteDir`, including `sw.js`, `/brand/*`, `/local-media/*`)
  * - Published schema-v2 content repository (`/content-v2/*` -> `contentRepoDir`)
  *   with transparent precompressed `.br` / `.gz` negotiation.
- * - With a loopback API origin such as http://127.0.0.1:8000: forwards `/radio/api/*` to that Django, so
- *   that a build with FATHAKER_RADIO_API=same-origin has its live radio
+ * - With a loopback API origin such as http://127.0.0.1:8000: forwards everything below `/radio/api/` to
+ *   that Django, so that a build with FATHAKER_RADIO_API=same-origin has its live radio. `/radio/api/`
+ *   itself is the page of a station whose address is "api".
  * - Hard HTTP 403 block on `QCF_SurahHeader_COLOR`.
  */
 
@@ -68,7 +69,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  if (apiOrigin && rawPath.startsWith("/radio/api/")) {
+  if (apiOrigin && /^\/radio\/api\/./.test(rawPath)) {
     const { hostname, port: apiPort } = apiOrigin;
     const forward = http.request(
       { hostname, port: apiPort, path: req.url, method: req.method, headers: req.headers },

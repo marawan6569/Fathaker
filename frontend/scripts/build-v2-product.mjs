@@ -373,7 +373,7 @@ self.addEventListener("fetch", (event) => {
   if (
     url.pathname.startsWith("/admin/") ||
     url.pathname.startsWith("/api/") ||
-    url.pathname.startsWith("/radio/api/") ||
+    /^\\/radio\\/api\\/./.test(url.pathname) || // "/radio/api/" itself is the page of a station named "api"
     url.pathname.startsWith("/accounts/") ||
     url.pathname.startsWith("/content-v2/channels/") ||
     url.pathname.startsWith("/content-v2/releases/") ||
