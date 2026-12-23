@@ -1,11 +1,13 @@
 """Synthetic SQLite -> empty local PostgreSQL rehearsal; never reads production.
 
 Usage (activate the project virtualenv first):
+  FATHAKER_DISPOSABLE_PG_TARGET=127.0.0.1:PORT \
   REHEARSAL_DATABASE_URL=postgresql://...@127.0.0.1:PORT/fathaker_rehearsal \
     python deployment/rehearse_migration.py
 
 Only accepts a loopback PostgreSQL database named fathaker_rehearsal, with no public
-schema tables. Creates data and leaves that disposable database for inspection.
+schema tables, on a server declared disposable. PORT must not be 5432. Creates data and
+leaves that disposable database for inspection.
 Temporary SQLite/JSON artifacts are removed automatically.
 """
 import json
@@ -16,9 +18,18 @@ import sys
 import tempfile
 from urllib.parse import urlparse
 
+import dj_database_url
 import psycopg
 
 ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from quran_core.exceptions import UnsafeDatabaseTargetError  # noqa: E402
+from quran_core.safety import (  # noqa: E402
+    assert_provisioned_disposable_pg_target,
+    build_disposable_psycopg_connect_kwargs,
+)
+
 SEED = '''
 from django.contrib.auth.models import User, Group, Permission
 from django.contrib.contenttypes.models import ContentType
@@ -86,7 +97,12 @@ def main():
             or parsed.hostname not in ('localhost', '127.0.0.1', '::1')
             or parsed.path != '/fathaker_rehearsal' or parsed.query or parsed.fragment):
         raise SystemExit('Set REHEARSAL_DATABASE_URL to a fresh loopback PostgreSQL database named fathaker_rehearsal (no query options).')
-    with psycopg.connect(url) as connection:
+    config = dj_database_url.parse(url)
+    try:
+        assert_provisioned_disposable_pg_target(config)
+    except UnsafeDatabaseTargetError as error:
+        raise SystemExit(f'{error.code}: {error}') from None
+    with psycopg.connect(**build_disposable_psycopg_connect_kwargs(config)) as connection:
         with connection.cursor() as cursor:
             cursor.execute("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'")
             if cursor.fetchone()[0]:

@@ -40,13 +40,17 @@ jobs:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: disposable-test-only
           POSTGRES_DB: fathaker_rehearsal
+        # The test guard refuses the default port 5432. This host port appears three times below;
+        # test_phase6e0b_r1.py fails if they stop agreeing.
         ports:
-          - 5432:5432
+          - 55432:5432
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s --health-timeout 5s --health-retries 10
     env:
-      DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgresql://postgres:disposable-test-only@127.0.0.1:5432/fathaker_rehearsal' || '' }}
+      DATABASE_URL: ${{ matrix.database == 'postgres' && 'postgresql://postgres:disposable-test-only@127.0.0.1:55432/fathaker_rehearsal' || '' }}
+      # States that the service container above exists only for this job and may be destroyed.
+      FATHAKER_DISPOSABLE_PG_TARGET: 127.0.0.1:55432
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

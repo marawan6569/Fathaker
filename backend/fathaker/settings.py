@@ -125,6 +125,9 @@ else:
         'NAME': os.getenv('SQLITE_PATH', str(BASE_DIR / 'db.sqlite3')),
     }}
 
+# Refuses a PostgreSQL server that is not declared disposable. SQLite runs are unaffected.
+TEST_RUNNER = 'fathaker.disposable_test_runner.DisposableDatabaseTestRunner'
+
 
 # Password validation
 # https://docs.djangoproject.com/en/4.1/ref/settings/#auth-password-validators

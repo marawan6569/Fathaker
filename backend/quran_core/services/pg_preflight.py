@@ -413,7 +413,7 @@ def run_pg_runtime_security_preflight(
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname = %s
               AND c.relkind IN ('r', 'p')
-              AND c.relname LIKE 'quran_core_%%'
+              AND pg_catalog.starts_with(c.relname::text, 'quran_core_')
               AND pg_catalog.pg_has_role(%s, c.relowner, 'MEMBER')
             ORDER BY c.relname
             """,
@@ -570,7 +570,7 @@ def run_pg_runtime_security_preflight(
             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
             WHERE n.nspname = %s
               AND c.relkind IN ('r', 'p')
-              AND c.relname LIKE 'quran_core_%%'
+              AND pg_catalog.starts_with(c.relname::text, 'quran_core_')
             ORDER BY c.relname
             """,
             [target_role] * 7 + [data_schema],
@@ -648,7 +648,7 @@ def run_pg_runtime_security_preflight(
                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                 WHERE n.nspname = %s
                   AND c.relkind = 'S'
-                  AND c.relname LIKE 'quran_core_%%'
+                  AND pg_catalog.starts_with(c.relname::text, 'quran_core_')
                 ORDER BY c.relname
                 """,
                 [target_role, target_role, data_schema],
@@ -679,7 +679,7 @@ def run_pg_runtime_security_preflight(
             FROM pg_catalog.pg_proc p
             JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
             WHERE n.nspname = %s
-              AND p.proname LIKE 'quran_core_%%'
+              AND pg_catalog.starts_with(p.proname::text, 'quran_core_')
             """,
             [data_schema],
         )
@@ -863,7 +863,7 @@ def run_pg_runtime_security_preflight(
             JOIN pg_catalog.pg_namespace fn_ns ON fn_ns.oid = p.pronamespace
             WHERE NOT t.tgisinternal
               AND tbl_ns.nspname = %s
-              AND t.tgname LIKE 'trg_qc_guard_%%'
+              AND pg_catalog.starts_with(t.tgname::text, 'trg_qc_guard_')
             ORDER BY c.relname, t.tgname
             """,
             [data_schema],

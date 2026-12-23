@@ -8,6 +8,10 @@ class QuranCoreError(Exception):
 class UnsafeDatabaseTargetError(QuranCoreError):
     """Raised when a mutating or research command targets a protected database."""
 
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
 
 class ImmutableRecordError(QuranCoreError):
     """Raised when code attempts to mutate or delete an immutable record or published release."""
