@@ -159,6 +159,11 @@ async function openApp(name, profileName, { prepare } = {}) {
   app.queued = async () => (await app.hook("getRadioState")).queued;
   app.stats = async () => (await app.page.locator(".detail-stats .stat-item").allTextContents()).map((text) => Number(text.replace(/\D/g, "")));
   app.goto = (slug) => app.page.goto(`${base}/radio/${encodeURIComponent(slug)}/`);
+  /** Back or forward, until the page is shown. The router drops a navigation that the next one overtakes. */
+  app.travel = async (direction, shown) => {
+    await app.page[direction]();
+    await app.page.locator(shown).first().waitFor();
+  };
   app.titles = () => app.page.locator("a.station-title").allTextContents();
   app.open = async (title) => {
     await app.page.locator("a.station-title", { hasText: title }).click();
@@ -221,14 +226,13 @@ for (const name of ["same-origin", "cross-origin"]) {
       await app.context.setOffline(true);
       await app.open("إذاعة القرآن");
       await eventually(app.stats, [5488, 45]);
-      await page.goBack();
-      await page.goForward();
-      await page.locator("h1.detail-title").waitFor();
-      await page.goBack();
+      await app.travel("goBack", "a.station-title");
+      await app.travel("goForward", "h1.detail-title");
+      await app.travel("goBack", "a.station-title");
       await app.open("إذاعة القرآن");
       await page.reload();
       await app.ready();
-      await page.goBack();
+      await app.travel("goBack", "a.station-title");
       await app.open("إذاعة القرآن");
       await eventually(app.stats, [5492, 45]);
 
@@ -251,9 +255,9 @@ for (const name of ["same-origin", "cross-origin"]) {
       // 6. Quit the browser and start it again, still offline.
       await app.close();
       await app.start({ offline: true });
-      assert.equal(await app.queued(), 6);
-      assert.deepEqual((await app.hook("getPersonal")).favoriteStations, [1]);
-      assert.equal(await app.page.locator(".card-like-btn.liked").count(), 1);
+      await eventually(app.queued, 6);
+      await eventually(async () => (await app.hook("getPersonal")).favoriteStations, [1]);
+      await eventually(() => app.page.locator(".card-like-btn.liked").count(), 1);
 
       // 7 to 10. The connection returns, and the batch is delivered without any action.
       app.posts.length = 0;
@@ -273,7 +277,7 @@ for (const name of ["same-origin", "cross-origin"]) {
         await app.page.locator(`.card-like-btn[aria-pressed="${pressed}"]`).first().waitFor();
       }
       await app.hook("syncRadio", "online");
-      assert.deepEqual([await app.queued(), await django.counters(1)], [0, [5492, 46]]);
+      await eventually(async () => [await app.queued(), await django.counters(1)], [0, [5492, 46]]);
       const other = await openApp(name, "second");
       try {
         await eventually(async () => (await other.hook("getRadioState")).counters[1], { views: 5492, likes: 46 });
@@ -289,7 +293,7 @@ for (const name of ["same-origin", "cross-origin"]) {
       }
       // The first client still shows what it knew, then refreshes.
       await app.hook("syncRadio", "lookup");
-      assert.deepEqual((await app.hook("getRadioState")).counters[1], { views: 5493, likes: 47 });
+      await eventually(async () => (await app.hook("getRadioState")).counters[1], { views: 5493, likes: 47 });
     });
 
     test("the server counts a repeated request again, and keeps no row for it", async () => {
@@ -355,10 +359,10 @@ Radio.objects.filter(id=2).update(is_active=False)`);
       await page.goto(`${app.base}/verses/search/`);
       await page.goto(`${app.base}/verses/mushaf/`);
       await app.ready();
-      assert.equal(await app.queued(), 1);
+      await eventually(app.queued, 1);
       await django.start();
       await app.hook("syncRadio", "online");
-      assert.deepEqual([await app.queued(), await django.counters(1)], [0, [5494, 47]]);
+      await eventually(async () => [await app.queued(), await django.counters(1)], [0, [5494, 47]]);
       assert.deepEqual(app.errors, []);
     });
 
@@ -393,16 +397,18 @@ Radio.objects.filter(id=30).update(slug='إذاعة-القرآن')`);
     });
 
     test("a visitor who leaves before the stored catalog was read is still counted", async () => {
-      // Reading it takes a second here. Until then the page does not know which station its address means.
+      // On the station's page the read ends when the test says so. Until then the page does not know which
+      // station its address means.
       const guest = await openApp(name, "quick", { prepare: () => {
         const get = IDBObjectStore.prototype.get;
+        window.catalogReadable = /^\/radio\/$/.test(location.pathname);
         IDBObjectStore.prototype.get = function (key) {
-          if (key !== "radioLiveCatalog" || performance.now() > 1_000) return get.call(this, key);
+          if (key !== "radioLiveCatalog" || window.catalogReadable) return get.call(this, key);
           const slow = {};
           const read = () => { // the repeated request keeps the transaction open
             const request = get.call(this, key);
             request.onsuccess = () => {
-              if (performance.now() < 1_000) return read();
+              if (!window.catalogReadable) return read();
               slow.result = request.result;
               slow.onsuccess?.({ target: slow });
             };
@@ -416,7 +422,9 @@ Radio.objects.filter(id=30).update(slug='إذاعة-القرآن')`);
         await guest.goto("إذاعة-القرآن");
         await guest.page.locator(".back-link").click();
         await guest.page.waitForURL(/\/radio\/$/);
-        assert.ok(await guest.page.evaluate(() => performance.now()) < 1_000, "too slow to test this");
+        assert.equal(await guest.page.evaluate(() => window.catalogReadable), false, "still the same document");
+        assert.deepEqual(await django.counters(30), before);
+        await guest.page.evaluate(() => { window.catalogReadable = true; });
         await eventually(() => django.counters(30), [before[0] + 1, before[1]]);
       } finally {
         await guest.close();
