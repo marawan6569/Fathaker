@@ -30,8 +30,11 @@ type Emit = <N extends EventName>(name: N, params: EventParams<N>) => void;
 export class ListeningMeter {
   private emit: Emit;
   private station: number | null = null;
-  /** `failed` also stands for an ended stream: what follows is a new request. */
-  private status: "requested" | "started" | "paused" | "failed" = "requested";
+  /**
+   * `idle`: nothing is wanted from the station, so what follows is a new request. `untold`: requested before
+   * consent was given, so neither the wait nor its outcome may be reported.
+   */
+  private status: "idle" | "requested" | "untold" | "started" | "paused" = "idle";
   private requestedAt = 0;
   private playing: { at: number; media: number | null } | null = null;
   private heardMs = 0;
@@ -49,7 +52,7 @@ export class ListeningMeter {
     if (state.station !== this.station) {
       this.report(state.station === null ? "stopped" : "switched");
       this.station = state.station;
-      this.status = "failed";
+      this.status = "idle";
       this.playing = null;
       this.heardMs = this.hiddenMs = 0;
       this.interval = FIRST_INTERVAL_MS;
@@ -57,7 +60,7 @@ export class ListeningMeter {
     const station_id = this.station;
     if (station_id === null) return;
     const { phase } = state;
-    if (this.status === "failed" && (phase === "loading" || phase === "playing")) {
+    if (this.status === "idle" && (phase === "loading" || phase === "playing")) {
       this.status = "requested";
       this.requestedAt = now;
       this.emit("radio_request", { station_id });
@@ -69,11 +72,12 @@ export class ListeningMeter {
       this.status = "started";
     } else if (phase === "paused") {
       this.report("paused");
-      if (this.status === "started") this.status = "paused";
-    } else if (phase !== "loading" && this.status !== "failed") {
+      // Whoever pauses before the first sound has given up. A later attempt waits anew.
+      this.status = this.status === "started" || this.status === "paused" ? "paused" : "idle";
+    } else if (phase !== "loading" && this.status !== "idle") {
       this.report(phase);
-      if (phase === "error") this.emit("radio_error", { station_id, error_type: state.error ?? "source" });
-      this.status = "failed";
+      if (phase === "error" && this.status !== "untold") this.emit("radio_error", { station_id, error_type: state.error ?? "source" });
+      this.status = "idle";
     }
   }
 
@@ -101,10 +105,12 @@ export class ListeningMeter {
     this.report("page_closed");
   }
 
-  /** Consent was just given: nothing from before may be reported. */
+  /** Consent was just given or withdrawn: nothing from before may be reported. */
   forget(now: number, media: number | null = null): void {
     this.settle(now, media);
     this.heardMs = this.hiddenMs = 0;
+    this.interval = FIRST_INTERVAL_MS;
+    if (this.status === "requested") this.status = "untold";
   }
 
   private settle(now: number, media: number | null): void {

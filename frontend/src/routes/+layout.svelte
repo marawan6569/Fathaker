@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { afterNavigate, goto } from "$app/navigation";
+  import { afterNavigate, beforeNavigate, goto, onNavigate } from "$app/navigation";
   import { page } from "$app/state";
   import AudioPlayer from "../lib/AudioPlayer.svelte";
   import { installBackNavigation, recordAppRoute } from "../lib/backNavigation";
@@ -15,9 +15,8 @@
   import BrandInfo from "../lib/ui/BrandInfo.svelte";
   import LibraryNotice from "../lib/ui/LibraryNotice.svelte";
   import AnalyticsNotice from "../lib/ui/AnalyticsNotice.svelte";
-  import { track } from "../lib/analytics";
-  import { routeLabel } from "../lib/analytics/events";
-  import { appMode, observeApp } from "../lib/analytics/observe";
+  import { enterPage, permit, track } from "../lib/analytics";
+  import { observeApp } from "../lib/analytics/observe";
   import { android } from "../lib/platform";
   import { observeInstall } from "../lib/pwa";
   import { observePopovers, closePopovers } from "../lib/popovers";
@@ -28,12 +27,15 @@
     setV2Theme,
   } from "../lib/v2/runtime";
   import "./shell.css";
+  // Events belong to the page they happen on. The next one starts just before it is drawn.
+  enterPage(page.route.id);
+  let consented = permit();
+  beforeNavigate(() => void (consented = permit()));
+  onNavigate(({ to }) => void enterPage(to?.route.id));
   afterNavigate(({ from, to }) => {
     closePopovers();
     // The Mushaf changes its fragment with every page. That is not another page view.
-    if (from?.url.pathname !== to?.url.pathname) {
-      track("page_view", { route: routeLabel(to?.route.id), app_mode: appMode() });
-    }
+    if (from?.url.pathname !== to?.url.pathname) track("page_view", {}, { permit: consented });
     recordAppRoute(page.url.pathname);
     if (typeof document !== "undefined" && !page.url.pathname.includes("/verses/mushaf/")) {
       document.documentElement.classList.remove("mushaf-immersive", "mushaf-chrome-visible");
@@ -192,6 +194,7 @@
           {/each}
           <a href="/verses/mutashabihat/">المتشابهات</a>
           <a href="/المصادر/">المصادر والتراخيص</a>
+          <a href="/الخصوصية/">سياسة الخصوصية</a>
           <a href="/المكتبة/">الإعدادات والمكتبة</a>
         </div>
       </details>

@@ -1,14 +1,9 @@
-<script lang="ts" module>
-  /** Survives going to the Mushaf and back, which shows the same search again. */
-  let resultOpened = true;
-</script>
-
 <script lang="ts">
-  import { snapshot } from "$app/navigation";
-  import { onDestroy, onMount } from "svelte";
-  import { track } from "../../../lib/analytics";
-  import { lengthBucket, resultsBucket } from "../../../lib/analytics/events";
-  import { searchTerm } from "../../../lib/analytics/search-terms";
+  import { afterNavigate, snapshot } from "$app/navigation";
+  import { onDestroy } from "svelte";
+  import { permit, track, type Permit } from "../../../lib/analytics";
+  import { resultsBucket } from "../../../lib/analytics/events";
+  import { searchTerm, tidy } from "../../../lib/analytics/search-term";
   import { catalog, type Verse } from "../../../lib/catalog";
   import { state as library } from "../../../lib/offline";
   import type { Mode, Query } from "../../../lib/search";
@@ -19,7 +14,6 @@
   import MutashabihatModal from "../../../lib/ui/MutashabihatModal.svelte";
   import Intro from "../../../lib/ui/Intro.svelte";
   import {
-    normalizeUthmaniFolded,
     sliceHighlightParts,
     type MatchMode,
     type SearchHitV2,
@@ -133,14 +127,35 @@
     };
   }
 
-  /** A search counts once as successful, however many of its results are opened. */
+  /** The search on the screen, if it was reported. It goes into the history entry together with the search. */
+  let counted: { permit: Permit; text: string; options: string; opened: boolean } | undefined;
+
+  function reportSearch(q: SearchQueryV2, hasFilter: boolean, results: number, style: typeof v2MatchingStyle, since: Permit | null) {
+    const { text: typed = "", offset, limit, ...rest } = q;
+    const now = { text: tidy(typed), options: JSON.stringify(rest) };
+    const before = counted?.permit === since ? counted : undefined;
+    counted = undefined;
+    const sent = track("search", {
+      ...searchTerm(typed, results),
+      results: resultsBucket(results),
+      match_mode: q.matchMode ?? "contains",
+      match_style: style,
+      search_scope: !typed.trim() ? "filters" : hasFilter ? "text_and_filters" : "text",
+      search_step:
+        !before ? "first" : before.text !== now.text ? "new_text" : before.options !== now.options ? "new_options" : "repeated",
+    }, { permit: since });
+    if (sent && since) counted = { permit: since, ...now, opened: false };
+  }
+
+  /** One reported search has one first selection, however many results are opened and whatever lies between. */
   function reportOpened(hit: SearchHitV2) {
+    const search = counted?.permit === permit() ? counted : undefined;
     track("search_result_open", {
       surah_id: hit.surahNumber,
       ayah_number: hit.numberInSurah,
-      selection: resultOpened ? "further" : "first",
+      selection: !search ? "uncounted" : search.opened ? "further" : "first",
     });
-    resultOpened = true;
+    if (search) search.opened = true;
   }
 
   function buildV2Query(overrides?: Partial<SearchQueryV2>): SearchQueryV2 {
@@ -166,7 +181,7 @@
 
   function runV2Search(
     customQuery?: Partial<SearchQueryV2>,
-    options: { append?: boolean; restored?: boolean } = {},
+    options: { append?: boolean; restored?: { counted: typeof counted } } = {},
   ) {
     const rel = $v2PinnedReleaseId ?? $v2InstallState.activeReleaseId;
     if (!rel) return;
@@ -211,6 +226,7 @@
     const request = ++v2Seq;
     const append = Boolean(options.append);
     const style = v2MatchingStyle;
+    const since = permit(); // the answer may come after another choice
     if (append) {
       v2LoadingMore = true;
     } else {
@@ -232,20 +248,8 @@
         v2LastMatchMode = data.matchMode ?? plainQuery.matchMode ?? "contains";
         term = (plainQuery.text ?? "").trim();
         v2Error = "";
-        // Never the text: a word of the short list by its name, and nothing about a search without a result
-        // but its mode and rough length.
-        if (!append && !options.restored) resultOpened = false;
-        if (!append && !options.restored && v2Total === 0) {
-          track("quran_search_empty", { match_mode: v2LastMatchMode, query_length: lengthBucket(term.length) });
-        } else if (!append && !options.restored) {
-          track("quran_search", {
-            match_mode: v2LastMatchMode,
-            match_style: style,
-            search_scope: !term ? "filters" : hasFilter ? "text_and_filters" : "text",
-            results: resultsBucket(v2Total),
-            quran_term: searchTerm(term, normalizeUthmaniFolded),
-          });
-        }
+        if (options.restored) counted = options.restored.counted;
+        else if (!append) reportSearch({ ...plainQuery, matchMode: v2LastMatchMode }, hasFilter, v2Total, style, since);
       } else if (data.kind === "error") {
         v2Error = data.error || "تعذر تنفيذ البحث المحلي";
       }
@@ -317,8 +321,8 @@
     });
   }
 
-  let v2PendingUrlSearch = $state(false);
-  let v2RestoreQuery = $state.raw<{ query: SearchQueryV2; count: number }>();
+  let v2PendingUrlSearch = $state<"new" | "again">();
+  let v2RestoreQuery = $state.raw<{ query: SearchQueryV2; count: number; counted: typeof counted }>();
 
   // Shaping-safe exact substring highlighting via CSS Custom Highlight API
   // (preserves single unsplit DOM text node + sub-ligature caret clipping in UthmanicHafs_V22;
@@ -379,8 +383,10 @@
     };
   }
 
-  onMount(() => {
-    if (!IS_V2_PRODUCT || typeof window === "undefined") return;
+  let addressRead = false;
+  afterNavigate(({ type }) => {
+    if (!IS_V2_PRODUCT || addressRead) return;
+    addressRead = true;
     const sp = new URLSearchParams(window.location.search);
     const qParam = sp.get("q");
     const modeParam = sp.get("mode");
@@ -433,7 +439,10 @@
       hasAny = true;
     }
     if (hasAny) {
-      v2PendingUrlSearch = true;
+      // Shown again after going back or reloading, it is the same search as before.
+      const loaded = (performance.getEntriesByType("navigation")[0] as PerformanceNavigationTiming | undefined)?.type;
+      const again = type === "popstate" || (type === "enter" && (loaded === "reload" || loaded === "back_forward"));
+      v2PendingUrlSearch = again ? "again" : "new";
       if (v2Surah || v2Page1421h || v2Juz || (v2From && v2To) || v2SajdaOnly) {
         v2AdvOpen = true;
       }
@@ -444,10 +453,12 @@
     if (IS_V2_PRODUCT && v2RestoreQuery && $v2InstallState.activeReleaseId) {
       const saved = v2RestoreQuery;
       v2RestoreQuery = undefined;
-      runV2Search({ ...saved.query, offset: 0, limit: Math.max(V2_BATCH, saved.count) }, { restored: true });
+      v2PendingUrlSearch = undefined; // the address may hold an older search of the same page
+      runV2Search({ ...saved.query, offset: 0, limit: Math.max(V2_BATCH, saved.count) }, { restored: saved });
     } else if (IS_V2_PRODUCT && v2PendingUrlSearch && $v2InstallState.activeReleaseId) {
-      v2PendingUrlSearch = false;
-      runV2Search();
+      const again = v2PendingUrlSearch === "again";
+      v2PendingUrlSearch = undefined;
+      runV2Search(undefined, again ? { restored: { counted: undefined } } : {});
     }
   });
   let text = $state(""),
@@ -516,6 +527,7 @@
             v2AdvOpen,
             v2LastQuery: v2LastQuery ? { ...v2LastQuery } : undefined,
             v2ShownCount: v2Hits.length,
+            counted: counted && { ...counted },
           }
         : { text, mode, filter, surah, within, pageNumber, from, to, submitted, limit },
     restore: (s: Record<string, any>) => {
@@ -536,6 +548,7 @@
           v2RestoreQuery = {
             query: { ...s.v2LastQuery },
             count: Number(s.v2ShownCount) || V2_BATCH,
+            counted: s.counted,
           };
         }
       } else {

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { afterNavigate } from "$app/navigation";
-  import { track } from "../../../lib/analytics";
+  import { permit, track, type Permit } from "../../../lib/analytics";
   import { catalog, catalogLoaded, type Station } from "../../../lib/catalog";
   import { recordV2StationView, syncV2Radio } from "../../../lib/v2/runtime";
   import {
@@ -14,7 +14,7 @@
   let { data }: { data: { id: number; name: string; slug: string } } = $props();
   // Which station this visit is about. Decided once, as soon as the local catalog is known, and kept until
   // the visitor leaves: if a refresh gives the address to another station, a like or a view must not follow.
-  let visit = $state({ slug: "", id: 0 });
+  let visit = $state<{ slug: string; id: number; permit: Permit | null }>({ slug: "", id: 0, permit: null });
   let station = $derived(
     visit.slug === data.slug ? $catalog?.data.stations.find((s) => s.id === visit.id) : undefined,
   );
@@ -22,7 +22,7 @@
   // Entering the page is one view, also by reload or Back. Nothing that happens while it stays open is.
   afterNavigate(async ({ from, to }) => {
     if (from?.route.id === to?.route.id && from?.params?.slug === to?.params?.slug) return;
-    visit = { slug: to?.params?.slug ?? "", id: 0 };
+    visit = { slug: to?.params?.slug ?? "", id: 0, permit: permit() };
     const [entered, builtId] = [visit, data.id];
     // Counts even if the visitor has left before the catalog was read.
     bind(entered, builtId, (await catalogLoaded()).data.stations);
@@ -33,7 +33,7 @@
     if (entered.id || !found) return;
     entered.id = found.id;
     void recordV2StationView(found.id);
-    track("radio_open", { station_id: found.id });
+    track("radio_open", { station_id: found.id }, { permit: entered.permit, route: "/radio/station/" });
   }
   // A station that was unknown at first, as soon as a refresh brings it.
   $effect(() => {

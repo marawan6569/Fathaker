@@ -5,7 +5,7 @@ export interface NativeAudioPlugin {
   addListener(event: "state", handler: (state: Partial<PlayerState>) => void): {remove(): Promise<void>};
 }
 export interface NativeAnalyticsPlugin {
-  consent(options: {granted: boolean}): Promise<void>;
+  consent(options: {granted: boolean; chosen: boolean; contract: number; route: string}): Promise<{granted: boolean; saved: boolean}>;
   log(options: {name: string; params: Record<string, string | number>}): Promise<void>;
 }
 interface NativePlatform {

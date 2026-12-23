@@ -16,6 +16,10 @@
 /** The live property of the V1 website. Only a production website may name it. */
 export const PRODUCTION_WEB_ID = "G-6NHQ4PT7XH";
 export const PRODUCTION_ORIGINS = ["https://fathaker.com", "https://www.fathaker.com"];
+/** The names the V1 website already uses, so that a returning visitor is not counted twice. */
+const PRODUCTION_COOKIES = { prefix: "", domain: "fathaker.com" };
+/** Other names and this host only: cookies of a parent domain are visible here and must be neither read nor changed. */
+const STAGING_COOKIES = { prefix: "fathaker_staging", domain: "none" };
 
 const SETTINGS = ["FATHAKER_ANALYTICS_TARGET", "FATHAKER_ANALYTICS_ID", "FATHAKER_ANALYTICS_ORIGIN"];
 
@@ -54,7 +58,7 @@ export function analyticsConfig(env, clientMode) {
   if (environment === "production") {
     if (id && id !== PRODUCTION_WEB_ID) reject(`the live property is ${PRODUCTION_WEB_ID}, not '${id}'.`);
     unused("FATHAKER_ANALYTICS_ORIGIN");
-    return { environment, target, id: PRODUCTION_WEB_ID, origins: PRODUCTION_ORIGINS };
+    return { environment, target, id: PRODUCTION_WEB_ID, origins: PRODUCTION_ORIGINS, cookies: PRODUCTION_COOKIES };
   }
   if (!/^G-[A-Z0-9]{6,12}$/.test(id)) reject("staging needs the measurement ID of its own web stream.");
   if (id === PRODUCTION_WEB_ID) reject("staging must not report to the live property.");
@@ -72,6 +76,6 @@ export function analyticsConfig(env, clientMode) {
   ) {
     reject(`staging needs the exact https origin of its website, not '${origin}'.`);
   }
-  if (PRODUCTION_ORIGINS.includes(origin)) reject(`${origin} is the live website.`);
-  return { environment, target, id, origins: [origin] };
+  if (/(^|\.)fathaker\.com$/.test(url.hostname)) reject(`${origin} belongs to the live website.`);
+  return { environment, target, id, origins: [origin], cookies: STAGING_COOKIES };
 }

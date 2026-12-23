@@ -1,4 +1,4 @@
-import { track } from "./analytics";
+import { permit, track } from "./analytics";
 import { android } from "./platform";
 import { writable } from "svelte/store";
 import { openLibrary } from "./db";
@@ -41,9 +41,10 @@ export async function loadFavorites(stations: Station[]) {
 }
 export async function favorite({ id }: Station) {
   if (IS_V2_PRODUCT) {
+    const since = permit();
     const ids = await toggleV2FavoriteStation(id);
     favorites.set(ids);
-    track("radio_favorite", { station_id: id, change: ids.includes(id) ? "added" : "removed" });
+    track("radio_favorite", { station_id: id, change: ids.includes(id) ? "added" : "removed" }, { permit: since });
     return;
   }
   const db = await openLibrary();

@@ -3,7 +3,8 @@
   import { state as offline, pause, resume } from "../../lib/offline";
   import { preference } from "../../lib/db";
   import AnalyticsSettings from "../../lib/ui/AnalyticsSettings.svelte";
-  import { startAnalytics, track } from "../../lib/analytics";
+  import { permit, startAnalytics, track } from "../../lib/analytics";
+  import type { EventParams } from "../../lib/analytics/events";
   import { android } from "../../lib/platform";
   import BrandInfo from "../../lib/ui/BrandInfo.svelte";
   import { installPrompt, installApp, iosInstructions } from "../../lib/pwa";
@@ -75,15 +76,29 @@
     else void preference("theme", value);
   }
 
-  const report = (library_action: "pause" | "resume" | "verify" | "rollback" | "apply_update", ok = true) =>
-    track("library_action", { library_action, action_result: ok ? "done" : "failed" });
+  type LibraryAction = EventParams<"library_action">["library_action"];
+  /** Reports how the action ended, not that it was pressed. `null`: it neither succeeded nor failed. */
+  async function measured<T>(library_action: LibraryAction, work: () => Promise<T>, succeeded: (result: T) => boolean | null) {
+    const since = permit();
+    const report = (ok: boolean | null) =>
+      ok !== null && track("library_action", { library_action, action_result: ok ? "done" : "failed" }, { permit: since });
+    try {
+      const result = await work();
+      report(succeeded(result));
+      return result;
+    } catch (error) {
+      report(false);
+      throw error;
+    }
+  }
   function pauseLibrary() {
-    void pause();
-    report("pause");
+    void measured("pause", pause, () => true).catch(() => {});
   }
   function resumeLibrary() {
-    void resume();
-    report("resume");
+    // The installer reports a failure in its state. It may also have been paused meanwhile, or work elsewhere.
+    void measured($offline.ready ? "check_update" : "resume", resume, () =>
+      $v2InstallState.lastError ? false : $v2InstallState.state === "ready_offline" ? true : null,
+    ).catch(() => {});
   }
 
   async function handleV2VerifyRepair() {
@@ -91,8 +106,7 @@
     lifecycleBusy = true;
     lifecycleNote = "جارٍ فحص سلامة ملفات المكتبة...";
     try {
-      const res = await verifyAndRepairV2({ allowOfflineRollback: true });
-      report("verify", res.ok);
+      const res = await measured("verify", () => verifyAndRepairV2({ allowOfflineRollback: true }), (r) => r.ok);
       lifecycleNote = res.ok
         ? res.repaired
           ? "تم فحص المكتبة وإصلاح الملفات بنجاح."
@@ -109,8 +123,7 @@
     lifecycleBusy = true;
     lifecycleNote = "جارٍ الرجوع إلى الإصدار السابق المحفوظ...";
     try {
-      const res = await rollbackV2();
-      report("rollback", res.ok);
+      const res = await measured("rollback", rollbackV2, (r) => r.ok);
       lifecycleNote = res.ok
         ? "تم الرجوع إلى الإصدار السابق بنجاح دون فقدان بياناتك."
         : res.error || "تعذر الرجوع إلى الإصدار السابق.";
@@ -123,7 +136,7 @@
     if (lifecycleBusy) return;
     lifecycleBusy = true;
     try {
-      report("apply_update", !!(await adoptActiveV2Release()));
+      await measured("apply_update", adoptActiveV2Release, (provider) => provider !== null);
       lifecycleNote = "تم التبديل إلى الإصدار المحدّث في هذا التبويب.";
     } finally {
       lifecycleBusy = false;
@@ -278,11 +291,12 @@
       <p class="settings-note">اطّلع على مصادر بيانات القرآن الكريم والخطوط والتراخيص المعتمدة (متاحة دون اتصال).</p>
       <div class="settings-actions">
         <a class="ds-button ds-secondary" href="/المصادر/">عرض المصادر والتراخيص</a>
+        <a class="ds-button ds-secondary" href="/الخصوصية/">سياسة الخصوصية</a>
       </div>
     </section>
   {/if}
 
-  {#if analytics}<AnalyticsSettings {native} />{/if}
+  {#if analytics}<AnalyticsSettings />{/if}
 
   {#if $installPrompt || $iosInstructions}
     <section class="settings-card">

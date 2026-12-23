@@ -26,7 +26,7 @@ const HTML = `<!doctype html><html lang="ar"><head><meta charset="utf-8"><meta h
 
 /** Kept as text: it runs in the frame, not in the build. `config` is replaced by the build's configuration. */
 function frame(config) {
-  const failed = () => window.frameElement?.dispatchEvent(new Event("analytics-failed"));
+  const tell = (name) => window.frameElement?.dispatchEvent(new Event(name));
   // Opened by itself or from another origin, this page does nothing.
   if (window.parent === window || !config.origins.includes(location.origin)) return;
   document.documentElement.style.height = "100000px"; // see web.ts: this page is never at its end
@@ -38,13 +38,11 @@ function frame(config) {
   let ready = false;
   let stopped = false;
   let early = 0;
+  let placed = false;
 
   gtag("consent", "default", { analytics_storage: "granted", ad_storage: "denied", ad_user_data: "denied", ad_personalization: "denied" });
   gtag("js", new Date());
   gtag("set", {
-    page_location: `${location.origin}/`,
-    page_referrer: "",
-    page_title: "Fathaker",
     allow_google_signals: false,
     allow_ad_personalization_signals: false,
   });
@@ -52,19 +50,20 @@ function frame(config) {
     send_page_view: false,
     ignore_referrer: true,
     cookie_expires: 395 * 24 * 60 * 60,
-    // A staging site below fathaker.com must not share the visitor ID of the live site.
-    ...(config.environment === "staging" ? { cookie_domain: "none", debug_mode: true } : {}),
+    cookie_domain: config.cookies.domain,
+    ...(config.cookies.prefix ? { cookie_prefix: config.cookies.prefix } : {}),
+    ...(config.environment === "staging" ? { debug_mode: true } : {}),
   });
 
   window.fathakerAnalytics = {
     send(name, params) {
       if (stopped || (!ready && ++early > 50)) return;
-      if (name !== "page_view") return gtag("event", name, params);
-      const { route, ...rest } = params;
       // The title is the name of the Android screen, so that GA4 shows both platforms in one row.
-      const page = { page_location: location.origin + route, page_title: route, page_referrer: "" };
-      gtag("set", page);
-      gtag("event", name, { ...rest, ...page });
+      const page = { page_location: location.origin + params.route, page_title: params.route, page_referrer: "" };
+      // For the events the tag sends by itself. Reading that ended with the page before this one does not move it.
+      if (!placed || name === "page_view") gtag("set", page);
+      placed = true;
+      gtag("event", name, { ...params, ...page });
     },
     stop() {
       stopped = true;
@@ -76,8 +75,12 @@ function frame(config) {
   const tag = document.createElement("script");
   tag.async = true;
   tag.src = `https://www.googletagmanager.com/gtag/js?id=${config.id}`;
-  tag.onload = () => (ready = true);
-  tag.onerror = failed;
+  tag.onload = () => {
+    // The tag replaces this function. An emptied script, as a blocker delivers it, does not.
+    ready = layer.push !== Array.prototype.push;
+    tell(ready ? "analytics-ready" : "analytics-failed");
+  };
+  tag.onerror = () => tell("analytics-failed");
   document.head.append(tag);
 }
 
