@@ -35,7 +35,7 @@ Qualification of `762f2b3` from a clean clone:
 | Android packaging | A private scratch APK from the new builder's site: independent check and all gate cases pass. It is not for distribution. |
 | Compared with `b1088b9` | The new tests fail there in exactly the listed cases, and their positive controls pass. Built sites are the same apart from the app version, which the builder derives from its own scripts. |
 
-**Not repeated**, because everything these suites run on is unchanged since R1: the PWA suite, 6B reliability, 6C security and the export tests. **Not executed:** the GitHub workflow itself, an emulator, a physical device. `versionCode` is still 5. Evidence and the review archive are listed in the gitignored `HANDOFF.local.md`.
+**Not repeated**, because everything these suites run on is unchanged since R1: the PWA suite, 6B reliability and 6C security. The export tests ran only as part of the SQLite CI leg. **Not executed:** the GitHub workflow itself, an emulator, a physical device. `versionCode` is still 5. Evidence and the review archive are listed in the gitignored `HANDOFF.local.md`.
 
 **Next Action:** Stop for the focused independent verification of `762f2b3`. Do NOT push Phase 6E.0B, 6E.0B-R1 or 6E.0B-R2, and do NOT start **Phase 6E.1 — Live Radio Services**, until the owner accepts this phase.
 
