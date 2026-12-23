@@ -1,19 +1,20 @@
 # Phase 6E.2 — Unified analytics
 
-**Status:** PHASE 6E.2-R1 — IMPLEMENTED — PENDING INDEPENDENT REVIEW. Nothing is deployed, no Google resource was created, and no event has reached Google.
+**Status:** PHASE 6E.2-R2 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION. Nothing is deployed, no Google resource was created, and no event has reached Google.
 
-Usage statistics are optional. They are off in every build that does not ask for them, and in a build that has them nothing starts before the visitor agrees. This document is the contract. Code comments explain the details. The settings in Google Analytics are in the [GA4 blueprint](phase6e2-ga4-blueprint.md), the comparison of Ramadan seasons in [its own guide](phase6e2-ramadan-reporting.md).
+Usage statistics are optional. They are off in every build that does not ask for them, and in a build that has them nothing starts before the visitor agrees. This document is the contract. Code comments explain the details. The settings in Google Analytics are in the [GA4 blueprint](phase6e2-ga4-blueprint.md), the comparison of Ramadan seasons in [its own guide](phase6e2-ramadan-reporting.md). R2 corrects the findings of the independent audit of R1 (§16).
 
 | Part | Where |
 |---|---|
-| Events and their values | `frontend/src/lib/analytics/events.ts`, `search-terms.ts` |
-| Consent, `track`, choice of adapter | `frontend/src/lib/analytics/index.ts` |
+| Events and their values | `frontend/src/lib/analytics/events.ts` |
+| Which search text may be sent | `frontend/src/lib/analytics/search-term.ts` |
+| Consent, permits, `track`, choice of adapter | `frontend/src/lib/analytics/index.ts`, `consent.ts` |
 | Website adapter and its frame | `frontend/src/lib/analytics/web.ts`, `frontend/scripts/analytics-frame.mjs` |
-| App-wide events and listening time | `frontend/src/lib/analytics/{observe,listening}.ts` |
-| Notice and settings | `frontend/src/lib/ui/Analytics{Notice,Settings}.svelte` |
+| App-wide events, listening and reading time | `frontend/src/lib/analytics/{observe,listening,reading}.ts` |
+| Notice, settings, privacy policy | `frontend/src/lib/ui/Analytics{Notice,Settings,Disclosure,Problem}.svelte`, `src/routes/الخصوصية/` |
 | Build rules | `frontend/scripts/analytics-config.mjs`, `v2-product-site.mjs`, `android-toolchain/build-debug.sh`, `android/app/build.gradle` |
-| Android | `Analytics.java`, `FathakerAnalytics.java`, `ListeningMeter.java`, `PlaybackService.java`, `src/firebase/` |
-| Tests | `frontend/tests/v2-analytics-{unit,e2e}.mjs`, `tests/fixtures/listening.json` |
+| Android | `Analytics.java`, `AnalyticsCatalog.java` (written by `scripts/android-catalog.mjs`), `FathakerAnalytics.java`, `ListeningMeter.java`, `PlaybackService.java`, `src/firebase/` |
+| Tests | `frontend/tests/v2-analytics-{unit,e2e,consent-e2e}.mjs`, `tests/fixtures/listening.json` |
 
 ## 1. Decisions
 
@@ -25,15 +26,17 @@ Usage statistics are optional. They are off in every build that does not ask for
 
 ## 2. Events
 
-A value is one of a fixed list, a whole number with a limit, or the number of a station, Surah or Ayah. There is no kind for free text. An event with an unknown name, parameter or value is dropped as a whole. A test compares this table with the code.
+A value is one of a fixed list, a whole number with a limit, or the number of a station, Surah or Ayah. Only `search_term` is text (§6). An event with an unknown name, parameter or value is dropped as a whole, on the website and again in the Android app. A test compares this table, the code and the Android list.
+
+**Every event also carries** `route`, the fixed name of the page it happened on, and `app_mode`: browser, installed, android. On the website the page is sent as address and title too.
 
 All events need consent. "Class" is **U** for general use, **S** for use of a station, **D** for technical diagnosis. Every event is a key event only if the owner marks it so in GA4.
 
 | Event | When | Parameters | Once per | Class | Use in GA4 |
 |---|---|---|---|---|---|
-| `page_view` | A page was opened. On Android sent as `screen_view` | `route`: a fixed page name; `app_mode`: browser, installed, android | change of page; not for `?…` or `#…` | U | Standard page and screen reports |
+| `page_view` | A page was opened. On Android sent as `screen_view` or `route_view` (§8) | none | change of page; not for `?…` or `#…` | U | Standard page and screen reports |
 | `app_ready` | At a start, if the visitor had agreed before it | `startup_time`: under_1s, 1_3s, 3_10s, over_10s; `network`: online, offline | start of the app | D | Share of slow and offline starts |
-| `library_status` | Analytics is active and the library was looked at: 3 seconds after a start, or when the visitor agrees later | `library`: ready, not_ready | start of the page or app | D | Share of users who can use the app offline |
+| `library_status` | How the library is, 3 seconds after a start or when the visitor agrees later. `unknown` if it could not be looked at | `library`: ready, not_ready, unknown | start and consent | D | Share of users who can use the app offline |
 | `pwa_install` | The browser reports the installation | none | installation | U | Installations of the web app |
 | `connection_restored` | The connection returned | `offline_time`: under_1m, 1_10m, 10_60m, over_60m | interruption | D | How long people are offline |
 | `radio_open` | A station page was opened | `station_id` | opening, like the public view counter | S | Interest in stations |
@@ -47,21 +50,26 @@ All events need consent. "Class" is **U** for general use, **S** for use of a st
 | `surah_open` | A Surah, or an Ayah of it, was chosen in the Mushaf's navigation | `surah_id` | choice; not for pages that show it, page turns, or continuing | U | Surahs opened most |
 | `mushaf_mode` | The mode was changed | `reading_mode`: printed, flexible | change | U | Preferred mode |
 | `mushaf_immersive` | Full-screen reading by the reader's own choice | `immersive`: entered, exited | change | U | Use of the feature |
-| `mushaf_reading` | The Mushaf was left or hidden after at least 5 seconds | `reading_seconds`: 0–3600; `page_turns`: 0, 1, 2_5, 6_20, over_20; `reading_mode`: printed, flexible | visible stretch | U | Reading time |
-| `quran_search` | A search found something | `match_mode`: contains, prefix, suffix, exact; `match_style`: default, imlaei, strict_no_tashkeel, broad_hamza; `search_scope`: text, filters, text_and_filters; `results`: 1, 2_10, 11_50, 51_200, over_200; `quran_term`: a name of the list in §6, unlisted, no_text | search; not for "more results" or going back | U | Modes and listed words |
-| `quran_search_empty` | A search found nothing | `match_mode`: contains, prefix, suffix, exact; `query_length`: 0, 1_5, 6_15, 16_40, over_40 | search | U | Success rate |
-| `search_result_open` | A result was opened in the Mushaf | `surah_id`; `ayah_number`; `selection`: first, further | opening | U | Ayahs opened most; searches that led somewhere |
+| `mushaf_reading` | The Mushaf was left or hidden after at least 5 seconds | `reading_seconds`: 0–14400; `page_turns`: 0, 1, 2_5, 6_20, over_20; `reading_mode`: printed, flexible | visible stretch | U | Reading time |
+| `search` | A search was completed, with or without a result. A standard event of GA4 | `search_term`; `term_status`: sent, withheld, too_long, no_text; `results`: 0, 1, 2_10, 11_50, 51_200, over_200; `match_mode`: contains, prefix, suffix, exact; `match_style`: default, imlaei, strict_no_tashkeel, broad_hamza; `search_scope`: text, filters, text_and_filters; `search_step`: first, new_text, new_options, repeated | completed search | U | Terms, success, modes |
+| `search_result_open` | A result was opened in the Mushaf | `surah_id`; `ayah_number`; `selection`: first, further, uncounted | opening | U | Ayahs opened most; searches that led somewhere |
 | `mutashabihat_open` | Similar verses were opened | `open_source`: search, mushaf; `surah_id` | opening | U | Use of the feature |
 | `bookmark` | A bookmark | `change`: added, removed | change | U | Use of the feature |
 | `ayah_favorite` | A favorite verse | `change`: added, removed | change | U | Use of the feature |
 | `library_install` | Download of the offline library | `install_kind`: first, update; `install_result`: started, completed, network, storage, verification, incompatible | step | D | Success rate, reasons for failure |
-| `library_action` | A button in the library settings | `library_action`: pause, resume, verify, rollback, apply_update; `action_result`: done, failed | press | D | Repairs and rollbacks |
+| `library_action` | An action in the library settings has ended. Not the press | `library_action`: pause, resume, check_update, verify, rollback, apply_update; `action_result`: done, failed | end | D | Repairs and rollbacks |
 
 `station_id` is sent as `station_30`, because GA4 treats plain numbers as measurements. It is the public number of a radio station and not personal data. In the same way a Surah is sent as `surah_002` and an Ayah as `ayah_255`.
 
-**No double counting.** Opening a result is only a `search_result_open`, not also a `surah_open`. Both carry `surah_id`, so one report shows all explicit openings. `search_result_open` with `first` counts a search once, however many results are opened.
+**No double counting.** Opening a result is only a `search_result_open`, not also a `surah_open`. Both carry `surah_id`, so one report shows all explicit openings. `search_result_open` with `first` comes once for each reported search, however many results are opened and whatever the visitor does in between. `uncounted` means that the search itself was not reported, for example because it was made before consent, offline or before a reload.
 
-**Page names:** `/`, `/radio/`, `/radio/station/`, `/verses/mushaf/`, `/verses/search/`, `/verses/mutashabihat/`, `/library/`, `/sources/`, `/other/`.
+**What belongs together.** An action that takes time receives a permit when it begins. Its event is sent only if consent was not interrupted since. This covers searches, favorites, bookmarks, library actions, station pages and page changes.
+
+**Page names:** `/`, `/radio/`, `/radio/station/`, `/verses/mushaf/`, `/verses/search/`, `/verses/mutashabihat/`, `/library/`, `/sources/`, `/privacy/`, `/other/`, and `/background/` for the radio of the Android app when its page is gone.
+
+**A search is counted** when its answer is shown. Typing, "more results", an answer that a newer search replaced, a failed search, highlighting, a reload, and going back or forward are not searches. A search in the address (`?q=`) counts when that address is first opened. `search_step` compares a search with the one before it on the same page: other text, only other options, or the same again.
+
+**Reading** is measured in stretches: visible, in one mode, and until five minutes after the last touch. A stretch below 5 seconds is dropped and never added to the next.
 
 **Not tracked:** single page turns, words, volume, scrolling, and recorded recitation. The recitation system of Phase 6E.4 will define its own events.
 
@@ -75,6 +83,8 @@ All events need consent. "Class" is **U** for general use, **S** for use of a st
 - `background_seconds` is the part of `listen_seconds` that was heard while the app was not on the screen: another tab or app, or the screen off. On Android the activity tells the service. It is part of the whole and must not be added to it.
 - Parts are reported after 1, 2, 4 and 8 minutes and then every 10, and at a pause, change, stop or error.
 - **Known loss:** if the app is killed, everything since the last part is missing: less than half of a short session and at most about 10 minutes of a long one. The same usually holds for closing the browser tab. Chromium drops what a page under a service worker sends while it closes; we measured this. Reported time is therefore a lower limit.
+- A pause before the first sound ends the request. The next attempt is a new request with its own waiting time. A phone call before the first sound has the same effect.
+- When consent is given or withdrawn, everything measured so far is forgotten. A request that was still waiting then gets no `radio_play` and no `radio_error`.
 - On Android a station that is chosen without a connection never reaches the service, so it gives no `radio_request` and no `radio_error`.
 - When another program takes over the audio on the website, this is reported as `radio_error` with `interrupted`.
 
@@ -82,30 +92,37 @@ All events need consent. "Class" is **U** for general use, **S** for use of a st
 
 | State | What happens |
 |---|---|
-| No answer yet | Nothing is loaded, stored or sent. A notice asks once the library is ready. It is not shown over the Mushaf and blocks nothing. Both answers look the same. |
-| Agreed | `library_status` says how the library is now, then collection starts with the next event. Nothing from before is sent: running listening and reading times start again at zero. |
-| Refused | As before the answer. Google cookies of the previous website are deleted as well. |
-| Changed later, under **المكتبة ← إحصاءات الاستخدام** | The tag is switched off, its frame removed, its cookies deleted. Events that were waiting are lost. All open tabs follow. On Android collection is switched off and `resetAnalyticsData()` is called. |
+| No answer yet | Nothing is loaded, stored or sent, and no cookie is deleted. A notice asks once the library is ready. It is not shown over the Mushaf and blocks nothing. Both answers have the same size and style. |
+| Agreed | `library_status` says how the library is now, then collection starts with the next event. Nothing from before is sent. |
+| Refused | As before the answer. The two Google cookies of this environment are deleted. |
+| Changed later, under **المكتبة ← إحصائيات الاستخدام** | The tag is switched off, its frame removed, its two cookies deleted. Events that were waiting are lost. All open tabs follow. On Android collection is switched off and `resetAnalyticsData()` is called. |
 
-**The question names what is collected**, including that it can show religious interests. It has a version. Whoever answered an earlier, shorter question is asked again, and until then nothing is collected. The texts are in `Analytics{Notice,Settings}.svelte`.
+**The question** is the owner's text of R2. It names search terms, durations, Surahs and opened Ayahs, and links to the privacy policy in the app. The settings show the same disclosure above their switch. That the data can show religious interests, that Google processes it, which identifiers exist and what a withdrawal cannot undo is explained in the policy and no longer in the notice.
 
-**The first installation of the library is usually missing.** New visitors are asked when it is ready, and nothing from before is sent. `library_install` with `first` therefore comes only from people who agreed earlier. `library_status` shows how many have it now. It never says that something was installed, and comes once per start, so count its users and not its events. People are asked once the library is ready, so those whose installation fails are underrepresented.
+**The number of the question** is `CONSENT_CONTRACT`, now 3, on both sides. An answer to an earlier question is deleted and never read. On Android such an answer also clears what the SDK kept.
 
-The choice is kept on the device (`fathaker-analytics-consent-2` in the browser storage; on Android also in the app's own settings for the playback service). It is read again for every event. If the browser storage is blocked, the choice lasts for that page only.
+**How the choice is kept.** In the browser storage (`fathaker-analytics-consent-3`), and on Android also in the app's own settings for the playback service.
+
+- **Agreeing counts only if it can be read back,** on Android in both places. Otherwise analytics stays off and a message says so.
+- **A refusal counts at once,** before it is stored. If it cannot be written, the old answer is removed. If that fails too, a cookie without an identifier (`fathaker-analytics-refused`) outranks it. If nothing works, analytics stays off for this page, saving is tried again with every event, and a message says that the old choice may return after a restart.
+- **Other tabs** hear of it through the storage and through a separate channel that does not need the storage. A page that comes back from the browser's cache looks again.
+- **A page that only starts cannot grant anything to the Android app.** Only a pressed button can. If the two disagree, the visitor is asked again.
+
+**The first installation of the library is usually missing.** New visitors are asked when it is ready, and nothing from before is sent. `library_install` with `first` therefore comes only from people who agreed earlier. `library_status` shows how many have it now. It never says that something was installed; count its users and not its events. Those whose installation fails are underrepresented.
 
 What was sent before a withdrawal stays with Google until its retention period ends. The settings say so.
 
 ## 5. What is never sent
 
-What someone typed, Quran text, page numbers, the reading position, Ayahs other than an opened search result, the content of bookmarks and favorites, addresses with query or fragment, page titles, the previous page, stream addresses, error messages, tokens, and the queue of the radio counters.
+Page numbers, the reading position, Ayahs other than an opened search result, the content of bookmarks and favorites, addresses with query or fragment, page titles, the previous page, stream addresses, error messages, tokens, and the queue of the radio counters. The text of a search is sent under the limits of §6.
 
-This rests on five layers: the catalog has no free text; a search is only compared with the list of §6, on the device; `page_view` takes a fixed name for the route; the tag runs where it cannot see the app; and on Android a second check accepts only short lowercase names and numbers.
+This rests on four layers: apart from the search term the catalog has no text; pages have fixed names; the tag runs where it cannot see the app; and the Android app checks every event against the same list again.
 
 **Processed by Google automatically.** This is not anonymous. It is pseudonymous: there is no name, but the random identifier connects the events of one browser or app, for as long as it exists. An event that holds no identifier itself gets one from the tag or SDK. Truly anonymous are only the sums in the reports.
 
 | | Website | Android |
 |---|---|---|
-| Identifier | Random client ID in the cookies `_ga` and `_ga_<ID>`, here for 13 months | Random app-instance ID |
+| Identifier | Random client ID in the cookies `_ga` and `_ga_<ID>`, here for 13 months. Staging uses `fathaker_staging_ga…` | Random app-instance ID. Also a Firebase installation ID (§8) |
 | Session | Number and start, first visit, time in front | The same, plus `first_open`, app update, system update, removal |
 | Device | Browser, system, screen size, language | Model, system, language, app version |
 | Place | Approximate, from the IP address | The same |
@@ -115,106 +132,37 @@ The previous page is not sent, so GA4 shows visits to V2 as "Direct". The live p
 
 ## 6. Content that is reported, and why
 
-The owner asked which words, Surahs and Ayahs are used most. We read Google's current policies on 2026-12-23 (§15) and compared each wish with them.
+The owner asked which words, Surahs and Ayahs are used most, and in R2 for the widest useful coverage of searches. We read Google's policies on 2026-12-23 and 24 (§15).
 
-**What the policies say.** We found no rule against such events in plain analytics. There are three limits. Personal data must never be sent, and people type it into search fields. Data that shows sensitive interests, religious belief among them, must not serve interest-based advertising. Google Play wants pseudonymous data declared as well. So these measurements are possible with consent and without advertising. This is our reading, not legal advice.
+**What the policies say.** Search terms are a normal use: GA4 has the event `search` and the dimension "Search term" for them. Personal data must never be sent, and Google names search boxes as a place where people type it: "Be sure to remove PII from user-entered information before it is sent to Analytics." Google counts full names, addresses, telephone numbers and user names as such data. Data that shows religious belief must not serve interest-based advertising. Google Play wants in-app search history declared. This is our reading, not legal advice.
 
 | Wish | Decision |
 |---|---|
-| Surahs opened | **Built.** 114 fixed values, only for a choice in the list of Surahs or a result that was opened |
-| Ayahs opened from the search | **Built**, as Surah and number of the Ayah. Only from a search result. Two values with at most 114 and 286 steps instead of one with 6,236 |
-| Surah of similar verses | **Built.** The Surah, not the Ayah |
-| Words and phrases searched | **Built as a short list** of 74 entries, below. Every other search is reported as `unlisted` |
-| Searches without a result | **Built.** Mode and rough length, nothing else |
-| Searches of names, and any other text | **Not built.** A name in the Quran is also the name of a visitor. This leaves a gap: searches for the prophets' names cannot be ranked |
-| Return to reading | **Without an own event.** GA4 counts it from `mushaf_open` ([blueprint](phase6e2-ga4-blueprint.md), G). An own measurement would need the time of the last reading |
+| Surahs opened | 114 fixed values, only for a choice in the list of Surahs or a result that was opened |
+| Ayahs opened from the search | Surah and number of the Ayah, as two values with at most 114 and 286 steps instead of one with 6,236 |
+| Surah of similar verses | The Surah, not the Ayah |
+| Words and phrases searched, found or not | **The text itself,** after the filter below. No list, no vocabulary |
+| Return to reading | Without an own event. GA4 counts it from `mushaf_open` ([blueprint](phase6e2-ga4-blueprint.md), G) |
 | Pages, reading position, bookmarks, favorite Ayahs | **Not built.** They would be a reading diary |
 | User properties, audiences, advertising from any of this | **Not built, and not to be set up in GA4 either** |
 
-**The list.** It lives in `search-terms.ts` and needs the owner's approval. It is a choice of common words for product statistics, not a scholarly index. The comparison happens on the device with the search's own spelling rules, for the whole input only. What is sent is the English name on the left. Each entry has to follow three rules:
+**What happens to a search text**, on the device and before any adapter sees it:
 
-1. It stands in the verified text. A test checks this against the private release.
-2. It is no first name. Many Arabic words are, such as نور, هدى, إيمان, آية and رمضان. Of these only the form with the article is listed, or none.
-3. It does not point to someone's own situation: no illness, marriage, divorce, debt or death.
-
-Adding or removing a word is a change of code and of this table. Reports show the English names, so keep this table beside them.
-
-| Name | Searches |
+| Input | Sent |
 |---|---|
-| `allah` | الله |
-| `rahman` | الرحمن |
-| `rahim` | الرحيم |
-| `mercy` | الرحمة |
-| `forgiveness` | مغفرة، المغفرة |
-| `repentance` | توبة، التوبة |
-| `patience` | الصبر، صبر، الصابرين |
-| `supplication` | الدعاء |
-| `remembrance` | ذكر، الذكر |
-| `prayer` | صلاة، الصلاة |
-| `zakah` | زكاة، الزكاة |
-| `charity` | صدقة، الصدقات |
-| `fasting` | صيام، الصيام |
-| `hajj` | الحج |
-| `quran` | قرآن، القرآن |
-| `book` | كتاب، الكتاب |
-| `paradise` | الجنة، جنات، الفردوس |
-| `fire` | نار، النار، جهنم |
-| `resurrection` | القيامة، يوم القيامة |
-| `hereafter` | الآخرة |
-| `worldly_life` | الدنيا، الحياة الدنيا |
-| `reckoning` | حساب، الحساب |
-| `balance` | الميزان |
-| `light` | النور |
-| `guidance` | الهدى |
-| `path` | صراط، الصراط، الصراط المستقيم |
-| `knowledge` | علم، العلم |
-| `wisdom` | الحكمة |
-| `heart` | قلب، القلوب |
-| `piety` | التقوى، المتقين |
-| `faith` | الإيمان |
-| `believers` | المؤمنين |
-| `islam` | الإسلام |
-| `truth` | الحق |
-| `justice` | عدل، القسط |
-| `righteousness` | البر |
-| `good` | خير، الخير |
-| `provision` | رزق، الرزق |
-| `tranquility` | السكينة |
-| `peace` | السلام |
-| `victory` | النصر، الفتح |
-| `sky` | السماء، السماوات |
-| `earth` | الأرض |
-| `sun` | الشمس |
-| `moon` | القمر |
-| `night` | الليل |
-| `day` | النهار |
-| `dawn` | الفجر |
-| `sea` | البحر |
-| `mountains` | الجبال |
-| `angels` | الملائكة |
-| `satan` | الشيطان |
-| `parents` | الوالدين، بالوالدين |
-| `night_of_decree` | ليلة القدر |
-| `month_of_ramadan` | شهر رمضان |
-| `phrase_basmala` | بسم الله الرحمن الرحيم |
-| `phrase_praise` | الحمد لله، الحمد لله رب العالمين |
-| `phrase_you_alone_we_worship` | إياك نعبد وإياك نستعين |
-| `phrase_say_he_is_one` | قل هو الله أحد |
-| `phrase_no_god_but_he` | لا إله إلا هو |
-| `phrase_throne_verse` | الله لا إله إلا هو الحي القيوم |
-| `phrase_o_believers` | يا أيها الذين آمنوا |
-| `phrase_o_people` | يا أيها الناس |
-| `phrase_with_the_patient` | إن الله مع الصابرين |
-| `phrase_with_hardship_ease` | إن مع العسر يسرا، فإن مع العسر يسرا |
-| `phrase_increase_me_in_knowledge` | رب زدني علما |
-| `phrase_remember_me` | فاذكروني أذكركم |
-| `phrase_call_upon_me` | ادعوني أستجب لكم |
-| `phrase_god_suffices_us` | حسبنا الله ونعم الوكيل |
-| `phrase_good_in_this_world` | ربنا آتنا في الدنيا حسنة |
-| `phrase_no_soul_burdened` | لا يكلف الله نفسا إلا وسعها |
-| `phrase_forgiving_merciful` | غفور رحيم |
-| `phrase_able_to_do_all` | على كل شيء قدير |
-| `phrase_glory_to_god` | سبحان الله |
+| One word, names included: الرحمن، محمد، نور، الطلاق، زينب | the text |
+| Several words that the Quran has | the text |
+| Several words without a result, misspelled ones included | the text, unless it looks personal |
+| A given name with another word after it, two names in a row, فلان بن فلان, «اسمي …», «رقم …», «زوجي …», more than 8 words, all without a result | `withheld` |
+| Anything with `@ / \\ _ = & % # + < >`, a point inside a word, letters and digits in one word, capitals inside a word, a word of more than 20 letters | `withheld` |
+| Four digits in a row or five in total, Latin, Arabic or Persian; more than four numbers in words | `withheld` |
+| More than 100 characters after the tidying below | `too_long`. Never cut, because a cut text looks like another search |
+| Filters only | `no_text` |
+
+- **Spelling.** Diacritics, Quranic marks, tatweel, invisible signs and spare spaces are removed, ٱ becomes ا, digits become Latin and capitals small. Everything else stays, so الرحمة and الرحمه are two rows. Otherwise misspellings could not be seen.
+- **Suppressed searches still count.** The event is sent without the text, with `term_status`, the mode and the number of results in steps. The exact number is not sent, because it could tell which text was withheld. Nothing withheld is logged, kept or hashed.
+- **What the filter cannot do.** It works with rules and short lists of names and words. A single first name, a rare full name, a nickname, a place or a story in ordinary words can pass. A text that stands in the Quran passes unless it looks like a code or a contact. Some harmless searches are withheld: a name with a common word («أحمد نور») or a long phrase with a mistake in it. **It lowers the risk and is no guarantee.** The policy tells visitors so.
+- **Google's own limits.** 100 characters for a value. Google adds that "the encoded URL character length is used when counting character limits", without saying whether that includes search terms. An Arabic letter has six characters in that form, so terms of more than about 16 letters might be cut or dropped. **Check this in staging** (§11) before trusting long terms.
 
 ## 7. Environments
 
@@ -225,7 +173,7 @@ Adding or removing a word is a change of code and of this table. Reports show th
 | `staging` | The staging property | website with its own ID and exact origin; Android as `com.fathaker.app.staging` |
 | `production` | `G-6NHQ4PT7XH` or the live Firebase app | production builds; the website only on `https://fathaker.com` and `https://www.fathaker.com` |
 
-`FATHAKER_ANALYTICS_TARGET` is `web` or `android`. Staging websites also need `FATHAKER_ANALYTICS_ID` and `FATHAKER_ANALYTICS_ORIGIN`. Isolation is checked at four points:
+`FATHAKER_ANALYTICS_TARGET` is `web` or `android`. Staging websites also need `FATHAKER_ANALYTICS_ID` and `FATHAKER_ANALYTICS_ORIGIN`. A staging website may not be on `fathaker.com` or below it: use the address that Firebase Hosting gives. Its cookies have their own names and belong to that host only, so the cookies of a parent domain are neither read nor changed. Production keeps `_ga` and `_ga_6NHQ4PT7XH` of V1, so a returning visitor stays one user. Isolation is checked at four points:
 
 1. **Before the build:** missing, unknown or contradictory settings stop it (`ANALYTICS_CONFIG_INVALID`). A private build can never name the live property, and staging can never use its ID or its website.
 2. **In the finished site:** its record names the environment. The verifier refuses Google's address outside the frame, the live ID outside a production website, and a frame that differs from the record.
@@ -247,11 +195,14 @@ Adding or removing a word is a change of code and of this table. Reports show th
 - Firebase does not start by itself. It starts after consent, with everything denied by default in the manifest.
 - **Added by the SDK itself:** the permission `com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE`, with which Google Play can tell it where an installation came from, and the components `AppMeasurementReceiver`, `AppMeasurementService` and `AppMeasurementJobService`. Seen in the merged manifest of the trial build. The store disclosures have to cover the install source.
 - **Licences:** Firebase's own repository is Apache-2.0 but excludes Analytics from it. The Analytics SDK is under the Android Software Development Kit licence and Google's terms. That is acceptable for a linked SDK, but belongs in the notices of a release. Google's tag is loaded from Google and not part of the site.
+- **Page views.** Firebase takes a `screen_view` only from an activity whose start it has seen and which is in front. In R1 it was created too late and refused every one. Now a stored consent creates it before the activity is in front. In the visit in which someone agrees it cannot have seen the start. Until the app has been left and opened again, pages are therefore sent as the ordinary event `route_view` with the same parameters. Each page gives one of the two, never both. GA4 does not count `route_view` as a view.
+- **Identifiers after a withdrawal.** `resetAnalyticsData()` deletes the app-instance ID and what was not sent. Firebase's installation ID is a separate one. Google says that deleting it does not delete Analytics data, and does not say that the reset renews it. We do not delete it, so it may remain until the app's data is deleted. **We do not claim that every identifier disappears.** `setAnalyticsCollectionEnabled(false)` stays in force over restarts.
+- **The radio without its page** reports `/background/` as its page. With the app merely hidden it reports the last page.
 - iOS will need a third adapter with the same two functions, `consent` and `log`. Nothing else depends on the platform.
 
 ## 9. Without a connection, blocked or broken
 
-- **Website:** Google documents no offline storage for its tag. An event without a connection is dropped. Keeping it would mean a second store of what someone did. Events of the first moments wait in memory for the frame, 20 at most.
+- **Website:** Google documents no offline storage for its tag. An event without a connection is dropped. Keeping it would mean a second store of what someone did. Events of the first moments wait in memory for the frame, 20 at most. A tag that has not come after 20 seconds, or arrives emptied by a blocker, counts as failed.
 - **So the website never reports being offline while it is offline:** `network: offline` and `error_type: offline` can only arrive from Android. `connection_restored` is sent afterwards and works on both.
 - **Android:** the SDK stores events and sends them later; Google ignores those older than about three days. After a withdrawal the reset deletes them. This needs checking on a real property (§11).
 - **Blocked or broken tag:** the frame is removed and tried again after five minutes at the earliest. The app does not notice.
@@ -259,7 +210,7 @@ Adding or removing a word is a change of code and of this table. Reports show th
 
 ## 10. Settings in GA4
 
-They are in the [GA4 blueprint](phase6e2-ga4-blueprint.md): 27 custom dimensions, of which 17 are needed at the launch, 3 custom metrics, retention, reports and checks. Nothing in Google Analytics was changed. The page name is not a custom dimension: it is sent as the page title and as the screen name, and GA4 joins the two in "Page title and screen name".
+They are in the [GA4 blueprint](phase6e2-ga4-blueprint.md): 28 custom dimensions, of which 18 are needed at the launch, 3 custom metrics, retention, reports and checks. The search term needs none. Nothing in Google Analytics was changed.
 
 ## 11. Phase 6E.3 checklist
 
@@ -271,7 +222,9 @@ Nothing here has been created.
 - [ ] Build the website with the staging ID and the exact staging origin. Build the APK with `FATHAKER_GOOGLE_SERVICES`. Keep that file out of Git.
 - [ ] Firebase Hosting headers for `/analytics/frame.html` as in §7, and `noindex` for the whole site.
 - [ ] Realtime and DebugView: every event of §2 once from the website and once from the app, each parameter filled, no duplicates.
-- [ ] Look at the raw requests of the staging site and app for Arabic text and verse numbers.
+- [ ] Search for a phrase of 20, 50 and 100 Arabic letters and see whether "Search term" shows it whole.
+- [ ] Look at the raw requests of the staging site and app: Arabic text only as `search_term`, no verse numbers, no address.
+- [ ] Agree in the running Android app: `route_view` until it is left, `screen_view` afterwards. Compare with "Views".
 - [ ] The live property shows no event from staging.
 - [ ] Withdraw consent offline on Android and connect again: nothing may arrive.
 - [ ] Check that the four Firebase values come from the staging project and that no advertising ID is collected.
@@ -282,9 +235,21 @@ Nothing here has been created.
 
 For the release phase. Automated tests do not prove legal compliance; the texts need a legal review.
 
-- [ ] Privacy policy: purpose, consent as the basis, Google as the processor, transfer to other countries, the identifiers of §5, retention, withdrawal, contact.
+- [ ] Privacy policy. A draft in Arabic is in the app at `/الخصوصية/` and says that it is one. **It must not be published as it is.** Open, marked with square brackets there: who is responsible and how to reach them; hosting provider and its logs; legal basis, data processing agreement and transfer to other countries; rights and how to use them without a known identity; children; date.
+- [ ] Data safety form of Google Play. Our reading of the categories, for the owner to confirm:
+
+  | Category | Collected | Why |
+  |---|---|---|
+  | App interactions | yes, optional | pages, stations, Surahs, durations |
+  | In-app search history | yes, optional | search terms |
+  | Political or religious beliefs | the careful answer is yes | can be concluded from the use of a Quran app |
+  | Device or other IDs | yes, optional | app-instance ID, Firebase installation ID. No advertising ID |
+  | Approximate location | yes, optional | concluded by Google from the IP address |
+  | Diagnostics | yes, optional | start time, playback and library failures |
+  | Name, e-mail, telephone, exact location, messages, files | no | never asked; typed ones are filtered, without a guarantee |
+
+  Purpose: analytics. Not sold, not shared for advertising; Google acts as a service provider. Encrypted in transit. The app cannot delete at Google on request, because nobody can be recognized. The radio counters hold no identifier.
 - [ ] Google's data processing terms accepted in the GA4 account.
-- [ ] Google Play Data safety: approximate location, app interactions, in-app search history (the listed words), diagnostics, "device or other IDs" (app-instance ID). Decide on "political or religious beliefs"; Google leaves that to the developer, and declaring it is the careful choice. Collected, optional, for analytics, encrypted in transit, not sold. Answer "no" for the advertising ID only after checking the final manifest.
 - [ ] Apple, later: Analytics data in the privacy label, not used for tracking.
 - [ ] Whether listening to, searching and reading the Quran can reveal religious belief, which many laws protect specially. This is the main reason why nothing is collected without consent.
 - [ ] Children: whether the target audience in the Play Console includes them.
