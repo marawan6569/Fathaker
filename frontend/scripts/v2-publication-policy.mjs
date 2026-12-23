@@ -66,7 +66,41 @@ export function assertPackIdentity(manifest, pack, decoded) {
   }
 }
 
-function assertMutashabihat(manifest, pack, canonicalJson, production) {
+/**
+ * Word count and first token of every ayah, from the release's own core pack. As in the publisher,
+ * tokens are numbered from 1 without gaps, and an end marker follows the words of each ayah.
+ */
+function canonicalAyahs(core) {
+  let next = 1;
+  const ayahs = core.ayahs.map(([surah, number, words, first, last]) => {
+    if (first !== next || last !== first + words) {
+      reject(
+        "INVALID_CANONICAL_TOKENS",
+        `Ayah ${surah}:${number} spans tokens ${first}..${last}, expected ${next}..${next + words} for ${words} words.`,
+      );
+    }
+    next = last + 1;
+    return { words, first };
+  });
+  if (ayahs.length !== core.corpus.ayahCount || next - 1 !== core.corpus.tokenCount) {
+    reject(
+      "INVALID_CANONICAL_TOKENS",
+      `The core pack declares ${core.corpus.ayahCount} ayahs / ${core.corpus.tokenCount} tokens, found ${ayahs.length} / ${next - 1}.`,
+    );
+  }
+  return ayahs;
+}
+
+/** Why these are not words of that ayah, or null. The end marker is a token, but not a word. */
+function wordRangeProblem(ayahs, ayahIdx, from, to) {
+  if (from > to) return `range ${from}..${to} runs backwards`;
+  const ayah = ayahs[ayahIdx - 1];
+  if (!ayah) return `ayah ${ayahIdx} is not one of the ${ayahs.length} ayahs of the corpus`;
+  if (to > ayah.words) return `range ${from}..${to} exceeds the ${ayah.words} words of ayah ${ayahIdx}`;
+  return null;
+}
+
+function assertMutashabihat(manifest, pack, core, canonicalJson, production) {
   const occurrenceCount = pack.phrases.reduce((sum, phrase) => sum + phrase.occs.length, 0);
   const digest = createHash("sha256").update(canonicalJson(pack.phrases)).digest("hex");
   if (
@@ -103,6 +137,9 @@ function assertMutashabihat(manifest, pack, canonicalJson, production) {
     );
   }
 
+  // An approval is only valid for a range of canonical words (MutashabihatPhrase.clean() and
+  // MutashabihatOccurrence.clean() in the backend). An empty dataset refers to none.
+  const ayahs = pack.phrases.length > 0 ? canonicalAyahs(core) : [];
   const phraseIds = new Set();
   const occurrenceIds = new Set();
   for (const phrase of pack.phrases) {
@@ -120,19 +157,35 @@ function assertMutashabihat(manifest, pack, canonicalJson, production) {
         `Phrase ${phrase.id} has status='${phrase.status}' approval='${phrase.approval}' isApproved=${phrase.isApproved} srcValid=${phrase.srcValid} srcBlocked=${phrase.srcBlocked}.`,
       );
     }
+    const sourceProblem = wordRangeProblem(ayahs, phrase.srcAyahIdx, phrase.srcFrom, phrase.srcTo);
+    if (sourceProblem) {
+      reject("INVALID_MUTASHABIHAT_SOURCE_RANGE", `Phrase ${phrase.id} declares a valid source, but ${sourceProblem}.`);
+    }
     if (phrase.occs.length < PUBLICATION_POLICY.minimumPhraseOccurrences) {
       reject("INSUFFICIENT_MUTASHABIHAT_OCCURRENCES", `Phrase ${phrase.id} has ${phrase.occs.length} occurrence(s).`);
     }
     const ranges = new Set();
-    for (const [occId, ayah, wordFrom, wordTo, startToken, endToken, status, approval] of phrase.occs) {
+    for (const [occId, ayah, wordFrom, wordTo, startToken, endToken, status, approval, , isSourceAyah] of phrase.occs) {
       if (status !== APPROVED || !APPROVAL_SOURCES.has(approval)) {
         reject(
           "UNAPPROVED_MUTASHABIHAT_OCCURRENCE",
           `Occurrence '${occId}' of phrase ${phrase.id} has status='${status}' approval='${approval}'.`,
         );
       }
-      if (startToken === null || endToken === null || startToken > endToken || wordFrom > wordTo) {
-        reject("INVALID_MUTASHABIHAT_OCCURRENCE", `Occurrence '${occId}' of phrase ${phrase.id} has no valid token range.`);
+      const first = ayahs[ayah - 1]?.first;
+      const problem =
+        wordRangeProblem(ayahs, ayah, wordFrom, wordTo) ??
+        (startToken !== first + wordFrom - 1 || endToken !== first + wordTo - 1
+          ? `tokens ${startToken}..${endToken} are not words ${wordFrom}..${wordTo} of ayah ${ayah}`
+          : null);
+      if (problem) {
+        reject("INVALID_MUTASHABIHAT_OCCURRENCE", `Occurrence '${occId}' of phrase ${phrase.id}: ${problem}.`);
+      }
+      if (isSourceAyah !== (ayah === phrase.srcAyahIdx)) {
+        reject(
+          "CONTRADICTORY_MUTASHABIHAT_SOURCE",
+          `Occurrence '${occId}' in ayah ${ayah} declares isSourceAyah=${isSourceAyah}, but the source of phrase ${phrase.id} is ayah ${phrase.srcAyahIdx}.`,
+        );
       }
       const range = `${ayah}:${wordFrom}-${wordTo}`;
       if (occurrenceIds.has(occId) || ranges.has(range)) {
@@ -208,7 +261,7 @@ export function assertPublicationPolicy(manifest, packs, { production, synthetic
   }
   const resources = assertRights(manifest, packs.get("source-attribution"), production, syntheticPackagingTest);
   const mutashabihat = packs.get("mutashabihat");
-  assertMutashabihat(manifest, mutashabihat, canonicalJson, production);
+  assertMutashabihat(manifest, mutashabihat, packs.get("quran-core"), canonicalJson, production);
   if (!production) return;
 
   if (mutashabihat.phrases.length > 0) {
