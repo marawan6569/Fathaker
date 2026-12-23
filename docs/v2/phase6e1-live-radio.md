@@ -1,6 +1,6 @@
 # Phase 6E.1 — Live radio services
 
-**Status:** PHASE 6E.1-R2 — IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION. Local commits on `v2`. Nothing is deployed.
+**Status:** PHASE 6E.1 — OWNER ACCEPTED — CLOSED on 2026-12-23, with R1 and R2. Nothing is deployed.
 
 The app shows its stations at once from what it already has, refreshes them in the background, and reports views and likes that survive being offline. This document is the contract. Code comments explain the details.
 
@@ -177,6 +177,7 @@ IDs, slugs, counters and all other columns stay as they are. On a copy of the re
 - The lock screen shows the app's own artwork for stations added after the build, since the native player loads bundled images only.
 - A disabled station is still in the signed catalog of the next release (`publisher.py` was not changed). An app that never reached the API shows it until its first refresh.
 - A V2 development profile that had already lost a hidden V1 favorite cannot get it back: it looks the same as one the user removed.
+- Station IDs above 4,294,967,294 can wait longer for their turn, because JavaScript lists such object keys in the order of insertion. All views still arrive. Sorting the IDs as numbers would remove this. Likes always go before views.
 - Safari and Firefox were not tested.
 
 ## 9. What R1 changed

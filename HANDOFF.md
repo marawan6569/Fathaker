@@ -2,9 +2,21 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
-## Priority 20 · Phase 6E.1-R2 — Pending Views Above 10,000 (IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION)
+## Priority 21 · Phase 6E.1 — Closure (OWNER ACCEPTED — CLOSED)
 
-**Status:** **PHASE 6E.1-R2 — IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION** · **PHASE 6E.2 — NOT STARTED**. Everything above `5f605690a12448eaae50c7d538d6ad025c21d758` (`origin/v2`) is local. Nothing was pushed or deployed.
+**Status:** **PHASE 6E.1 — OWNER ACCEPTED — CLOSED** (with R1 and R2, on 2026-12-23) · **PHASE 6E.2 — AUTHORIZED, LOCAL ONLY** · **PHASE 6E.3 — NOT STARTED**.
+
+The final independent review of `8e20f305e2d7493d4b5ea3e6f8007608a85d69ad` (tree `9f428b6df8b27b19059efd415c127ce285a542ee`) returned `PASS — READY FOR OWNER ACCEPTANCE` without material blockers. The reviewer wrote 10,002 views offline, restarted the browser twice and met a real rate limit: all 10,002 arrived. This closure was pushed to `origin/v2`. Nothing was merged into `main`, deployed or published.
+
+**Accepted:** the counters are approximate. A lost answer can count twice, another device or cleared storage can like again, and a program can raise the numbers. All limits are in the [contract, §3, §6 and §8](docs/v2/phase6e1-live-radio.md).
+
+**Future improvements, not blocking:**
+- Stations take turns in the order in which JavaScript lists object keys. Above ID 4,294,967,294 that is the order of insertion, so such a station can wait longer. Everything still arrives. Real IDs are far smaller. Sorting the IDs as numbers would remove the limit.
+- Likes always go before views. A constant stream of 50 new likes per request could delay views.
+
+**Before a deployment:** apply migration `0011` first, add the Hosting rewrite to `/station-shell.html`, forward only the real API paths, and measure `TRUSTED_PROXY_COUNT`.
+
+## Priority 20 · Phase 6E.1-R2 — Pending Views Above 10,000 (ACCEPTED WITH PRIORITY 21)
 
 The R1 re-audit accepted the architecture and all nine earlier findings, and found one new defect, **R1-01**: 10,002 stored offline views gave 10,000 delivered ones, without an error.
 
@@ -24,11 +36,9 @@ The R1 re-audit accepted the architecture and all nine earlier findings, and fou
 
 10 of the 12 new tests fail on `718ef3f`. The two at 9,999 and 10,000 pass there. The backend is unchanged, so its suites, PostgreSQL, Android and Phases 6B and 6C were not repeated.
 
-**Next Action:** focused independent verification of R1-01.
+## Priority 19 · Phase 6E.1-R1 — Approximate Radio Counters and Audit Remediation (ACCEPTED WITH PRIORITY 21)
 
-## Priority 19 · Phase 6E.1-R1 — Approximate Radio Counters and Audit Remediation (RE-AUDITED: ACCEPTED EXCEPT R1-01, SEE PRIORITY 20)
-
-**Status:** **PHASE 6E.0B — OWNER ACCEPTED — CLOSED** · **PHASE 6E.1-R1 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION** · **PHASE 6E.2 — NOT STARTED**. All commits above `5f605690a12448eaae50c7d538d6ad025c21d758` (`origin/v2`) are local. Nothing was pushed, merged, deployed or published.
+**Status:** **PHASE 6E.0B — OWNER ACCEPTED — CLOSED** · **PHASE 6E.1 — OWNER ACCEPTED — CLOSED**, see Priority 21.
 
 An independent audit blocked `5fd25c6` with nine findings. The owner then replaced exactly-once counting by approximate cumulative counters. [Contract, semantics, accepted inaccuracies and the finding table](docs/v2/phase6e1-live-radio.md).
 
@@ -68,8 +78,6 @@ Qualification of `718ef3f`, each lane in a clean clone:
 **Found by the first qualification run:** on `3043b98` the SQLite browser test lost one of five views under load. A visitor who left before the stored catalog was read was not counted. The last code commit corrects this, with a test that failed before it. Everything was then run again.
 
 **Not executed:** the GitHub workflows, an APK build, an emulator, a physical device, Safari, Firefox, live Neon, Firebase Hosting.
-
-**Next Action:** independent verification of Phase 6E.1-R1. Phase 6E.2 starts only after owner acceptance.
 
 ## Priority 18 · Phase 6E.1 — Live Radio Services (AUDITED: BLOCKED — REPLACED BY PRIORITY 19)
 
