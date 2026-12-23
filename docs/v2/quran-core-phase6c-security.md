@@ -305,11 +305,11 @@ Phase 6C implementation and defensive/operational verification are **OWNER ACCEP
 
 ---
 
-## 11. Phases 6E.0B, 6E.0B-R1 and 6E.0B-R2 — Release Integrity Hardening (`H6`, `M6`, `L2`)
+## 11. Phases 6E.0B and 6E.0B-R1 to R3 — Release Integrity Hardening (`H6`, `M6`, `L2`)
 
-Status: **PHASE 6E.0B-R2 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION** *(local commits on `v2` above `origin/v2@3dec490c394d42c0783bf2462061057c86fc1c92`; no new dependency, no new migration, `PRODUCTION_TRUST_ROOTS = []` unchanged)*.
+Status: **PHASE 6E.0B-R3 — IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION** *(local commits on `v2` above `origin/v2@3dec490c394d42c0783bf2462061057c86fc1c92`; no new dependency, no new migration, `PRODUCTION_TRUST_ROOTS = []` unchanged)*.
 
-The first independent audit returned `H6` **BLOCKED**, `M6` **PASS** and `L2` **BLOCKED**. The second one, of Phase 6E.0B-R1, passed everything except `H6.3` (an approved phrase could declare a source range that ran backwards) and `L2.2` (the approved PostgreSQL endpoint could differ from the one Django used). It also questioned how the web builder replaces an earlier output. This section describes the code after Phase 6E.0B-R2, which corrects all three.
+The first independent audit returned `H6` **BLOCKED**, `M6` **PASS** and `L2` **BLOCKED**. The second one, of Phase 6E.0B-R1, passed everything except `H6.3` (an approved phrase could declare a source range that ran backwards) and `L2.2` (the approved PostgreSQL endpoint could differ from the one Django used). It also questioned how the web builder replaces an earlier output. Phase 6E.0B-R2 corrects all three. Its audit passed `H6.3` and `L2.2` and blocked only the deletion of replaced web outputs, which Phase 6E.0B-R3 removes. This section describes the code after Phase 6E.0B-R3.
 
 ### 11.1 `H6` — What a packaged build guarantees
 
@@ -333,9 +333,12 @@ The first independent audit returned `H6` **BLOCKED**, `M6` **PASS** and `L2` **
 **Output directory** (`frontend/scripts/output-dir.mjs`). Give each build a directory of its own.
 - The parent is resolved to its real path. It must belong to the user or to root, and other users must not be able to replace its entries. A path that leads into the repository through a link is refused (`UNSAFE_OUTPUT_DIRECTORY`).
 - An existing output is replaced only if it is empty, or if every file in it is recorded in its own `fathaker-build.json` with the same hash. An added, changed or linked file is named and nothing is touched (`OUTPUT_NOT_REPLACEABLE`). Sites from before Phase 6E.0B-R1 have no such record, so build beside them. The record is not signed: it protects against mistakes, not against someone who forges it.
-- Each build works in its own new `.<name>.build-XXXXXX` beside the output, created with `mkdtemp`. The builder deletes only the unfinished site in there, after checking that the directory is still the one it created, and the recorded files of the replaced output, one by one. A file that appears in the old output meanwhile is kept, and the build says where.
+- Each build works in its own new `.<name>.build-XXXXXX` beside the output, created with `mkdtemp`. After a failure the builder deletes only the unfinished site in there, from inside that directory once its identity is checked, so exchanging the directory cannot redirect the deletion.
+- **A replaced output is never deleted.** It stays complete in `.<name>.build-XXXXXX/previous`, and the build reports the path as a warning and as `previousOutput`. Each replacement keeps one more copy, so remove old ones by hand. To go back, move the current output away and rename the kept one into its place. Until Phase 6E.0B-R3 the builder deleted the recorded files one by one. A nested directory that became a link after the last check could lead it to an identical file elsewhere, and Node has no deletion relative to an open directory that would rule this out.
+- An empty output is replaced by one rename, which fails if anything has appeared in it.
+- Not covered: while a build runs, Vite and the builder write, delete and rename by path in its private directory. Do not move or replace that directory meanwhile.
 - **Ordinary failures** leave the previous output in place, or put it back. If even that fails, the error says where it is (`OUTPUT_NOT_RESTORED`).
-- **A crash or power loss** is different, because replacement takes two renames. If the output is missing afterwards, rename `.<name>.build-XXXXXX/previous` back. A killed build also leaves its working directory behind. Nothing deletes it automatically.
+- **A crash or power loss** is different, because replacement takes two renames. If the output is missing afterwards, rename the newest `.<name>.build-XXXXXX/previous` back. A killed build also leaves its working directory behind. Nothing deletes it automatically.
 - `npm run build` (schema v1) does not use this. It writes the ignored `frontend/build` or, with a private library, a new temporary directory.
 
 `build-debug.sh` deletes only the staging directory it created (`UNSAFE_CLEANUP`).

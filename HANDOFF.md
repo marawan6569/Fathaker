@@ -2,9 +2,26 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
-## Priority 16 · Phase 6E.0B-R2 — Final Focused Remediation Following Independent Re-Audit (IMPLEMENTED — PENDING INDEPENDENT VERIFICATION)
+## Priority 17 · Phase 6E.0B-R3 — Focused Filesystem Remediation (IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION)
 
-**Status:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.0B-R2 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION** · **PHASE 6E.1 — NOT STARTED**. The commits are local on `v2`. Nothing was pushed, merged, deployed or published.
+**Status:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.0B-R3 — IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION** · **PHASE 6E.1 — NOT STARTED**. Local on `v2`. Nothing was pushed, merged, deployed or published.
+
+The independent audit of 6E.0B-R2 passed `H6.3` and `L2.2`. It blocked one issue: while deleting a replaced web output, the builder could follow a nested directory that had just become a link and delete an identical file elsewhere.
+
+- **Executable commit:** `feec98445bfba43e371def90e9a576ea223f7799`, tree `37a7e11191c6798210556673320d3e43b0eeacc5`. Changed: `frontend/scripts/{output-dir,build-v2-product}.mjs` and `frontend/tests/{v2-output-directory,v2-release-builds}.mjs`. A documentation-only commit follows.
+- **Now:** a replaced output is never deleted. It stays in `.<name>.build-XXXXXX/previous`, and the build reports the path. An empty output is replaced by the rename alone. The unfinished site of a failed build is deleted from inside the verified private directory, which closes the same kind of gap there.
+- **Changed for daily work:** every replacement leaves one more copy beside the output (about 2 MB for an empty shell, 15 MB with bundled content). Remove old copies by hand.
+- **Checked on that commit, each lane in its own clean clone:** output directory and release policy 82/82, release builds 15/15, packaging and Android packaging 13/13, `npm run check`, one clean production shell and two repeated replacements. The reported case with a real site: 45 attempted deletions outside the backup with 762f2b3, none now. The shell equals the one from 762f2b3 except for values derived from the app version.
+- **Inherited, not repeated:** all other results of Priority 16.
+- **Limits:** [security document, §11](docs/v2/quran-core-phase6c-security.md).
+
+**Next Action:** Stop for the focused independent verification of `feec984`. Do NOT push any 6E.0B commit, and do NOT start **Phase 6E.1 — Live Radio Services**, until the owner accepts this phase.
+
+## Priority 16 · Phase 6E.0B-R2 — Final Focused Remediation Following Independent Re-Audit (NOT ACCEPTED — COMPLETED BY PRIORITY 17)
+
+> **Read this section as history.** The independent audit passed `H6.3` and `L2.2`. The deletion of a replaced output described here no longer exists.
+
+**Status when written:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.0B-R2 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION** · **PHASE 6E.1 — NOT STARTED**. The commits are local on `v2`. Nothing was pushed, merged, deployed or published.
 
 The second independent audit passed Phase 6E.0B-R1 except for `H6.3` and `L2.2`, and raised a concern about how the web builder replaces its output. This phase corrects those three and nothing else.
 
@@ -36,8 +53,6 @@ Qualification of `762f2b3` from a clean clone:
 | Compared with `b1088b9` | The new tests fail there in exactly the listed cases, and their positive controls pass. Built sites are the same apart from the app version, which the builder derives from its own scripts. |
 
 **Not repeated**, because everything these suites run on is unchanged since R1: the PWA suite, 6B reliability and 6C security. The export tests ran only as part of the SQLite CI leg. **Not executed:** the GitHub workflow itself, an emulator, a physical device. `versionCode` is still 5. Evidence and the review archive are listed in the gitignored `HANDOFF.local.md`.
-
-**Next Action:** Stop for the focused independent verification of `762f2b3`. Do NOT push Phase 6E.0B, 6E.0B-R1 or 6E.0B-R2, and do NOT start **Phase 6E.1 — Live Radio Services**, until the owner accepts this phase.
 
 ## Priority 15 · Phase 6E.0B-R1 — Independent Audit Remediation & Release Integrity Qualification (NOT ACCEPTED — COMPLETED BY PRIORITY 16)
 
