@@ -99,6 +99,7 @@ public class MainActivity extends BridgeActivity {
         androidx.core.splashscreen.SplashScreen.installSplashScreen(this);
         registerPlugin(FathakerDevice.class);
         registerPlugin(FathakerAudio.class);
+        if (Analytics.AVAILABLE) registerPlugin(FathakerAnalytics.class);
         super.onCreate(state);
         Window window = getWindow();
         if (window != null) {

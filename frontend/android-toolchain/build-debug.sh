@@ -7,7 +7,9 @@
 # The client mode comes from the site's own fathaker-build.json. FATHAKER_CLIENT_MODE is optional and
 # must agree with it. It is required for a V2 site built before that file existed, and then only
 # private_development is accepted. FATHAKER_ALLOW_REMOTE_CONTENT=1 permits a site with no bundled
-# library. The verifier needs `npm ci` in frontend/ and generates everything else itself.
+# library. Usage statistics follow the site as well (off unless it says otherwise). A staging site needs
+# FATHAKER_GOOGLE_SERVICES, the google-services.json of the staging Firebase project.
+# The verifier needs `npm ci` in frontend/ and generates everything else itself.
 set -euo pipefail
 umask 077
 site=$(realpath "${1:?Pass the private static site directory}")
@@ -46,6 +48,17 @@ trap cleanup EXIT
 mkdir "$stage/build"
 cp -R "$site/." "$stage/build/"
 "$FATHAKER_NODE" "$frontend_dir/scripts/v2-product-site.mjs" site "$stage/build" "$inventory"
+analytics=$("$FATHAKER_NODE" -p 'JSON.parse(fs.readFileSync(process.argv[1], "utf8")).analytics?.environment ?? "off"' "$inventory")
+if [ "$analytics" = production ]; then
+  echo "ANALYTICS_CONFIG_INVALID: a debug APK must not report to the live property." >&2
+  exit 1
+elif [ "$analytics" = staging ] && [ ! -f "${FATHAKER_GOOGLE_SERVICES:-}" ]; then
+  echo "ANALYTICS_CONFIG_INVALID: a staging site needs FATHAKER_GOOGLE_SERVICES." >&2
+  exit 1
+elif [ "$analytics" != staging ] && [ -n "${FATHAKER_GOOGLE_SERVICES:-}" ]; then
+  echo "ANALYTICS_CONFIG_INVALID: FATHAKER_GOOGLE_SERVICES has no meaning with analytics=$analytics." >&2
+  exit 1
+fi
 
 mkdir -p "$builder/home/.android" "$builder/gradle"
 chmod 700 "$builder/home/.android"
@@ -65,6 +78,9 @@ cp "$tools_dir"/package{,-lock}.json "$frontend_dir/capacitor.config.json" "$sta
 rsync -a --exclude=build --exclude=.gradle --exclude=.idea --exclude=local.properties \
   --exclude=assets --exclude='*.keystore' --exclude='*.jks' --exclude=google-services.json \
   "$frontend_dir/android/" "$stage/android/"
+if [ "$analytics" = staging ]; then
+  cp "$FATHAKER_GOOGLE_SERVICES" "$stage/android/app/google-services.json"
+fi
 container=(docker run --rm --cap-drop ALL --security-opt=no-new-privileges
   --user "$(id -u):$(id -g)" -e HOME=/builder -e LANG=C.UTF-8
   -e PATH=/runtime:/jdk/bin:/gradle/bin:/usr/bin:/bin
@@ -83,7 +99,7 @@ fi
   -e JAVA_HOME=/jdk -e JAVA_TOOL_OPTIONS=-Duser.home=/builder -e ANDROID_HOME=/sdk -e GRADLE_USER_HOME=/gradle-cache \
   ubuntu:24.04 sh -ec "node node_modules/@capacitor/cli/bin/capacitor sync android
     cd android
-    gradle ${gradle_flags[*]}"
+    gradle -PfathakerAnalytics=$analytics ${gradle_flags[*]}"
 apk="$stage/android/app/build/outputs/apk/debug/app-debug.apk"
 "$FATHAKER_NODE" "$frontend_dir/scripts/v2-product-site.mjs" apk "$apk" "$inventory"
 apksigner_bin=$(find "$FATHAKER_SDK/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n 1 || true)

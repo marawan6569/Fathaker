@@ -1,10 +1,40 @@
 apply plugin: 'com.android.application'
 
+// Usage statistics: off, debug (device log only), staging or production. build-debug.sh passes the setting
+// that is recorded in the packaged site, so the two cannot differ. Staging and production need the
+// google-services.json of their own Firebase project. It is read here instead of by Google's plugin,
+// which would also add it to builds that must not have it.
+def analytics = findProperty('fathakerAnalytics') ?: 'off'
+if (!(analytics in ['off', 'debug', 'staging', 'production'])) {
+    throw new GradleException("ANALYTICS_CONFIG_INVALID: unknown fathakerAnalytics '${analytics}'.")
+}
+def usesFirebase = analytics in ['staging', 'production']
+def appId = analytics == 'staging' ? 'com.fathaker.app.staging' : 'com.fathaker.app'
+def firebase = [:]
+if (usesFirebase) {
+    def file = file('google-services.json')
+    if (!file.exists()) throw new GradleException("ANALYTICS_CONFIG_INVALID: ${analytics} needs app/google-services.json.")
+    def json = new groovy.json.JsonSlurper().parse(file)
+    def client = { id -> json.client.find { it.client_info.android_client_info.package_name == id } }
+    if (!client(appId)) throw new GradleException("ANALYTICS_CONFIG_INVALID: google-services.json is not for ${appId}.")
+    if (client(analytics == 'staging' ? 'com.fathaker.app' : 'com.fathaker.app.staging')) {
+        throw new GradleException('ANALYTICS_CONFIG_INVALID: staging and production need separate Firebase projects.')
+    }
+    firebase = [
+        google_app_id: client(appId).client_info.mobilesdk_app_id,
+        google_api_key: client(appId).api_key[0].current_key,
+        project_id: json.project_info.project_id,
+        gcm_defaultSenderId: json.project_info.project_number,
+    ]
+}
+
 android {
     namespace "com.fathaker.app"
     compileSdk rootProject.ext.compileSdkVersion
     defaultConfig {
-        applicationId "com.fathaker.app"
+        applicationId appId
+        buildConfigField "String", "ANALYTICS", "\"${analytics}\""
+        firebase.each { name, value -> resValue "string", name, value }
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
         versionCode 5
@@ -15,6 +45,10 @@ android {
              // Default: https://android.googlesource.com/platform/frameworks/base/+/282e181b58cf72b6ca770dc7ca5f91f135444502/tools/aapt/AaptAssets.cpp#61
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
+    }
+    sourceSets {
+        main.java.srcDir usesFirebase ? 'src/firebase/java' : 'src/nofirebase/java'
+        if (usesFirebase) [debug, release].each { it.manifest.srcFile 'src/firebase/AndroidManifest.xml' }
     }
     buildFeatures {
         buildConfig true
@@ -30,6 +64,9 @@ android {
 // Re-enable the release variant only after the builder security and publication review.
 androidComponents {
     beforeVariants(selector().withBuildType("release")) { variant -> variant.enable = false }
+    if (analytics == 'production') {
+        beforeVariants(selector().withBuildType("debug")) { variant -> variant.enable = false } // never on the live property
+    }
 }
 
 repositories {
@@ -46,6 +83,7 @@ dependencies {
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
     implementation project(':capacitor-android')
+    if (usesFirebase) implementation 'com.google.firebase:firebase-analytics:24.0.0'
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
     androidTestImplementation "androidx.test.espresso:espresso-core:$androidxEspressoCoreVersion"
