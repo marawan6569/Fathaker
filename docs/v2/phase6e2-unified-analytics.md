@@ -1,0 +1,187 @@
+# Phase 6E.2 — Unified analytics
+
+**Status:** PHASE 6E.2 — IMPLEMENTED — PENDING INDEPENDENT REVIEW. Nothing is deployed, no Google resource was created, and no event has reached Google.
+
+Usage statistics are optional. They are off in every build that does not ask for them, and in a build that has them nothing starts before the visitor agrees. This document is the contract. Code comments explain the details.
+
+| Part | Where |
+|---|---|
+| Events and their values | `frontend/src/lib/analytics/events.ts` |
+| Consent, `track`, choice of adapter | `frontend/src/lib/analytics/index.ts` |
+| Website adapter and its frame | `frontend/src/lib/analytics/web.ts`, `frontend/scripts/analytics-frame.mjs` |
+| App-wide events and listening time | `frontend/src/lib/analytics/{observe,listening}.ts` |
+| Notice and settings | `frontend/src/lib/ui/Analytics{Notice,Settings}.svelte` |
+| Build rules | `frontend/scripts/analytics-config.mjs`, `v2-product-site.mjs`, `android-toolchain/build-debug.sh`, `android/app/build.gradle` |
+| Android | `Analytics.java`, `FathakerAnalytics.java`, `ListeningMeter.java`, `PlaybackService.java`, `src/firebase/` |
+| Tests | `frontend/tests/v2-analytics-{unit,e2e}.mjs`, `tests/fixtures/listening.json` |
+
+## 1. Decisions
+
+- **One function.** Components call `track(name, params)` and never wait for it. It cannot throw. Only the adapters know Google.
+- **One source per platform.** The website uses GA4 through Google's tag. The Android app uses Firebase Analytics natively and never loads the tag. Radio listening is measured by the web page on the website and by the playback service on Android, never by both.
+- **Google's tag runs in its own hidden page.** We tested the real tag on the app's page. Even with `send_page_view: false` and a fixed `page_location`, it sent the Arabic search text and the full address with verse and page: "enhanced measurement" is switched on in the live property and reads the address itself. In a frame of our own there is no address, title, link or field to read. The security policy of the app's own pages stays as it was. Removing the frame stops the tag.
+- **Native Firebase on Android, without a plugin.** See §7.
+- **No own analytics server, no own identifier, no link between a person's devices.**
+
+## 2. Events
+
+A value is one of a fixed list, a whole number with a limit, or a station ID. There is no kind for free text. An event with an unknown name, parameter or value is dropped as a whole. A test compares this table with the code.
+
+All events need consent. "Class" is **U** for general use, **S** for use of a station, **D** for technical diagnosis. Every event is a key event only if the owner marks it so in GA4.
+
+| Event | When | Parameters | Once per | Class | Use in GA4 |
+|---|---|---|---|---|---|
+| `page_view` | A page was opened. On Android sent as `screen_view` | `route`: a fixed page name | change of page; not for `?…` or `#…` | U | Standard page and screen reports |
+| `app_ready` | 3 seconds after the start | `startup_time`: under_1s, 1_3s, 3_10s, over_10s; `network`: online, offline; `library`: ready, not_ready | start of the app | D | Share of slow and offline starts |
+| `pwa_install` | The browser reports the installation | none | installation | U | Installations of the web app |
+| `connection_restored` | The connection returned | `offline_time`: under_1m, 1_10m, 10_60m, over_60m | interruption | D | How long people are offline |
+| `radio_open` | A station page was opened | `station_id` | opening, like the public view counter | S | Interest in stations |
+| `radio_favorite` | The heart of a station | `station_id`; `change`: added, removed | change | S | Favorites by station |
+| `radio_request` | Someone asked for sound | `station_id` | attempt | S | Base for the success rate |
+| `radio_play` | Sound started | `station_id`; `wait_time`: under_1s, 1_3s, 3_10s, over_10s | attempt | S | Real starts and waiting time |
+| `radio_resume` | Sound again after a pause | `station_id` | resumption | S | Returning listeners |
+| `radio_error` | No sound, or sound stopped by itself | `station_id`; `error_type`: offline, missing, source, interrupted | failed attempt | D | Broken stations |
+| `radio_listen` | A part of the listening ended | `station_id`; `listen_seconds`: 0–3600; `listen_end`: paused, switched, stopped, ended, error, interval, page_closed | part; parts add up | S | Sum of `listen_seconds` by station |
+| `mushaf_open` | The Mushaf was opened | `reading_mode`: printed, flexible | opening | U | Use of the reader |
+| `mushaf_mode` | The mode was changed | `reading_mode`: printed, flexible | change | U | Preferred mode |
+| `mushaf_immersive` | Full-screen reading by the reader's own choice | `immersive`: entered, exited | change | U | Use of the feature |
+| `mushaf_reading` | The Mushaf was left or hidden after at least 5 seconds | `reading_seconds`: 0–3600; `page_turns`: 0, 1, 2_5, 6_20, over_20; `reading_mode`: printed, flexible | visible stretch | U | Reading time |
+| `quran_search` | A search showed its result | `match_mode`: contains, prefix, suffix, exact; `match_style`: default, imlaei, strict_no_tashkeel, broad_hamza; `search_scope`: text, filters, text_and_filters; `results`: 0, 1, 2_10, 11_50, 51_200, over_200 | search; not for "more results" or going back | U | Searches without a result |
+| `search_result_open` | A result was opened in the Mushaf | none | opening | U | Usefulness of results |
+| `mutashabihat_open` | Similar verses were opened | `open_source`: search, mushaf | opening | U | Use of the feature |
+| `bookmark` | A bookmark | `change`: added, removed | change | U | Use of the feature |
+| `ayah_favorite` | A favorite verse | `change`: added, removed | change | U | Use of the feature |
+| `library_install` | Download of the offline library | `install_kind`: first, update; `install_result`: started, completed, network, storage, verification, incompatible | step | D | Success rate, reasons for failure |
+| `library_action` | A button in the library settings | `library_action`: pause, resume, verify, rollback, apply_update; `action_result`: done, failed | press | D | Repairs and rollbacks |
+
+`station_id` is sent as `station_30`, because GA4 treats plain numbers as measurements. It is the public number of a radio station and not personal data.
+
+**Page names:** `/`, `/radio/`, `/radio/station/`, `/verses/mushaf/`, `/verses/search/`, `/verses/mutashabihat/`, `/library/`, `/sources/`, `/other/`.
+
+**Not tracked:** single page turns, words, volume, scrolling, and recorded recitation. The recitation system of Phase 6E.4 will define its own events.
+
+**Volume.** An hour of radio is about 9 `radio_listen` events. An ordinary visit with a search and a few stations is 10 to 25 events. These are estimates, not measurements.
+
+## 3. Listening time
+
+- Only sound counts. Connecting, buffering, pauses and an interrupted audio focus do not.
+- On the website the time is the smaller of clock time and progress of the audio element, so a computer that slept adds nothing.
+- On Android the service listens to its own player and uses a clock that runs on in standby. It works with the screen off and after the app was swiped away. It does not influence playback.
+- Parts are reported after 1, 2, 4 and 8 minutes and then every 10, and at a pause, change, stop or error.
+- **Known loss:** if the app is killed, everything since the last part is missing: less than half of a short session and at most about 10 minutes of a long one. The same usually holds for closing the browser tab. Chromium drops what a page under a service worker sends while it closes; we measured this. Reported time is therefore a lower limit.
+- On Android a station that is chosen without a connection never reaches the service, so it gives no `radio_request` and no `radio_error`.
+- When another program takes over the audio on the website, this is reported as `radio_error` with `interrupted`.
+
+## 4. Consent
+
+| State | What happens |
+|---|---|
+| No answer yet | Nothing is loaded, stored or sent. A notice asks once the library is ready. It is not shown over the Mushaf and blocks nothing. Both answers look the same. |
+| Agreed | Collection starts with the next event. Nothing from before is sent: running listening and reading times start again at zero. |
+| Refused | As before the answer. Google cookies of the previous website are deleted as well. |
+| Changed later, under **المكتبة ← إحصاءات الاستخدام** | The tag is switched off, its frame removed, its cookies deleted. Events that were waiting are lost. All open tabs follow. On Android collection is switched off and `resetAnalyticsData()` is called. |
+
+**The first installation of the library is usually missing.** New visitors are asked when it is ready, and nothing from before is sent. `library_install` with `first` therefore comes only from people who agreed earlier. `library` in `app_ready` shows how many have it.
+
+The choice is kept on the device (`fathaker-analytics-consent` in the browser storage; on Android also in the app's own settings for the playback service). It is read again for every event. If the browser storage is blocked, the choice lasts for that page only.
+
+What was sent before a withdrawal stays with Google until its retention period ends. The settings say so.
+
+## 5. What is never sent
+
+Search text in any form, Quran text, surah, verse or page numbers, bookmarks and favorite verses, addresses with query or fragment, page titles, the previous page, stream addresses, error messages, tokens, and the queue of the radio counters.
+
+This rests on four layers: the catalog has no free text; `page_view` takes a fixed name for the route; the tag runs where it cannot see the app; and on Android a second check accepts only short lowercase names and numbers.
+
+**Processed by Google automatically.** This is not anonymous. It is pseudonymous.
+
+| | Website | Android |
+|---|---|---|
+| Identifier | Random client ID in the cookies `_ga` and `_ga_<ID>`, here for 13 months | Random app-instance ID |
+| Session | Number and start, first visit, time in front | The same, plus `first_open`, app update, system update, removal |
+| Device | Browser, system, screen size, language | Model, system, language, app version |
+| Place | Approximate, from the IP address | The same |
+| Advertising ID, Google Signals, ad personalization | Off in the configuration, ad consent denied | Off in the manifest, permissions removed, ad consent denied |
+
+The previous page is not sent, so GA4 shows visits to V2 as "Direct". The live property has enhanced measurement and automatic detection of user-provided data switched on. In the frame there is nothing for them to find, but the owner should switch them off for V2 (§9).
+
+## 6. Environments
+
+| `FATHAKER_ANALYTICS` | Where events go | Allowed in |
+|---|---|---|
+| unset or `off` | Nowhere. The site contains no Google address | every build; the default |
+| `debug` | Memory and console (Android: device log) | private development builds |
+| `staging` | The staging property | website with its own ID and exact origin; Android as `com.fathaker.app.staging` |
+| `production` | `G-6NHQ4PT7XH` or the live Firebase app | production builds; the website only on `https://fathaker.com` and `https://www.fathaker.com` |
+
+`FATHAKER_ANALYTICS_TARGET` is `web` or `android`. Staging websites also need `FATHAKER_ANALYTICS_ID` and `FATHAKER_ANALYTICS_ORIGIN`. Isolation is checked at four points:
+
+1. **Before the build:** missing, unknown or contradictory settings stop it (`ANALYTICS_CONFIG_INVALID`). A private build can never name the live property, and staging can never use its ID or its website.
+2. **In the finished site:** its record names the environment. The verifier refuses Google's address outside the frame, the live ID outside a production website, and a frame that differs from the record.
+3. **When packaging the app:** the setting is taken from the site, so the two cannot differ. A website build is refused, and so is production in a debug APK. Staging needs `FATHAKER_GOOGLE_SERVICES`, and Gradle refuses a file for another app or one that contains both the staging and the live app.
+4. **At run time:** the app and the frame both compare the origin. A copy of the live site on another host stays silent.
+
+**Hosting.** The site refuses to be framed. Only `/analytics/frame.html` needs `X-Frame-Options: SAMEORIGIN` and `frame-ancestors 'self'`. The preview server does this. Firebase Hosting must do the same.
+
+## 7. Android
+
+| | Native Firebase SDK, own thin bridge (chosen) | Google's tag in the WebView | Community plugin `@capacitor-firebase/analytics` |
+|---|---|---|---|
+| Listening after the app was swiped away | Yes, the service calls it | No, the page is gone | Not documented |
+| Google's documented way for apps | Yes | No, WebView events should be passed to the native SDK | Wraps it |
+| Capacitor 8 | Independent | Independent | Version 8 is deprecated, the current one needs Capacitor 9 |
+| Added code | Three small classes | The website adapter | A package and its updates |
+
+- `firebase-analytics:24.0.0` is only linked in staging and production builds. **The default APK has no new dependency.** The Google Services Gradle plugin is not used: Gradle reads the four values it needs.
+- Firebase does not start by itself. It starts after consent, with everything denied by default in the manifest.
+- **Licences:** Firebase's own repository is Apache-2.0 but excludes Analytics from it. The Analytics SDK is under the Android Software Development Kit licence and Google's terms. That is acceptable for a linked SDK, but belongs in the notices of a release. Google's tag is loaded from Google and not part of the site.
+- iOS will need a third adapter with the same two functions, `consent` and `log`. Nothing else depends on the platform.
+
+## 8. Without a connection, blocked or broken
+
+- **Website:** Google documents no offline storage for its tag. An event without a connection is dropped. Keeping it would mean a second store of what someone did. Events of the first moments wait in memory for the frame, 20 at most.
+- **So the website never reports being offline while it is offline:** `network: offline` and `error_type: offline` can only arrive from Android. `connection_restored` is sent afterwards and works on both.
+- **Android:** the SDK stores events and sends them later; Google ignores those older than about three days. After a withdrawal the reset deletes them. This needs checking on a real property (§10).
+- **Blocked or broken tag:** the frame is removed and tried again after five minutes at the earliest. The app does not notice.
+- The radio counters of Phase 6E.1 have their own queue and work the same with and without analytics.
+
+## 9. Settings in GA4
+
+For the staging property first, then for the live one.
+
+1. **Enhanced measurement:** off for the V2 web stream. While V1 is still live on the same stream, switching it off also changes the V1 reports. That is the owner's decision.
+2. **User-provided data collection, Google Signals, ads personalization:** off.
+3. **Data retention:** 2 or 14 months, to be chosen by the owner and named in the privacy policy.
+4. **Custom dimensions, scope event (24):** `route`, `startup_time`, `network`, `library`, `offline_time`, `station_id`, `change`, `wait_time`, `error_type`, `listen_end`, `reading_mode`, `immersive`, `page_turns`, `match_mode`, `match_style`, `search_scope`, `results`, `open_source`, `install_kind`, `install_result`, `library_action`, `action_result`. A free property allows 50.
+5. **Custom metrics, unit seconds (2):** `listen_seconds`, `reading_seconds`.
+6. **Internal traffic and debug:** staging sends `debug_mode`, so DebugView shows it at once.
+
+**Suggested dashboard:** (1) active users by platform, with `page_view` and `screen_view` by page; (2) stations by hours heard, by starts and by `radio_play` ÷ `radio_request`; (3) `radio_error` by station and type; (4) searches by result step and matching style; (5) reading time by mode; (6) library installation from `started` to `completed`, with failures by reason. A list of station names by ID has to be kept beside it, since names are not sent.
+
+## 10. Phase 6E.3 checklist
+
+Nothing here has been created.
+
+- [ ] A separate Google Cloud and Firebase project for staging, not a second app in the live one. Gradle refuses the latter.
+- [ ] A separate GA4 staging property with a web stream and an Android stream for `com.fathaker.app.staging`. A place for iOS later.
+- [ ] The settings of §9 in that property.
+- [ ] Build the website with the staging ID and the exact staging origin. Build the APK with `FATHAKER_GOOGLE_SERVICES`. Keep that file out of Git.
+- [ ] Firebase Hosting headers for `/analytics/frame.html` as in §6, and `noindex` for the whole site.
+- [ ] Realtime and DebugView: every event of §2 once from the website and once from the app, each parameter filled, no duplicates.
+- [ ] Look at the raw requests of the staging site and app for Arabic text and verse numbers.
+- [ ] The live property shows no event from staging.
+- [ ] Withdraw consent offline on Android and connect again: nothing may arrive.
+- [ ] Check that the four Firebase values come from the staging project and that no advertising ID is collected.
+- [ ] From Phase 6E.1: route `/radio/api/` and measure `TRUSTED_PROXY_COUNT`, add the Hosting rewrite to `/station-shell.html`.
+- [ ] Samsung Galaxy S24 Ultra: an hour of radio with the screen off, with calls and Bluetooth, compared with a stopwatch. Battery use with and without consent.
+
+## 11. Privacy policy and stores
+
+For the release phase. Automated tests do not prove legal compliance; the texts need a legal review.
+
+- [ ] Privacy policy: purpose, consent as the basis, Google as the processor, transfer to other countries, the identifiers of §5, retention, withdrawal, contact.
+- [ ] Google's data processing terms accepted in the GA4 account.
+- [ ] Google Play Data safety: approximate location, app interactions, diagnostics, "device or other IDs" (app-instance ID). Collected, optional, for analytics, encrypted in transit, not sold. Answer "no" for the advertising ID only after checking the final manifest.
+- [ ] Apple, later: Analytics data in the privacy label, not used for tracking.
+- [ ] Whether listening to and reading the Quran can reveal religious belief, which many laws protect specially. This is the main reason why nothing is collected without consent.
+- [ ] Children: whether the target audience in the Play Console includes them.
