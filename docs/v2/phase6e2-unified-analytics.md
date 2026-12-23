@@ -185,3 +185,41 @@ For the release phase. Automated tests do not prove legal compliance; the texts 
 - [ ] Apple, later: Analytics data in the privacy label, not used for tracking.
 - [ ] Whether listening to and reading the Quran can reveal religious belief, which many laws protect specially. This is the main reason why nothing is collected without consent.
 - [ ] Children: whether the target audience in the Play Console includes them.
+
+## 12. Cost
+
+| Compressed with gzip | Before | Analytics off | Production website |
+|---|---|---|---|
+| All JavaScript of the site | 216.8 KB | 220.6 KB | 223.2 KB |
+| JavaScript of the radio page | 125.9 KB | 128.5 KB | 130.9 KB |
+| Frame | none | none | 1.3 KB, after consent |
+| Google's tag, from Google | none | none | 183 KB, after consent |
+
+- **Loading** the radio page in Chromium on a workstation, median of 10: first paint 52 ms in both cases; ready after 391 ms without analytics and 441 ms with it and consent. The tag came from the same machine, so a real network adds its own time, but nothing waits for it.
+- **Android, debug APK:** 8,029,045 bytes with analytics off, 8,031,897 with the debug collector. A trial build with Firebase had 10,053,089, so the SDK adds about 2.0 MB before any shrinking.
+- **While listening:** one short timer every 15 seconds. It runs only while a station plays. Battery use was not measured.
+
+## 13. Evidence
+
+Commit `59f6f2b3353219d9dcafa1e0d704b12e91ee991b`, tree `8061687663ce5997c7d2fd705837e80ac189c022`, in clean clones on 2026-12-23. The later commits only change documentation.
+
+| Check | Result |
+|---|---|
+| `npm run check`, `npm test` | pass; 165 passed, 24 of them for analytics |
+| `npm run test:analytics-e2e`, stand-in tag | 10 passed |
+| The same with Google's real tag, every request answered on this machine | 10 passed |
+| Android 12 emulator with WebView 91, debug analytics | pass |
+| Trial build with the real Firebase SDK and no configuration | compiles; no advertising permissions, no automatic start |
+| Live radio end to end, queue, first installation | 26, 39 and 9 passed |
+| Whole product with all 604 pages, fail-closed, V1 PWA, Phase 6B and 6C | pass |
+
+The stand-in tag is greedy on purpose: it reports the address, title and links it can see and every change of the history. Everything the browser sends to another host is recorded by a local server and searched for Arabic letters, verse numbers and queries, also after decoding up to four times.
+
+**Not executed**
+
+- Any event to Google, Realtime, DebugView, reports, custom dimensions. No property for tests exists yet.
+- Firebase running with a real configuration. Its offline storage, its reset after a withdrawal and its data in GA4 are known from its documentation only.
+- A physical device, calls and Bluetooth during listening, battery use.
+- Safari, Firefox, screen readers.
+- Firebase Hosting with the header for the frame.
+- The hosted GitHub workflows for these commits, because they are not pushed. The backend is unchanged, so its suites were not repeated.

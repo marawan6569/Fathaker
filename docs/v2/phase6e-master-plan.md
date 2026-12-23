@@ -1,6 +1,6 @@
 # Fathaker V2 — Phase 6E Master Release Roadmap (Post-Separation Reset)
 
-**Status:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED · PHASE 6E.0B — OWNER ACCEPTED — CLOSED · PHASE 6E.1 — OWNER ACCEPTED — CLOSED · PHASE 6E.2 — AUTHORIZED, LOCAL ONLY · PHASE 6E.3 — NOT STARTED**
+**Status:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED · PHASE 6E.0B — OWNER ACCEPTED — CLOSED · PHASE 6E.1 — OWNER ACCEPTED — CLOSED · PHASE 6E.2 — IMPLEMENTED — PENDING INDEPENDENT REVIEW · PHASE 6E.3 — NOT STARTED**
 **Active Release Baseline:** `v2` above pushed Phase 6E.0 closure commit `3dec490c394d42c0783bf2462061057c86fc1c92` (`origin/v2` @ `3dec490c394d42c0783bf2462061057c86fc1c92`; the accepted Phase 6E.0B commits follow it, up to the closure commit that contains this line; production `main` & `origin/main` untouched @ `fc5c3b3aba3b5133faa396701731f66426c08c0b`).
 **Archived Experiment (Separated):** `experimental/quran-morphology` @ `3d15f5ffd86ebf7d11f632ce36a0a35dbcdb975c` (offline bundle SHA-256 `3d813b577d1a7f88928347c66f087fcd8d55d70264abfb84234635fd3900449a`).
 **Companion Specifications:** [Primary-Source Licence Reassessment & Attribution Strategy](phase6e0-licence-reassessment.md) · [Phase 6 Ledger](quran-core-phase6.md) · [Phase 6C Security Architecture](quran-core-phase6c-security.md) · [Phase 6D Mobile Qualification](quran-core-phase6d-mobile.md)
@@ -45,7 +45,7 @@ Evaluated directly against the restored accepted Phase 6D baseline (`d2693bffe84
 | **6E.0B-R2** | **Final Focused Remediation** | **OWNER ACCEPTED — CLOSED** *(independent audit: `H6.3` and `L2.2` PASS, deletion of replaced web outputs BLOCKED)* | Canonical word ranges for approved Mutashabihat (`H6.3`), one validated PostgreSQL endpoint for every Django connection (`L2.2`), and safe replacement of web build outputs. Exit criteria: focused independent verification of the exact qualified commit, then owner acceptance. Guarantees and limits are in the [security document, §11](quran-core-phase6c-security.md). |
 | **6E.0B-R3** | **Focused Filesystem Remediation** | **OWNER ACCEPTED — CLOSED** *(final independent review of `feec984`: PASS, no material blocker)* | The web builder keeps a replaced output and reports where it is, instead of deleting it. Exit criteria: focused independent verification of `feec984`, then owner acceptance. |
 | **6E.1** | **Live Radio Services** | **OWNER ACCEPTED — CLOSED** *(with R1 and R2; final independent review of `8e20f30`: PASS, no material blocker)* | `GET /radio/api/catalog/` and `POST /radio/api/events/`, pending views and likes that survive being offline, approximate cumulative counters on the station itself (owner's decision in R1), and stations that change without a new build. All production counters and V1 URLs are kept. [Contract and limits](phase6e1-live-radio.md). |
-| **6E.2** | **Unified Analytics** | **PLANNED** | Existing production GA4 `G-6NHQ4PT7XH`; Web/PWA + native Android Firebase Analytics; separate staging GA4 property; zero duplicate WebView+native events; privacy-by-design (zero Quran search queries, zero personal reading history); consent/privacy disclosure; DebugView/Realtime verification; dev/test block against `G-6NHQ4PT7XH`. |
+| **6E.2** | **Unified Analytics** | **IMPLEMENTED — PENDING INDEPENDENT REVIEW** *(local commits only)* | Optional statistics, off by default and only after consent: GA4 for the website, native Firebase Analytics for Android, one source per platform. Live property `G-6NHQ4PT7XH` only in production builds of the public website. No search text, verses, pages or saved places. No Google resource created and no event sent; Realtime and DebugView belong to 6E.3. [Contract, limits and staging checklist](phase6e2-unified-analytics.md). |
 | **6E.3** | **Isolated Staging & End-to-End Qualification** *(MUST precede 6E.4)* | **PLANNED** | Isolated GCP/Firebase project, Cloud Run backend, Firebase Hosting frontend, separate PostgreSQL with synthetic data, zero prod credentials/DB, separate GA4 property, Android `com.fathaker.app.staging`, access restrictions + `noindex`, cost controls, cleanup runbook, Web + physical Samsung Galaxy S24 Ultra E2E acceptance (incl. offline radio sync & analytics realtime). |
 | **6E.4** | **Dedicated Fathaker Recitation System** | **PLANNED** *(after 6E.3 accepted)* | Independent recitation-source management, verified audio rights, reciter/riwayah metadata, surah/ayah/range playback, memorization & repetition, Media3 background/lock-screen controls, verse highlighting & auto page-follow, offline downloads & storage management, resume playback, CDN delivery, SHA-256 integrity, availability monitoring, cost modeling. |
 | **6E.5** | **Integrated Release Qualification** | **PLANNED** | Security, performance, reliability, accessibility (incl. live TalkBack), offline behavior, browser matrix, Android device matrix, public content eligibility, upgrade/rollback, end-to-end acceptance. |
@@ -75,11 +75,13 @@ Implemented. [The contract](phase6e1-live-radio.md) replaces the design that sto
 
 ### 4.2 Phase 6E.2 — Unified Analytics
 
-- Preserve existing production GA4 measurement ID **`G-6NHQ4PT7XH`**.
-- Separate staging GA4 property; hard build-time/runtime guard preventing dev, test, or staging builds from emitting events to `G-6NHQ4PT7XH`.
-- Web/PWA uses GA4 (`gtag.js`); Android Capacitor uses native Firebase Analytics SDK — **explicitly disable WebView `gtag` on native Capacitor** so ZERO events double-fire across WebView and native layers.
-- Privacy-by-design taxonomy: **ZERO** raw Quran search queries, **ZERO** personal reading history, **ZERO** favorite ayah IDs, **ZERO** PII.
-- Include consent/privacy disclosure alignment (Web + Google Play Data Safety), offline queueing / graceful no-op when offline, and DebugView / Realtime qualification on staging.
+Implemented locally, pending independent review. [The contract](phase6e2-unified-analytics.md) replaces the design that stood here. It differs from that design in these points:
+
+| Planned | Built | Why |
+|---|---|---|
+| `gtag.js` in the website | `gtag.js` in a hidden page of its own | Tested on the app's page, the real tag sent search text and verse addresses, whatever it was told. |
+| Offline queueing | None on the website; the SDK's own on Android | Google documents none for the tag, and an own queue would be a second record of what someone did. |
+| Analytics with a privacy notice | Nothing before the visitor agrees | Use of a Quran app can reveal religious belief. |
 
 ### 4.3 Phase 6E.3 — Isolated Staging & End-to-End Qualification
 

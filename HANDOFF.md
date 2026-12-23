@@ -2,9 +2,33 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
+## Priority 22 · Phase 6E.2 — Unified Analytics (IMPLEMENTED — PENDING INDEPENDENT REVIEW)
+
+**Status:** **PHASE 6E.1 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.2 — IMPLEMENTED — PENDING INDEPENDENT REVIEW** · **PHASE 6E.3 — NOT STARTED**.
+
+All commits above `a4abeb3` are **local and not pushed**. No Google resource was created, no event reached Google, nothing is deployed. The [contract](docs/v2/phase6e2-unified-analytics.md) has all 22 events, the consent rules, the limits and the checklist for 6E.3.
+
+- **Default:** no build has analytics unless it asks for it, and then nothing starts before the visitor agrees. The question is in Arabic, both answers look the same, and the choice can be changed under المكتبة.
+- **Website:** Google's tag runs in a hidden page of its own. On the app's page the real tag sent search text and verse addresses by itself.
+- **Android:** listening is measured in `PlaybackService`, also after the app was swiped away. Firebase is only compiled into a staging or production build. The default APK has no new dependency.
+- **Isolation:** `G-6NHQ4PT7XH` can only be in a production build of the public website. Checked before the build, in the finished site, when packaging and at run time.
+
+| Checked on `59f6f2b3353219d9dcafa1e0d704b12e91ee991b` (tree `8061687663ce5997c7d2fd705837e80ac189c022`), in clean clones | Result |
+|---|---|
+| Type check, `npm test` | pass, 165 passed, 24 of them new |
+| Built website in Chromium, every other host answered locally | 10 passed with a stand-in tag, and the same 10 with Google's real tag |
+| Android 12 emulator, debug analytics | pass: consent, listening with the screen off and the app swiped away, withdrawal |
+| Live radio, queue, first installation, whole product with 604 pages, fail-closed, V1 PWA, 6B, 6C | pass |
+
+**Known limits:** time heard is a lower limit, because the last part is usually lost when a tab is closed. A new visitor's first library installation is not reported. Website events without a connection are dropped.
+
+**Not executed:** GA4 Realtime and DebugView, a Firebase build with a real configuration, a physical device, Safari, Firefox, the hosted workflows for these commits.
+
+**Next action:** independent review of Phase 6E.2. Phase 6E.3 starts only after owner acceptance.
+
 ## Priority 21 · Phase 6E.1 — Closure (OWNER ACCEPTED — CLOSED)
 
-**Status:** **PHASE 6E.1 — OWNER ACCEPTED — CLOSED** (with R1 and R2, on 2026-12-23) · **PHASE 6E.2 — AUTHORIZED, LOCAL ONLY** · **PHASE 6E.3 — NOT STARTED**.
+**Status:** **PHASE 6E.1 — OWNER ACCEPTED — CLOSED** (with R1 and R2, on 2026-12-23) · Phase 6E.2: see Priority 22.
 
 The final independent review of `8e20f305e2d7493d4b5ea3e6f8007608a85d69ad` (tree `9f428b6df8b27b19059efd415c127ce285a542ee`) returned `PASS — READY FOR OWNER ACCEPTANCE` without material blockers. The reviewer wrote 10,002 views offline, restarted the browser twice and met a real rate limit: all 10,002 arrived. This closure was pushed to `origin/v2`. Nothing was merged into `main`, deployed or published.
 
