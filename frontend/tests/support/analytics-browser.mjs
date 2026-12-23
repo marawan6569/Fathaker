@@ -169,7 +169,8 @@ export async function visit(t, site, { choice, key = KEY, host = "127.0.0.1", ta
     page.on("pageerror", (error) => app.errors.push(error.message));
     page.on("console", (m) => /Content.Security.Policy|refused to frame/i.test(m.text()) && !/inline event handler/.test(m.text()) && app.errors.push(m.text()));
     await page.goto(app.base + address);
-    await page.waitForFunction(() => document.querySelector("#status")?.dataset.ready === "true", null, { timeout: 30_000 });
+    const status = () => page.evaluate(() => { const status = document.querySelector("#status"); return { ...status?.dataset, text: status?.textContent }; });
+    await eventually(status, ({ ready }) => ready === "true", `the library of ${address} is not ready`, 30_000);
     return page;
   };
   app.page = await app.open(at);

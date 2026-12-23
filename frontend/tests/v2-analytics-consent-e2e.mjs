@@ -358,6 +358,7 @@ describe("consent and attribution", { concurrency: 6 }, () => {
     await app.page.goBack();
     await hit(app, "page_view", 5);
     await app.page.goForward();
+    await hit(app, "page_view", 6); // a page that is skipped before it is shown has no view
     await app.page.goForward();
     await hit(app, "mushaf_open", 2);
     await app.go("/verses/search/");

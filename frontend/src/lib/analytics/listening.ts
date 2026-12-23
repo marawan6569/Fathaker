@@ -48,7 +48,8 @@ export class ListeningMeter {
 
   /** `media` is the position of the audio element, which stands still whenever no sound is played. */
   update(state: ListeningState, now: number, media: number | null = null): void {
-    this.settle(now, media);
+    // The player lets go of its source before it says so, and the position is then 0.
+    this.settle(now, media, state.station !== this.station || state.phase === "error");
     if (state.station !== this.station) {
       this.report(state.station === null ? "stopped" : "switched");
       this.station = state.station;
@@ -113,14 +114,14 @@ export class ListeningMeter {
     if (this.status === "requested") this.status = "untold";
   }
 
-  private settle(now: number, media: number | null): void {
+  private settle(now: number, media: number | null, released = false): void {
     if (!this.playing) return;
     const { at, media: from } = this.playing;
     let ms = Math.max(0, now - at);
     if (media !== null && from !== null) {
       // A computer that slept or a stalled stream moves the clock but not the audio. A smaller position
       // belongs to another source, and then at most the time since the last tick can be missing.
-      ms = Math.min(ms, media >= from ? (media - from) * 1000 : 2 * TICK_MS);
+      ms = Math.min(ms, media > from || (media === from && !released) ? (media - from) * 1000 : 2 * TICK_MS);
     }
     this.heardMs += ms;
     if (this.hidden) this.hiddenMs += ms;

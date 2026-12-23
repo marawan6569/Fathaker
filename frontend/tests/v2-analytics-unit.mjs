@@ -347,6 +347,22 @@ describe("listening time", () => {
   });
 });
 
+test("a short part that began at position 0 is kept when the source is released, and a source that never moved is not heard", () => {
+  const listened = (...steps) => {
+    const seen = [];
+    const meter = new ListeningMeter((event, params) => event === "radio_listen" && seen.push([params.listen_end, params.listen_seconds]));
+    meter.update({ station: 1, phase: "playing" }, 0, 0);
+    for (const [at, media, station, phase] of steps) phase ? meter.update({ station, phase }, at, media) : meter.tick(at, media);
+    return seen;
+  };
+  assert.deepEqual(listened([5000, 0, 2, "loading"]), [["switched", 5]]);
+  assert.deepEqual(listened([5000, 0, null, "paused"]), [["stopped", 5]]);
+  assert.deepEqual(listened([5000, 0, 1, "error"]), [["error", 5]]);
+  assert.deepEqual(listened([5000, 3.2, 1, "error"]), [["error", 3]], "a source that is still there says it exactly");
+  assert.deepEqual(listened([5000, 0, 1, "loading"], [9000, 0, 1, "error"]), []);
+  assert.deepEqual(listened([15_000, 0], [15_100, 0, 1, "paused"]), []);
+});
+
 describe("build configuration", () => {
   const staging = { FATHAKER_ANALYTICS: "staging", FATHAKER_ANALYTICS_TARGET: "web", FATHAKER_ANALYTICS_ID: "G-STAGING01", FATHAKER_ANALYTICS_ORIGIN: "https://staging.example.org" };
 
