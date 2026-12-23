@@ -21,7 +21,7 @@
  * Output: an existing <privateOutDir> must be empty, or an earlier output of this script in which
  * nothing was added or changed. Anything else is refused and left alone. An ordinary error leaves the
  * previous output in place. A crash may not: `output-dir.mjs` says where the previous output is then.
- * If only deleting the previous output fails, the build succeeds and warns where the rest of it is.
+ * A replaced output is kept, never deleted. The build prints where, also as `previousOutput`.
  */
 
 import fs from "node:fs";
@@ -153,6 +153,7 @@ let stationRoutes = stationEntries.length;
 let shellAssetCount = 0;
 let shellTotalBytes = 0;
 let cacheName = "";
+let previousOutput = null;
 
 // A failure at any point leaves the previous output alone.
 const stage = openStage(outDir);
@@ -456,8 +457,9 @@ for (const f of files) {
   assertStaticSources(path.join(frontendRoot, "static"));
 
   // 8. Replace the previous output.
-  const leftover = stage.activate();
-  if (leftover) console.warn(leftover);
+  const activated = stage.activate();
+  previousOutput = activated.previousOutput;
+  if (activated.warning) console.warn(activated.warning);
 } catch (err) {
   const leftover = stage.discard();
   if (leftover) console.warn(leftover);
@@ -469,6 +471,7 @@ console.log(
     {
       status: "PASS",
       outDir,
+      previousOutput,
       clientMode,
       entryType,
       entryPath,

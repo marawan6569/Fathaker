@@ -192,7 +192,7 @@ if (process.env.PLANT_DURING_BUILD) {
     assertBuildRejected(await build(), "UNEXPECTED_STATIC_FILE", /'static\/content-v2\/packs\/sentinel\.json' is not one of/, out, snapshotTree(out));
   });
 
-  test("a failed replacement restores the previous site, and a failed cleanup keeps the new one", async () => {
+  test("a failed replacement restores the previous site, and a successful one keeps it beside the new one", async () => {
     const frontend = cleanCheckout(tmp);
     const dir = scratch("replacement");
     const out = path.join(dir, "site");
@@ -223,13 +223,20 @@ fs[method] = (from, ...rest) => {
     // The second rename fails, when the previous site has already been moved aside.
     assertBuildRejected(await build("renameSync", "/\\.site\\.build-\\w+/site$", out), "EIO", /injected renameSync fault: .*\/site$/m, out, previous);
 
-    const { ino } = fs.statSync(out);
-    const kept = await build("unlinkSync", "/\\.site\\.build-\\w+/previous/");
-    assertBuilt(kept);
-    assert.notEqual(fs.statSync(out).ino, ino, "the new site must be in place");
-    const [leftover, ...others] = fs.readdirSync(dir).filter((name) => name !== "site");
-    assert.deepEqual([others, snapshotTree(path.join(dir, leftover, "previous"))], [[], previous]);
-    assert.match(kept.stderr, new RegExp(`The rest is in '${path.join(dir, leftover)}': EIO: injected unlinkSync fault`));
+    // Every deletion of an old file would fail, but none is attempted. Then an ordinary repeated build.
+    const kept = new Set();
+    for (const fault of [["unlinkSync", "/previous/"], []]) {
+      const { ino } = fs.statSync(out);
+      const result = await build(...fault);
+      const { previousOutput } = assertBuilt(result);
+      assert.match(path.relative(dir, previousOutput), /^\.site\.build-\w{6}\/previous$/);
+      assert.ok(result.stderr.includes(`The replaced output was kept in '${previousOutput}'.`), result.stderr);
+      assert.notEqual(fs.statSync(out).ino, ino, "the new site must be in place");
+      assert.equal(fs.statSync(previousOutput).ino, ino);
+      kept.add(previousOutput);
+      for (const site of [out, ...kept]) assert.deepEqual(snapshotTree(site), previous); // same sources, same site
+    }
+    assert.deepEqual(fs.readdirSync(dir).sort(), [...[...kept].map((site) => path.basename(path.dirname(site))), "site"].sort());
   });
 
   test("a repository swapped during the build cannot change what is shipped", async () => {
@@ -302,7 +309,7 @@ if (!existsSync(aside)) { // Vite loads this file more than once
     // Controls: an empty directory, then the site that was built there, reached through a link or not.
     const site = path.join(dir, "site");
     fs.mkdirSync(site);
-    assertBuilt(await build(site));
+    assert.equal(assertBuilt(await build(site)).previousOutput, null);
     const link = path.join(dir, "link");
     fs.symlinkSync(site, link);
     assertBuildRejected(await build(link), "OUTPUT_NOT_REPLACEABLE", /link' exists/, link, snapshotTree(site));

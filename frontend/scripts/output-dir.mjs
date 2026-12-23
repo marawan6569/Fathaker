@@ -6,13 +6,18 @@
  * one parent directory.
  *
  * An existing output is replaced only if it is empty or if every entry in it is a file that its build
- * recorded, unchanged. One extra, edited or linked file is enough to refuse. The replaced output is
- * then deleted file by file, so anything that appears in it later survives. The only recursive
- * deletion is that of the unfinished `site`, after checking that the directory around it is still the
- * one this process created.
+ * recorded, unchanged. One extra, edited or linked file is enough to refuse.
+ *
+ * A replaced output is never deleted. It stays in `.<name>.build-XXXXXX/previous` until someone
+ * removes it by hand. Node has no call that deletes a file relative to an open directory, so a path
+ * that was just checked can lead somewhere else when it is deleted, and equal bytes do not show whose
+ * file it is. An empty output is replaced by the rename itself, which fails if it is not empty.
+ *
+ * What is deleted: the unfinished `site`, from inside the private directory, and that directory
+ * itself once it is empty.
  *
  * An ordinary error leaves the previous output in place. A crash between the two renames does not:
- * the previous output is then `.<name>.build-XXXXXX/previous`, and has to be renamed back by hand.
+ * the previous output is then also in `previous`, and has to be renamed back by hand.
  */
 
 import fs from "node:fs";
@@ -54,7 +59,7 @@ export function resolveOutputDir(target, forbiddenRoot) {
 }
 
 /**
- * Null if there is no output yet. Otherwise its identity and complete inventory, if all of it may be
+ * Null if there is no output yet. Otherwise its identity and the files in it, if all of it may be
  * replaced. Reads the build record first, so that an unrelated directory is never searched.
  */
 export function inspectOutput(outDir) {
@@ -64,9 +69,8 @@ export function inspectOutput(outDir) {
   if (!stat) return null;
   if (!stat.isDirectory()) refuse("exists and is not a directory");
   if (!owned(stat)) refuse("belongs to another user");
-  const files = new Map();
-  const directories = [];
-  if (fs.readdirSync(outDir).length === 0) return { stat, files, directories };
+  const files = new Set();
+  if (fs.readdirSync(outDir).length === 0) return { stat, files };
 
   let recorded;
   try {
@@ -82,29 +86,17 @@ export function inspectOutput(outDir) {
       const rel = path.posix.join(dir, entry.name);
       if (entry.isDirectory()) {
         walk(rel);
-        directories.push(rel); // after its contents, the order in which they can be removed
       } else if (!recorded.has(rel)) {
         refuse(`contains '${rel}', which its build did not write`);
       } else if (!holds(path.join(outDir, rel), recorded.get(rel))) {
         refuse(`contains '${rel}', which was changed after the build`);
       } else {
-        files.set(rel, recorded.get(rel));
+        files.add(rel);
       }
     }
   };
   walk("");
-  return { stat, files, directories };
-}
-
-/** Delete exactly what was inspected. Throws, and leaves the rest, if there is anything else by now. */
-function removeInspected(dir, { stat, files, directories }) {
-  if (!sameDirectory(stat, lstat(dir))) reject("UNSAFE_CLEANUP", `'${dir}' is no longer the directory that was replaced.`);
-  for (const [rel, sha256] of files) {
-    const file = path.join(dir, rel);
-    if (holds(file, sha256)) fs.unlinkSync(file);
-  }
-  for (const rel of directories) fs.rmdirSync(path.join(dir, rel));
-  fs.rmdirSync(dir);
+  return { stat, files };
 }
 
 /** Create the private directory for one build. Write the site to `siteDir`, then activate or discard. */
@@ -121,49 +113,66 @@ export function openStage(outDir) {
       reject("UNSAFE_CLEANUP", `'${workspace}' is no longer the directory that this build created.`);
     }
   };
+  /** Returns null, or why it was left. Can only ever remove an empty directory, and no link. */
+  const removeEmptyWorkspace = () => {
+    try {
+      fs.rmdirSync(workspace);
+      return null;
+    } catch (err) {
+      return `'${workspace}' was not deleted: ${err.message}`;
+    }
+  };
 
   return {
     siteDir,
 
-    /** Put the site in place. Returns null, or why part of the replaced output could not be deleted. */
+    /**
+     * Put the site in place. Returns where the replaced output was kept, or null if there was nothing
+     * to keep, and a message about anything that was left beside the output.
+     */
     activate() {
       const current = inspectOutput(outDir);
       assertWorkspace();
-      if (current) fs.renameSync(outDir, previousDir);
+      if (!current?.files.size) {
+        fs.renameSync(siteDir, outDir);
+        return { previousOutput: null, warning: removeEmptyWorkspace() };
+      }
+      fs.renameSync(outDir, previousDir);
       try {
-        if (current && !sameDirectory(current.stat, lstat(previousDir))) {
+        if (!sameDirectory(current.stat, lstat(previousDir))) {
           reject("OUTPUT_NOT_REPLACEABLE", `'${outDir}' was exchanged during the build.`);
         }
         fs.renameSync(siteDir, outDir);
       } catch (err) {
-        if (current) {
-          try {
-            fs.renameSync(previousDir, outDir);
-          } catch (restoreErr) {
-            reject("OUTPUT_NOT_RESTORED", `The previous output is in '${previousDir}'. ${restoreErr.message}. First error: ${err.message}`, err);
-          }
+        try {
+          fs.renameSync(previousDir, outDir);
+        } catch (restoreErr) {
+          reject("OUTPUT_NOT_RESTORED", `The previous output is in '${previousDir}'. ${restoreErr.message}. First error: ${err.message}`, err);
         }
         throw err;
       }
-      try {
-        if (current) removeInspected(previousDir, current);
-        fs.rmdirSync(workspace);
-        return null;
-      } catch (err) {
-        return `The replaced output could not be deleted completely. The rest is in '${workspace}': ${err.message}`;
-      }
+      return {
+        previousOutput: previousDir,
+        warning: `The replaced output was kept in '${previousDir}'. No build deletes it. Remove it by hand when you no longer need it.`,
+      };
     },
 
     /** Delete the unfinished site. Returns null, or why something was left. Never deletes `previous`. */
     discard() {
+      const cwd = process.cwd();
       try {
         assertWorkspace();
-        fs.rmSync(siteDir, { recursive: true, force: true });
-        fs.rmdirSync(workspace);
-        return null;
+        // A relative path stays in this directory even if its name now leads to another one. Below
+        // `site`, Node deletes through open directories and follows no links.
+        process.chdir(workspace);
+        if (!sameDirectory(created, lstat("."))) reject("UNSAFE_CLEANUP", `'${workspace}' was exchanged.`);
+        fs.rmSync("site", { recursive: true, force: true });
       } catch (err) {
         return `'${workspace}' was not deleted: ${err.message}`;
+      } finally {
+        process.chdir(cwd);
       }
+      return removeEmptyWorkspace();
     },
   };
 }

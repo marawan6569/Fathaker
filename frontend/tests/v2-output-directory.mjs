@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Phase 6E.0B-R2: where a build may write, what it may replace, and what it may delete.
+ * Phase 6E.0B-R2 and R3: where a build may write, what it may replace, and what it may delete.
  *
  * These tests use small stand-in sites with a real build record. `v2-release-builds.mjs` covers the
  * same rules through the builder. Everything happens in disposable directories.
@@ -69,6 +69,42 @@ function build(outDir, marker, during = () => {}) {
   writeSite(stage.siteDir, marker);
   during(stage);
   return stage;
+}
+
+/** Run `change` right before the first call of a file operation that matches, as a concurrent process could. */
+function justBefore(t, method, matches, change) {
+  const original = fs[method];
+  let done = false;
+  t.mock.method(fs, method, (...args) => {
+    if (!done && matches(...args)) {
+      done = true;
+      change();
+    }
+    return original(...args);
+  });
+}
+
+/** Record every deletion as the real path of what it would remove, whatever links lead there. */
+function recordDeletions(t) {
+  const deleted = [];
+  for (const method of ["unlinkSync", "rmdirSync", "rmSync"]) {
+    const original = fs[method];
+    t.mock.method(fs, method, (target, ...rest) => {
+      const { dir, base } = path.parse(path.resolve(target));
+      deleted.push(path.join(fs.realpathSync(dir), base));
+      return original(target, ...rest);
+    });
+  }
+  return deleted;
+}
+
+const workspaceOf = (stage) => path.dirname(stage.siteDir);
+const previousOf = (stage) => path.join(workspaceOf(stage), "previous");
+
+/** The new site is in place and the old one was kept, with a message that says where. */
+function assertKept(result, stage) {
+  assert.equal(result.previousOutput, previousOf(stage));
+  assert.ok(result.warning.includes(`'${previousOf(stage)}'`), result.warning);
 }
 
 /** Make one call of a file operation fail, as a disk error would. */
@@ -166,7 +202,7 @@ test("another user's directory is refused", (t) => {
   throws(() => resolveOutputDir(out, import.meta.dirname), "UNSAFE_OUTPUT_DIRECTORY", /Another user could replace files/);
 });
 
-test("each build has its own private directory, which is gone afterwards", () => {
+test("each build has its own private directory, which is gone if nothing was replaced", () => {
   const dir = scratch("stage");
   const out = path.join(dir, "site");
   const [first, second] = [build(out, "first"), build(out, "second")];
@@ -178,13 +214,90 @@ test("each build has its own private directory, which is gone afterwards", () =>
     assert.equal(fs.statSync(workspace).mode & 0o777, 0o700);
   }
   assert.equal(first.discard(), null);
-  assert.equal(second.activate(), null);
+  assert.deepEqual(second.activate(), { previousOutput: null, warning: null });
   assert.deepEqual(fs.readdirSync(dir), ["site"]);
   assert.equal(listing(out)["index.html"], "second");
+});
 
-  assert.equal(build(out, "third").activate(), null);
-  assert.deepEqual(fs.readdirSync(dir), ["site"]);
-  assert.equal(listing(out)["index.html"], "third");
+test("repeated builds keep every output that they replace", (t) => {
+  const dir = scratch("repeat");
+  const out = path.join(dir, "site");
+  fs.mkdirSync(out);
+  const deleted = recordDeletions(t);
+  const first = build(out, "first");
+  assert.deepEqual(first.activate(), { previousOutput: null, warning: null }, "an empty directory leaves nothing to keep");
+  assert.deepEqual(deleted, [workspaceOf(first)]);
+
+  const kept = [];
+  for (const [marker, replaced] of [["second", "first"], ["third", "second"]]) {
+    const before = listing(out);
+    const { ino } = fs.statSync(out);
+    const stage = build(out, marker);
+    assertKept(stage.activate(), stage);
+    assert.equal(listing(out)["index.html"], marker);
+    assert.equal(before["index.html"], replaced);
+    assert.equal(fs.statSync(previousOf(stage)).ino, ino, "the same directory, not a copy");
+    kept.push([previousOf(stage), before]);
+  }
+  for (const [previous, before] of kept) assert.deepEqual(listing(previous), before);
+  assert.deepEqual(deleted, [workspaceOf(first)], "a replacement deletes nothing");
+
+  // A kept output is complete: it can be renamed back and is replaceable again.
+  fs.renameSync(out, path.join(dir, "third"));
+  fs.renameSync(kept[0][0], out);
+  assert.equal(inspectOutput(out).files.size, 5);
+});
+
+test("a directory that becomes a link during the replacement leads to no deletion elsewhere", (t) => {
+  const dir = scratch("nested-link");
+  const out = writeSite(path.join(dir, "site"), "old");
+  const before = listing(out);
+  // Another copy of the same site: identical bytes, but not the files that the build wrote.
+  const sibling = path.join(dir, "sibling");
+  fs.cpSync(out, sibling, { recursive: true });
+  const inodes = (root) => Object.keys(listing(root)).map((rel) => fs.lstatSync(path.join(root, rel)).ino);
+  const siblingInodes = inodes(sibling);
+  assert.notDeepEqual(siblingInodes, inodes(out));
+
+  const stage = build(out, "new");
+  justBefore(t, "renameSync", (from) => from === out, () => { // after the last inspection
+    for (const name of ["_app", "content-v2"]) {
+      fs.renameSync(path.join(out, name), path.join(dir, `moved-${name}`));
+      fs.symlinkSync(path.join(sibling, name), path.join(out, name));
+    }
+  });
+  const deleted = recordDeletions(t);
+  const result = stage.activate();
+
+  assert.deepEqual([listing(sibling), inodes(sibling)], [before, siblingInodes]);
+  assert.deepEqual(deleted, []);
+  assertKept(result, stage);
+  assert.equal(listing(out)["index.html"], "new");
+  assert.equal(listing(previousOf(stage))["_app"], `-> ${path.join(sibling, "_app")}`);
+  assert.equal(listing(previousOf(stage))["index.html"], "old");
+});
+
+test("an empty output that is filled or exchanged during the replacement is kept", (t) => {
+  for (const change of ["filled", "exchanged", "link"]) {
+    const dir = scratch("empty");
+    const out = path.join(dir, "site");
+    const mine = path.join(dir, "mine");
+    fs.mkdirSync(out);
+    fs.mkdirSync(mine);
+    fs.writeFileSync(path.join(mine, "keep.txt"), "mine");
+    const stage = build(out, "new");
+    justBefore(t, "renameSync", (from, to) => [from, to].includes(out), () => {
+      if (change === "filled") fs.writeFileSync(path.join(out, "keep.txt"), "mine");
+      else fs.rmdirSync(out);
+      if (change === "exchanged") fs.cpSync(mine, out, { recursive: true });
+      if (change === "link") fs.symlinkSync(mine, out);
+    });
+    assert.throws(() => stage.activate(), change === "link" ? /ENOTDIR/ : /ENOTEMPTY/);
+    assert.equal(stage.discard(), null);
+    assert.deepEqual([listing(out), listing(mine)], [{ "keep.txt": "mine" }, { "keep.txt": "mine" }]);
+    assert.deepEqual(fs.readdirSync(dir).sort(), ["mine", "site"]);
+    t.mock.restoreAll();
+  }
 });
 
 test("files that appear during the build stop the replacement", () => {
@@ -209,12 +322,10 @@ test("files that appear during the replacement are kept", (t) => {
     }
     return rename(from, to);
   });
-  const warning = stage.activate();
-  const previous = path.join(path.dirname(stage.siteDir), "previous");
-  assert.match(warning, /could not be deleted completely\. The rest is in '.*\.site\.build-/);
+  assertKept(stage.activate(), stage);
   assert.equal(listing(out)["index.html"], "new");
-  assert.equal(listing(previous)["_app/notes.txt"], "mine");
-  assert.equal(listing(previous)["index.html"], "edited");
+  assert.equal(listing(previousOf(stage))["_app/notes.txt"], "mine");
+  assert.equal(listing(previousOf(stage))["index.html"], "edited");
 });
 
 test("a different directory that takes the place of the output is put back", (t) => {
@@ -276,5 +387,28 @@ test("a build deletes nothing if its directory is no longer the one it created",
     assert.deepEqual(listing(out), before);
     assert.equal(fs.readFileSync(path.join(precious, "site/keep.txt"), "utf8"), "mine");
     if (replacement !== "nothing") assert.equal(fs.readFileSync(path.join(workspace, "site/keep.txt"), "utf8"), "mine");
+  }
+});
+
+test("a build deletes only its own unfinished site if its directory is exchanged at the last moment", (t) => {
+  for (const replacement of ["directory", "link"]) {
+    const dir = scratch("late-identity");
+    const stage = build(path.join(dir, "site"), "new");
+    const workspace = workspaceOf(stage);
+    const precious = path.join(dir, "precious");
+    writeSite(path.join(precious, "site"), "new"); // the same bytes as the unfinished site
+    const before = listing(precious);
+    const cwd = process.cwd();
+    justBefore(t, "rmSync", () => true, () => { // after the last check
+      fs.renameSync(workspace, path.join(dir, "moved"));
+      if (replacement === "directory") fs.cpSync(precious, workspace, { recursive: true });
+      else fs.symlinkSync(precious, workspace);
+    });
+    assert.match(stage.discard(), /was not deleted: ENOT(?:EMPTY|DIR)/);
+    t.mock.restoreAll();
+    assert.deepEqual(listing(precious), before);
+    assert.deepEqual(listing(workspace), before);
+    assert.deepEqual(fs.readdirSync(path.join(dir, "moved")), [], "the unfinished site itself is gone");
+    assert.equal(process.cwd(), cwd);
   }
 });
