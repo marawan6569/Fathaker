@@ -100,6 +100,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(FathakerDevice.class);
         registerPlugin(FathakerAudio.class);
         if (Analytics.AVAILABLE) registerPlugin(FathakerAnalytics.class);
+        Analytics.start(this);
         super.onCreate(state);
         Window window = getWindow();
         if (window != null) {
@@ -192,8 +193,19 @@ public class MainActivity extends BridgeActivity {
         super.onStop();
     }
 
+    @Override public void onDestroy() {
+        Analytics.pageClosed();
+        super.onDestroy();
+    }
+
+    @Override public void onPause() {
+        Analytics.setInFront(false);
+        super.onPause();
+    }
+
     @Override public void onResume() {
         super.onResume();
+        Analytics.setInFront(true);
         applySystemBars(darkBars);
         boolean imeVisible = isImeVisible();
         if (imeVisible != lastImeVisible) {

@@ -44,7 +44,7 @@ public class PlaybackService extends MediaSessionService {
      * which Android may suspend or destroy while the radio plays on. It only listens to the player.
      */
     private ListeningMeter meter;
-    private static final Pattern RADIO_KEY = Pattern.compile("radio-(\\d{1,9})");
+    private static final Pattern RADIO_KEY = Pattern.compile("radio-(\\d{1,10})");
     private static final long TICK_MS = 15_000;
     private boolean ticking;
     private final Runnable tick = new Runnable() {
@@ -56,8 +56,8 @@ public class PlaybackService extends MediaSessionService {
     };
 
     private void measure(ExoPlayer player) {
-        meter = new ListeningMeter((name, params) -> Analytics.log(this, name, params));
-        Analytics.onGranted = () -> meter.forget(SystemClock.elapsedRealtime());
+        meter = new ListeningMeter((name, params) -> Analytics.logPlayback(this, name, params));
+        Analytics.onConsent = () -> meter.forget(SystemClock.elapsedRealtime());
         Analytics.onVisibility = () -> {
             if (Analytics.visible()) meter.show(SystemClock.elapsedRealtime());
             else meter.hide(SystemClock.elapsedRealtime());
@@ -75,8 +75,9 @@ public class PlaybackService extends MediaSessionService {
                     : p.getPlayWhenReady() && !suppressed ? ListeningMeter.Phase.LOADING
                     : ListeningMeter.Phase.PAUSED;
                 boolean offline = connectivity != null && connectivity.getActiveNetwork() == null;
-                meter.update(radio != null && radio.matches() ? Integer.valueOf(radio.group(1)) : null,
-                    phase, offline ? "offline" : "source", SystemClock.elapsedRealtime());
+                long station = radio != null && radio.matches() ? Long.parseLong(radio.group(1)) : -1;
+                meter.update(station >= 0 && station <= Integer.MAX_VALUE ? (Integer) (int) station : null, phase,
+                    offline ? "offline" : "source", SystemClock.elapsedRealtime());
                 // Not restarted by later events: a stream can send them more often than the timer needs.
                 if (phase == ListeningMeter.Phase.PLAYING && !ticking) ticking = main.postDelayed(tick, TICK_MS);
             }
@@ -143,7 +144,7 @@ public class PlaybackService extends MediaSessionService {
         }
         main.removeCallbacksAndMessages(null);
         if (meter != null) {
-            Analytics.onGranted = Analytics.onVisibility = null;
+            Analytics.onConsent = Analytics.onVisibility = null;
             meter.close(SystemClock.elapsedRealtime());
         }
         if (session != null) {

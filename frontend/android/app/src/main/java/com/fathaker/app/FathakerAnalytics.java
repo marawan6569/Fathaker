@@ -13,8 +13,14 @@ import java.util.Map;
 @CapacitorPlugin(name = "FathakerAnalytics")
 public class FathakerAnalytics extends Plugin {
     @PluginMethod public void consent(PluginCall call) {
-        Analytics.consent(getContext(), Boolean.TRUE.equals(call.getBoolean("granted", false)));
-        call.resolve();
+        Analytics.consent(
+            getContext(),
+            Boolean.TRUE.equals(call.getBoolean("granted", false)),
+            Boolean.TRUE.equals(call.getBoolean("chosen", false)),
+            call.getInt("contract", 0),
+            call.getString("route", "/other/"),
+            (granted, saved) -> call.resolve(new JSObject().put("granted", granted).put("saved", saved))
+        );
     }
 
     @PluginMethod public void log(PluginCall call) {

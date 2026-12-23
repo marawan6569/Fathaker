@@ -10,15 +10,18 @@ import java.util.Map;
 final class ListeningMeter {
     interface Emit { void event(String name, Map<String, Object> params); }
     enum Phase { LOADING, PLAYING, PAUSED, ERROR, ENDED }
-    private enum Status { REQUESTED, STARTED, PAUSED, FAILED }
+    /**
+     * IDLE: nothing is wanted from the station, so what follows is a new request. UNTOLD: requested before
+     * consent was given, so neither the wait nor its outcome may be reported.
+     */
+    private enum Status { IDLE, REQUESTED, UNTOLD, STARTED, PAUSED }
 
     private static final long FIRST_INTERVAL_MS = 60_000;
     private static final long LONGEST_INTERVAL_MS = 10 * 60_000;
 
     private final Emit emit;
     private Integer station;
-    /** FAILED also stands for an ended stream: what follows is a new request. */
-    private Status status = Status.REQUESTED;
+    private Status status = Status.IDLE;
     private long requestedAt;
     private long playingSince = -1;
     private long heardMs;
@@ -34,13 +37,13 @@ final class ListeningMeter {
         if (selected == null ? station != null : !selected.equals(station)) {
             report(selected == null ? "stopped" : "switched");
             station = selected;
-            status = Status.FAILED;
+            status = Status.IDLE;
             playingSince = -1;
             heardMs = hiddenMs = 0;
             interval = FIRST_INTERVAL_MS;
         }
         if (station == null) return;
-        if (status == Status.FAILED && (phase == Phase.LOADING || phase == Phase.PLAYING)) {
+        if (status == Status.IDLE && (phase == Phase.LOADING || phase == Phase.PLAYING)) {
             status = Status.REQUESTED;
             requestedAt = now;
             send("radio_request", null, null);
@@ -52,11 +55,12 @@ final class ListeningMeter {
             status = Status.STARTED;
         } else if (phase == Phase.PAUSED) {
             report("paused");
-            if (status == Status.STARTED) status = Status.PAUSED;
-        } else if (phase != Phase.LOADING && status != Status.FAILED) {
+            // Whoever pauses before the first sound has given up. A later attempt waits anew.
+            status = status == Status.STARTED || status == Status.PAUSED ? Status.PAUSED : Status.IDLE;
+        } else if (phase != Phase.LOADING && status != Status.IDLE) {
             report(phase == Phase.ERROR ? "error" : "ended");
-            if (phase == Phase.ERROR) send("radio_error", "error_type", error == null ? "source" : error);
-            status = Status.FAILED;
+            if (phase == Phase.ERROR && status != Status.UNTOLD) send("radio_error", "error_type", error == null ? "source" : error);
+            status = Status.IDLE;
         }
     }
 
@@ -83,10 +87,12 @@ final class ListeningMeter {
         report("page_closed");
     }
 
-    /** Consent was just given: nothing from before may be reported. */
+    /** Consent was just given or withdrawn: nothing from before may be reported. */
     void forget(long now) {
         settle(now);
         heardMs = hiddenMs = 0;
+        interval = FIRST_INTERVAL_MS;
+        if (status == Status.REQUESTED) status = Status.UNTOLD;
     }
 
     private void settle(long now) {
