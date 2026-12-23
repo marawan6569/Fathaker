@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import secrets
 from collections.abc import Mapping
 from pathlib import Path
@@ -41,6 +42,9 @@ AMBIENT_PG_TARGET_ENV = (
     "PGSERVICE", "PGSERVICEFILE", "PGTARGETSESSIONATTRS", "PGUSER",
 )
 LIBPQ_DEFAULT_PORT = "5432"
+_PORT_RE = re.compile(r"[1-9][0-9]{0,4}", re.ASCII)
+# What Django itself adds to the driver parameters. None of it selects a server, database or role.
+DJANGO_DRIVER_PARAMS = frozenset({"client_encoding", "context", "cursor_factory", "prepare_threshold"})
 DISPOSABLE_PG_TARGET_ENV = "FATHAKER_DISPOSABLE_PG_TARGET"
 
 
@@ -48,7 +52,8 @@ def _is_local_pg_socket_dir(host: str) -> bool:
     """Return True iff host is an existing absolute local Unix socket directory (no traversal)."""
     if not host or not os.path.isabs(host):
         return False
-    if ".." in Path(host).parts or any(ch.isspace() for ch in host):
+    # libpq splits a host at commas.
+    if ".." in Path(host).parts or "," in host or any(ch.isspace() for ch in host):
         return False
     return Path(host).is_dir()
 
@@ -63,7 +68,30 @@ def _canonical_private_socket_dir(host: str) -> str:
             f"Socket directory '{host}' resolves to '{real}', which is shared. Use a directory owned by "
             "the current user and writable by nobody else.",
         )
+    if not _is_local_pg_socket_dir(real):  # an alias can hide a name that libpq would read differently
+        raise UnsafeDatabaseTargetError(
+            "INVALID_SOCKET_DIRECTORY", f"Socket directory '{host}' resolves to '{real}', which is not usable."
+        )
     return real
+
+
+def _exact_setting(source: Mapping[str, Any], key: str, label: str) -> str:
+    """Return a setting exactly as Django passes it to the driver, or refuse it.
+
+    Nothing is trimmed or converted here. A value that had to be cleaned up before it was checked
+    could name another server, database or role than the one that the driver receives.
+    """
+    value = source.get(key)
+    if value is None or value == "":
+        return ""
+    if key.lower() == "port" and type(value) is int:
+        value = str(value)
+    if not isinstance(value, str) or value != value.strip() or not value.isprintable():
+        raise UnsafeDatabaseTargetError(
+            "INEXACT_SETTING",
+            f"PostgreSQL {label}={value!r} must be text without surrounding whitespace or control characters.",
+        )
+    return value
 
 
 def resolve_effective_pg_connection_params(
@@ -81,10 +109,13 @@ def resolve_effective_pg_connection_params(
     - Redirect driver options such as OPTIONS['service'].
     - libpq environment variables that would fill in or replace part of the target.
     - Lists of hosts or ports, from which libpq picks one at connection time.
+    - Values that would have to be trimmed or converted before they can be compared.
 
     With require_explicit_disposable_target=True it also requires a complete, unambiguous target: an
     explicit role, no unknown driver options, and either a numeric loopback address with an explicit
-    port other than 5432 or a private Unix socket directory. The returned port is always explicit.
+    port other than 5432 or a private Unix socket directory. The returned port is always explicit, and
+    a socket directory is returned by its real path. Django keeps the original settings until
+    pin_disposable_pg_connection() replaces them.
     """
     settings_dict = cfg if cfg is not None else connections[using].settings_dict
     engine = str(settings_dict.get("ENGINE", "") or "")
@@ -100,7 +131,7 @@ def resolve_effective_pg_connection_params(
             f"Unset {', '.join(ambient)}: libpq would apply it to connections that do not set it themselves.",
         )
 
-    dbname = str(settings_dict.get("NAME") or "").strip()
+    dbname = _exact_setting(settings_dict, "NAME", "NAME")
     if not dbname:
         raise UnsafeDatabaseTargetError("EMPTY_DATABASE_NAME", "Empty PostgreSQL database NAME is not permitted.")
 
@@ -113,17 +144,17 @@ def resolve_effective_pg_connection_params(
         raise UnsafeDatabaseTargetError("INVALID_OPTIONS", "PostgreSQL OPTIONS must be a mapping.")
 
     for forbidden_opt in sorted(FORBIDDEN_PG_REDIRECT_OPTIONS):
-        if str(opts.get(forbidden_opt) or "").strip():
+        if forbidden_opt in opts:  # even an empty value overrides the main setting
             raise UnsafeDatabaseTargetError(
                 "FORBIDDEN_OPTION",
                 f"Refusing PostgreSQL OPTIONS['{forbidden_opt}'] override on disposable target '{dbname}'.",
             )
 
-    top_host = str(settings_dict.get("HOST") or "").strip()
-    opt_host = str(opts.get("host") or "").strip()
-    opt_hostaddr = str(opts.get("hostaddr") or "").strip()
-    top_port = str(settings_dict.get("PORT") or "").strip()
-    opt_port = str(opts.get("port") or "").strip()
+    top_host = _exact_setting(settings_dict, "HOST", "HOST")
+    opt_host = _exact_setting(opts, "host", "OPTIONS['host']")
+    opt_hostaddr = _exact_setting(opts, "hostaddr", "OPTIONS['hostaddr']")
+    top_port = _exact_setting(settings_dict, "PORT", "PORT")
+    opt_port = _exact_setting(opts, "port", "OPTIONS['port']")
 
     if any("," in value for value in (top_host, opt_host, opt_hostaddr, top_port, opt_port)):
         raise UnsafeDatabaseTargetError(
@@ -173,16 +204,11 @@ def resolve_effective_pg_connection_params(
                 f"Inconsistent PostgreSQL target: host '{effective_host}' conflicts with OPTIONS['hostaddr']='{opt_hostaddr}'.",
             )
 
-    if effective_port:
-        try:
-            port_num = int(effective_port)
-        except ValueError as exc:
-            raise UnsafeDatabaseTargetError("INVALID_PORT", f"Invalid PostgreSQL port '{effective_port}'.") from exc
-        if not (1 <= port_num <= 65535):
-            raise UnsafeDatabaseTargetError("INVALID_PORT", f"Out-of-range PostgreSQL port '{effective_port}'.")
-        effective_port = str(port_num)
+    # int() would also accept forms such as '055432', '55_432' or '+55432'.
+    if effective_port and not (_PORT_RE.fullmatch(effective_port) and int(effective_port) <= 65535):
+        raise UnsafeDatabaseTargetError("INVALID_PORT", f"Invalid PostgreSQL port '{effective_port}'.")
 
-    user = str(settings_dict.get("USER") or "").strip()
+    user = _exact_setting(settings_dict, "USER", "USER")
     if require_explicit_disposable_target:
         if effective_host.startswith("/"):
             effective_host = _canonical_private_socket_dir(effective_host)
@@ -241,8 +267,8 @@ def assert_provisioned_disposable_pg_target(
     `[::1]:<port>` or `<socket directory>:<port>`. It has to equal the endpoint the settings resolve to.
     """
     params = resolve_effective_pg_connection_params(cfg, using=using, require_explicit_disposable_target=True)
-    declared = os.environ.get(DISPOSABLE_PG_TARGET_ENV, "").strip()
-    if not declared:
+    declared = os.environ.get(DISPOSABLE_PG_TARGET_ENV, "")
+    if not declared.strip():
         raise UnsafeDatabaseTargetError(
             "DISPOSABLE_TARGET_NOT_DECLARED",
             f"Set {DISPOSABLE_PG_TARGET_ENV}={params['endpoint']} only if that server was created for this run "
@@ -254,6 +280,63 @@ def assert_provisioned_disposable_pg_target(
             f"The settings resolve to '{params['endpoint']}', but {DISPOSABLE_PG_TARGET_ENV} names '{declared}'.",
         )
     return params
+
+
+def assert_pinned_disposable_pg_connection(connection) -> dict[str, Any]:
+    """Require that Django connects, or is connected, to exactly the validated disposable target.
+
+    Checks the arguments that this wrapper gives to the driver and, if a session is already open, the
+    endpoint that libpq reports for it. Opens no connection.
+    """
+    params = assert_provisioned_disposable_pg_target(connection.settings_dict)
+    validated = {name: params[name] for name in ("dbname", "user", "password", "host", "port", "hostaddr") if params[name]}
+
+    def comparable(driver_params):
+        return {name: str(value) for name, value in driver_params.items() if name not in DJANGO_DRIVER_PARAMS}
+
+    expected = comparable({**validated, **params["driver_options"]})
+    actual = comparable(connection.get_connection_params())
+    different = sorted(name for name in {*expected, *actual} if expected.get(name) != actual.get(name))
+    if different:
+        shown = {name: (expected.get(name), actual.get(name)) for name in different if name != "password"}
+        raise UnsafeDatabaseTargetError(
+            "DRIVER_TARGET_MISMATCH",
+            f"Django would not connect with the validated settings. Different: {', '.join(different)} "
+            f"(validated, actual): {shown}.",
+        )
+    if connection.connection is not None:
+        info = connection.connection.info
+        session = [info.host, str(info.port), info.dbname, info.user]
+        target = [params["host"], params["port"], params["dbname"], params["user"]]
+        if params["transport"] == "tcp":
+            session.append(info.hostaddr)
+            target.append(params["hostaddr"] or params["host"])
+        if session != target:
+            raise UnsafeDatabaseTargetError(
+                "OPEN_SESSION_MISMATCH", f"The open session is {session}, but the validated target is {target}."
+            )
+    return params
+
+
+def pin_disposable_pg_connection(using: str = DEFAULT_DB_ALIAS) -> dict[str, Any]:
+    """Make the validated target the only configuration that Django has for this alias.
+
+    Call this before the first connection. The settings are changed in place, because Django derives
+    everything else from the same dictionary: the maintenance connection that creates and drops test
+    databases, the clones of parallel test workers, and connections in other threads.
+    """
+    connection = connections[using]
+    if connection.connection is not None:
+        raise UnsafeDatabaseTargetError(
+            "ALREADY_CONNECTED", f"'{using}' was connected before its target was validated."
+        )
+    assert_disposable_database(using)
+    params = assert_provisioned_disposable_pg_target(connection.settings_dict)
+    options = dict(params["driver_options"])
+    if params["hostaddr"]:
+        options["hostaddr"] = params["hostaddr"]
+    connection.settings_dict.update(HOST=params["host"], PORT=params["port"], OPTIONS=options)
+    return assert_pinned_disposable_pg_connection(connection)
 
 
 def build_disposable_psycopg_connect_kwargs(
@@ -305,7 +388,7 @@ def open_verified_secondary_pg_connection(
     import psycopg
 
     assert_disposable_database(primary_connection.alias)
-    assert_provisioned_disposable_pg_target(primary_connection.settings_dict)
+    assert_pinned_disposable_pg_connection(primary_connection)
     kwargs = build_disposable_psycopg_connect_kwargs(
         primary_connection.settings_dict,
         using=primary_connection.alias,
@@ -318,6 +401,7 @@ def open_verified_secondary_pg_connection(
     k2 = secrets.randbelow(2**30 - 1) + 1
 
     with primary_connection.cursor() as pcur:
+        assert_pinned_disposable_pg_connection(primary_connection)  # now of the open session, too
         pcur.execute("SELECT current_database(), pg_catalog.pg_postmaster_start_time()")
         primary_db, primary_start = pcur.fetchone()
         pcur.execute("SELECT pg_catalog.pg_try_advisory_lock(%s, %s)", [k1, k2])
@@ -453,8 +537,8 @@ def assert_disposable_database(
     host.
 
     This guards the management commands, which may work on a developer's local
-    database. Creating databases or roles needs the stricter
-    assert_provisioned_disposable_pg_target().
+    database. Creating databases needs the stricter pin_disposable_pg_connection(), and creating roles
+    assert_pinned_disposable_pg_connection().
     """
     if getattr(settings, "PRODUCTION", False):
         raise UnsafeDatabaseTargetError(
