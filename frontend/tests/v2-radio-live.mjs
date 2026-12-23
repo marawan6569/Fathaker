@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { radioApiBase } from "../scripts/radio-api.mjs";
 import { isPrecachedSitePath } from "../scripts/v2-product-site.mjs";
 import { mergeRadio, parseLiveCatalog } from "../src/lib/v2/radioLive.ts";
-import { EMPTY_RADIO_STATE, randomId } from "../src/lib/v2/radioQueue.ts";
+import { cleanPending, EMPTY_RADIO_STATE, takeBatch } from "../src/lib/v2/radioQueue.ts";
 import { retryAfterMs, retryDelay } from "../src/lib/v2/radioSync.ts";
 
 const station = (id, extra = {}) => ({
@@ -18,9 +18,10 @@ const parse = (data) => parseLiveCatalog(JSON.stringify(data));
 test("a live catalog is used whole or not at all", () => {
   const good = catalog([station(1, { tagIds: [7] }), station(2, { image: null, streamUrl: null, thumbUrl: null })], [{ id: 7, name: "و", slug: "w" }]);
   assert.deepEqual(parse(good), good);
+  assert.deepEqual(parse(catalog([])), catalog([]), "every station can be disabled");
   assert.ok(parse({ ...good, added: 1, stations: [station(1, { later: true })] }), "new fields do not break old readers");
   for (const [label, bad] of Object.entries({
-    "no stations": catalog([]),
+    "stations missing": { schema: 1, revision: "0".repeat(32), tags: [] },
     "another schema": { ...good, schema: 2 },
     "repeated ID": catalog([station(1), station(1, { slug: "x" })]),
     "repeated slug": catalog([station(1), station(2, { slug: "إذاعة-1" })]),
@@ -53,7 +54,7 @@ const media = { revision: "m", audio: { 9: "https://a.test/9.mp3" }, stations: {
 test("without live data the signed catalog is shown, with local counts added", () => {
   const { radio, media: shown } = mergeRadio(signed, media, EMPTY_RADIO_STATE);
   assert.deepEqual([radio, shown], [signed, media]);
-  const offline = mergeRadio(signed, media, { ...EMPTY_RADIO_STATE, pending: { 1: { views: 5, likes: 1 } } });
+  const offline = mergeRadio(signed, media, { ...EMPTY_RADIO_STATE, pending: { views: { 1: 5 }, likes: [1] } });
   assert.deepEqual(offline.radio.stations.map((s) => [s.viewsCount, s.likesCount]), [[15, 2], [20, 2], [30, 3]]);
   assert.equal(signed.stations[0].viewsCount, 10, "the signed pack itself is never changed");
 });
@@ -65,14 +66,14 @@ test("live data adds, updates and removes stations and keeps what only the signe
     station(4),
   ], [{ id: 7, name: "وسم", slug: "w" }]);
   const { radio, media: shown } = mergeRadio(signed, media, {
-    catalog: { data: live, revision: live.revision, checkedAt: 0 },
+    catalog: { data: live, checkedAt: 0 },
     counters: { 1: { views: 100, likes: 1 }, 4: { views: 400, likes: 4 } },
-    pending: { 1: { views: 2, likes: 0 }, 4: { views: 1, likes: 1 } },
+    pending: { views: { 1: 2, 4: 1 }, likes: [4] },
     queued: 4,
   });
   assert.deepEqual(radio.stations.map((s) => [s.id, s.name, s.viewsCount, s.likesCount]), [
     [1, "اسم جديد", 102, 1],
-    [2, "إذاعة 2", 20, 2], // the server's counters are being held back
+    [2, "إذاعة 2", 200, 2],
     [4, "إذاعة 4", 401, 5],
   ]);
   assert.deepEqual(radio.categories, signed.categories);
@@ -82,6 +83,8 @@ test("live data adds, updates and removes stations and keeps what only the signe
   assert.deepEqual(shown.stations[2], { url: undefined, description: "", thumb: "https://img.test/2-t.webp", artwork: undefined }, "new image, so the bundled one is outdated");
   assert.equal(shown.stations[3], undefined);
   assert.equal(shown.audio, media.audio);
+  const none = mergeRadio(signed, media, { ...EMPTY_RADIO_STATE, catalog: { data: catalog([]), checkedAt: 0 } });
+  assert.deepEqual([none.radio.stations, none.radio.stationCategories, none.media.stations], [[], [], {}], "all disabled");
 });
 
 test("retry delays grow, stay bounded, vary and never beat Retry-After", () => {
@@ -92,17 +95,18 @@ test("retry delays grow, stay bounded, vary and never beat Retry-After", () => {
   assert.deepEqual(["7", " 0 ", null, "soon", new Date(5000).toUTCString(), new Date(0).toUTCString()].map((h) => retryAfterMs(h, 1000)), [7000, 0, null, null, 4000, 0]);
 });
 
-test("random identities are version 4 UUIDs, also without crypto.randomUUID", () => {
-  const v4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-  assert.match(randomId(), v4);
-  Object.defineProperty(crypto, "randomUUID", { value: undefined, configurable: true });
-  try {
-    const ids = Array.from({ length: 200 }, randomId);
-    for (const id of ids) assert.match(id, v4);
-    assert.equal(new Set(ids).size, 200);
-  } finally {
-    delete crypto.randomUUID;
-  }
+test("damaged pending counts are left out, and the rest is sent in bounded parts", () => {
+  const stored = {
+    views: { 1: 5, 7: 250, 0: 1, "-3": 1, "1.5": 1, "01": 1, x: 1, __proto__x: 2, 9007199254740993: 1, 20: 0, 21: -1, 22: 1.5, 23: "4", 24: null, 25: NaN, 26: Infinity, 27: 1e9 },
+    likes: [1, 1, 7, "7", 0, -1, 1.5, null, {}],
+  };
+  assert.deepEqual(cleanPending(stored), { views: { 1: 5, 7: 250, 27: 10_000 }, likes: [1, 7] });
+  for (const nothing of [undefined, null, 5, "x", [], {}, { views: [], likes: {} }, { views: "x" }]) assert.deepEqual(cleanPending(nothing), { views: {}, likes: [] });
+  assert.deepEqual(takeBatch(cleanPending(stored)), { views: { 1: 5, 7: 100, 27: 100 }, likes: [1, 7] });
+  const many = { views: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [i + 1, 1])), likes: Array.from({ length: 40 }, (_, i) => i + 1) };
+  const batch = takeBatch(many);
+  assert.deepEqual([Object.keys(batch.views).length, batch.likes.length], [40, 10]);
+  assert.deepEqual(takeBatch(many, 1), { views: { 1: 1 }, likes: [] });
 });
 
 test("a build names its API exactly, and plain http only for a local private server", () => {

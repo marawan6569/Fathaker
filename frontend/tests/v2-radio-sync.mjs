@@ -31,8 +31,6 @@ const revisionOf = (value) => value.toString(16).padStart(32, "0");
 class Api {
   views = new Map([[1, 100], [2, 200]]);
   likes = new Map([[1, 10], [2, 20]]);
-  receipts = new Set();
-  liked = new Set();
   posts = [];
   gets = [];
   active = 0;
@@ -49,18 +47,17 @@ class Api {
       })),
     };
   }
-  ingest(events) {
-    const results = events.map((e) => {
-      if (!this.views.has(e.stationId)) return { eventId: e.eventId, status: "rejected", code: "unknown_station" };
-      const [seen, key, count] = e.type === "view" ? [this.receipts, e.eventId, this.views] : [this.liked, `${e.installationId}/${e.stationId}`, this.likes];
-      if (seen.has(key)) return { eventId: e.eventId, status: "duplicate" };
-      seen.add(key);
-      count.set(e.stationId, count.get(e.stationId) + 1);
+  ingest({ views, likes }) {
+    const rejected = [];
+    const add = (type, counts, id, n) => {
+      if (!counts.has(id)) return void rejected.push({ type, stationId: id, code: "unknown_station" });
+      counts.set(id, counts.get(id) + n);
       this.version += 1;
-      return { eventId: e.eventId, status: "accepted" };
-    });
-    const ids = [...new Set(events.map((e) => e.stationId))].filter((id) => this.views.has(id));
-    return { schema: 1, results, stations: ids.map((id) => ({ id, viewsCount: this.views.get(id), likesCount: this.likes.get(id) })) };
+    };
+    for (const [id, n] of Object.entries(views)) add("view", this.views, Number(id), n);
+    for (const id of likes) add("like", this.likes, id, 1);
+    const ids = [...new Set([...Object.keys(views).map(Number), ...likes])].filter((id) => this.views.has(id));
+    return { schema: 1, stations: ids.map((id) => ({ id, viewsCount: this.views.get(id), likesCount: this.likes.get(id) })), rejected };
   }
   async handle(req, res) {
     const send = (status, body, headers = {}) =>
@@ -75,7 +72,7 @@ class Api {
       const later = await this.fault?.({ req, res, send, post });
       if (res.writableEnded || res.destroyed) return;
       if (post) {
-        const answer = this.ingest(post.events);
+        const answer = this.ingest(post);
         if (typeof later === "function") return void (await later(answer));
         return void send(200, answer);
       }
@@ -112,13 +109,14 @@ async function profile(t) {
       window.q = await import("/lib/v2/radioQueue.ts");
       window.live = await import("/lib/v2/radioLive.ts");
       const { RadioSync } = await import("/lib/v2/radioSync.ts");
-      const { getPersonal, setPersonal } = await import("/lib/v2/db.ts");
-      Object.assign(window, { DB, getPersonal, setPersonal, clock: 0, changes: 0 });
+      const { getPersonal, setPersonal, setMeta } = await import("/lib/v2/db.ts");
+      Object.assign(window, { DB, getPersonal, setPersonal, setMeta, clock: 0, changes: 0 });
       const signed = { stations: [1, 2].map((id) => ({ id, name: "", slug: "", image: null, rank: id, viewsCount: 100 * id, likesCount: 10 * id })), stationCategories: [] };
       const media = { revision: null, audio: {}, stations: {} };
       // What a page would show for each station.
       window.shown = async () => Object.fromEntries(live.mergeRadio(signed, media, await q.loadRadioState(DB)).radio.stations.map((s) => [s.id, [s.viewsCount, s.likesCount]]));
-      window.like = (id, extra) => q.toggleFavorite(DB, id, { recordLike: true, ...extra });
+      window.like = (id, { slugs, ...extra } = {}) => q.toggleFavorite(DB, id, { recordLike: true, idOf: (slug) => slugs?.[slug], ...extra });
+      window.favorites = (v1, slugs) => q.loadFavorites(DB, v1, (slug) => slugs[slug]);
       window.newSync = () => new RadioSync({ api: "/radio/api/", dbName: DB, onChange: () => window.changes++, now: () => Date.now() + window.clock, random: () => 0, ...options });
       window.sync = newSync();
     }, { DB, options });
@@ -137,39 +135,57 @@ async function delivered(page) {
   }
 }
 const shown = (page) => page.evaluate(() => shown());
-const ids = (posts) => posts.flatMap((p) => p.events.map((e) => e.eventId));
+const sum = (counts) => Object.values(counts).reduce((a, b) => a + b, 0);
 
 for (const useWebLocks of [true, false]) {
   describe(`${useWebLocks ? "with" : "without"} Web Locks`, { concurrency: 4 }, () => {
-    test("pending views survive a closed tab, are all counted, and a lost answer changes nothing", async (t) => {
+    test("pending views and likes survive a closed tab and are sent as one request of increments", async (t) => {
       const { api, tab } = await profile(t);
       let page = await tab({ useWebLocks });
       await views(page, 1, 5);
+      await views(page, 2, 3);
       await page.evaluate(() => like(1));
-      assert.deepEqual(await shown(page), { 1: [105, 11], 2: [200, 20] });
+      assert.deepEqual(await shown(page), { 1: [105, 11], 2: [203, 20] });
       await page.close();
 
       page = await tab({ useWebLocks });
-      assert.equal(await queued(page), 6);
-      // The server commits, then the connection breaks.
-      api.fault = ({ res, post }) => post && (() => res.destroy());
+      assert.equal(await queued(page), 9);
       await run(page);
-      assert.deepEqual([api.views.get(1), api.likes.get(1), await queued(page)], [105, 11, 6]);
-      assert.deepEqual(await shown(page), { 1: [105, 11], 2: [200, 20] });
-      await page.close();
-
-      page = await tab({ useWebLocks });
-      api.fault = null;
+      assert.deepEqual(api.posts, [{ views: { 1: 5, 2: 3 }, likes: [1] }]);
+      assert.deepEqual([api.views.get(1), api.views.get(2), api.likes.get(1), await queued(page)], [105, 203, 11, 0]);
+      assert.deepEqual(await shown(page), { 1: [105, 11], 2: [203, 20] });
       await run(page, "online");
-      assert.deepEqual([api.views.get(1), api.likes.get(1), await queued(page)], [105, 11, 0]);
-      assert.deepEqual(await shown(page), { 1: [105, 11], 2: [200, 20] });
-      assert.deepEqual(ids([api.posts.at(-1)]), ids([api.posts[0]]), "the same IDs, in the same order");
-      assert.equal(new Set(ids([api.posts[0]])).size, 6);
-      await run(page);
-      assert.equal(ids(api.posts).length, 12, "nothing is sent again after it was confirmed");
+      assert.equal(api.posts.length, 1, "nothing is sent again after it was confirmed");
     });
 
-    test("many tabs deliver each event once, one request at a time", async (t) => {
+    test("what happens during a delivery stays pending when it succeeds", async (t) => {
+      const { api, tab } = await profile(t);
+      const page = await tab({ useWebLocks });
+      await views(page, 1, 5);
+      await page.evaluate(() => like(1));
+      let arrived, answer;
+      const underway = new Promise((resolve) => (arrived = resolve));
+      api.fault = ({ post }) => post && (arrived(), new Promise((resolve) => (answer = resolve)));
+      await page.evaluate(() => void (window.done = sync.request("start").then(() => sync.stop())));
+      await underway;
+      const other = await tab({ useWebLocks });
+      await views(page, 1, 1);
+      await views(other, 1, 1); // another tab writes the same record
+      await views(other, 2, 1);
+      await other.evaluate(() => like(2));
+      api.fault = ({ post, send }) => post && void send(503, { schema: 1, error: "temporarily_unavailable" });
+      answer();
+      await page.evaluate(() => done);
+      const pending = await page.evaluate(() => q.loadRadioState(DB).then((s) => s.pending));
+      assert.deepEqual([api.posts[0], pending], [{ views: { 1: 5 }, likes: [1] }, { views: { 1: 2, 2: 1 }, likes: [2] }]);
+      assert.deepEqual(await shown(page), { 1: [107, 11], 2: [201, 21] });
+      api.fault = null;
+      await other.evaluate(() => (window.clock = 60_000));
+      await run(other, "online");
+      assert.deepEqual([api.views.get(1), api.views.get(2), api.likes.get(1), api.likes.get(2), await queued(page)], [107, 201, 11, 21, 0]);
+    });
+
+    test("many tabs send every increment once, one request at a time", async (t) => {
       const { api, tab } = await profile(t);
       const pages = await Promise.all(Array.from({ length: 5 }, () => tab({ useWebLocks })));
       api.fault = () => new Promise((resolve) => setTimeout(resolve, 30));
@@ -179,9 +195,7 @@ for (const useWebLocks of [true, false]) {
         await run(page, "online");
       }));
       await run(pages[0], "online");
-      const sent = ids(api.posts);
-      assert.equal(new Set(sent).size, sent.length, "no event was sent twice");
-      assert.equal(api.mostActive, 1);
+      assert.deepEqual([api.mostActive, sum(Object.fromEntries(api.posts.map((p, i) => [i, sum(p.views)])))], [1, 115]);
       // Five tabs toggled the same favorite: on, off, on, off, on. That is one like.
       assert.deepEqual([api.views.get(1), api.views.get(2), api.likes.get(1), await queued(pages[0])], [169, 246, 11, 0]);
       for (const page of pages) assert.deepEqual(await shown(page), { 1: [169, 11], 2: [246, 20] });
@@ -189,7 +203,7 @@ for (const useWebLocks of [true, false]) {
   });
 }
 
-describe("the queue", { concurrency: 4 }, () => {
+describe("favorites and likes", { concurrency: 4 }, () => {
   test("favorites change locally, and one like is sent per station", async (t) => {
     const { api, tab } = await profile(t);
     const page = await tab();
@@ -197,63 +211,109 @@ describe("the queue", { concurrency: 4 }, () => {
     assert.deepEqual(lists, [[1], [], [1], [1, 2], [2], [2, 1]]);
     assert.equal(await queued(page), 2);
     await run(page);
-    await page.evaluate(async () => { await like(1); await like(1); });
+    await page.evaluate(async () => { for (let i = 0; i < 6; i++) await like(1); });
     await run(page, "online");
-    assert.deepEqual([api.likes.get(1), api.likes.get(2), api.posts.length], [11, 21, 1]);
-    const sent = api.posts[0].events;
-    assert.equal(new Set(sent.map((e) => e.installationId)).size, 1);
+    assert.deepEqual([api.likes.get(1), api.likes.get(2), api.posts], [11, 21, [{ views: {}, likes: [1, 2] }]]);
     assert.deepEqual(await page.evaluate(() => getPersonal("favoriteStations", DB)), [2, 1]);
   });
 
-  test("existing favorites are not reported, now or when they are added again", async (t) => {
+  test("existing favorites are not reported, now or later, and new ones are", async (t) => {
     const { api, tab } = await profile(t);
     const page = await tab();
     await page.evaluate(() => setPersonal("favoriteStations", [1], DB));
-    await run(page);
-    assert.equal(await queued(page), 0, "an update alone reports nothing");
-    // 1 was a favorite before the update. 2 was liked in V1, and removed since.
-    const lists = await page.evaluate(async () => [await like(1), await like(1), await like(2, { likedInV1: true })]);
+    // 1 was a V2 favorite before the update. 2 is in the V1 list and was removed in V2 since.
+    const slugs = { one: 1, two: 2, three: 3 };
+    assert.deepEqual(await page.evaluate((slugs) => favorites(["two"], slugs), slugs), [1], "a removed favorite does not come back");
+    const lists = await page.evaluate(async () => [await like(1), await like(1), await like(2)]);
     assert.deepEqual([lists, await queued(page)], [[[], [1], [1, 2]], 0]);
+    await page.evaluate(() => like(3));
+    assert.equal(await queued(page), 1, "a station that is new to the user is a like");
     await run(page, "online");
-    assert.deepEqual([api.posts.length, api.likes.get(1), api.likes.get(2)], [0, 10, 20]);
+    assert.deepEqual([api.posts, api.likes.get(1), api.likes.get(2)], [[{ views: {}, likes: [3] }], 10, 20]);
   });
 
-  test("without live radio a favorite records no like, and later counts as an existing one", async (t) => {
+  test("a V1 favorite that is unknown at first returns once, unless it was removed (audit F6)", async (t) => {
+    const { tab } = await profile(t);
+    const page = await tab();
+    const step = (v1, slugs) => page.evaluate(([v1, slugs]) => favorites(v1, slugs), [v1, slugs]);
+    const v1 = ["one", "hidden", "gone"];
+    assert.deepEqual(await step(v1, { one: 1 }), [1]);
+    assert.deepEqual(await step(v1, { one: 1 }), [1]);
+    assert.deepEqual(await step(v1, { one: 1, hidden: 2 }), [1, 2], "back with its station");
+    assert.deepEqual(await page.evaluate(() => like(2)), [1]);
+    assert.deepEqual(await step(v1, { one: 1, hidden: 2 }), [1], "removed by the user, so it stays removed");
+    assert.deepEqual(await page.evaluate(() => like(2)), [1, 2]);
+    assert.equal(await queued(page), 0, "V1 has reported these likes");
+    // Added by hand before its old address is known again.
+    await page.evaluate(() => like(3));
+    assert.deepEqual(await step(v1, { gone: 3 }), [1, 2, 3]);
+    assert.equal(await page.evaluate(() => getPersonal("radioV1Favorites", DB)), undefined);
+  });
+
+  test("a click before the first load keeps the V1 favorites and does what it showed", async (t) => {
+    const { tab } = await profile(t);
+    const page = await tab();
+    const lists = await page.evaluate(async () => {
+      const v1 = { v1Slugs: ["one", "two"], slugs: { one: 1, two: 2 } };
+      return [await like(1, v1), await like(1, v1)];
+    });
+    assert.deepEqual([lists, await queued(page)], [[[2, 1], [2]], 0]);
+  });
+
+  test("without live radio nothing is queued, and the favorite counts as an existing one later", async (t) => {
     const { tab } = await profile(t);
     const page = await tab();
     await page.evaluate(async () => { await like(1, { recordLike: false }); await like(1); await like(1); await like(2); });
-    assert.equal(await queued(page), 1);
+    assert.deepEqual(await page.evaluate(() => q.loadRadioState(DB).then((s) => s.pending)), { views: {}, likes: [2] });
   });
+});
 
-  test("a view that could be counted twice is dropped, everything else waits as long as it takes", async (t) => {
+describe("stored data", { concurrency: 4 }, () => {
+  test("the event records of earlier builds become increments, without the damaged ones (audit F3)", async (t) => {
     const { api, tab } = await profile(t);
     const page = await tab();
-    api.fault = ({ res }) => res.destroy();
-    await views(page, 1, 2);
-    await page.evaluate(() => like(1));
-    await run(page); // may have reached the server
-    await views(page, 2, 3); // never tried
-    await page.evaluate((ms) => (window.clock = ms), 151 * DAY);
-    api.fault = null;
-    await run(page, "online");
-    assert.deepEqual([api.views.get(1), api.likes.get(1), api.views.get(2), await queued(page)], [100, 11, 203, 0]);
+    await page.evaluate(async () => {
+      const put = (n, event) => setPersonal(`radioEvent:${String(n).padStart(15, "0")}:${event?.eventId}`, event, DB);
+      await put(1, { eventId: "bad", type: "view", stationId: 1, queuedAt: 1 }); // blocked everything behind it before
+      for (let n = 2; n < 53; n++) await put(n, { eventId: crypto.randomUUID(), type: "view", stationId: 1, queuedAt: n, attemptedAt: 5 });
+      await put(60, { eventId: crypto.randomUUID(), type: "view", stationId: 2, queuedAt: 60 });
+      await put(61, { eventId: crypto.randomUUID(), type: "like", stationId: 2, installationId: crypto.randomUUID(), queuedAt: 61 });
+      for (const [i, junk] of [null, 5, {}, { type: "view" }, { type: "view", stationId: "1" }, { type: "play", stationId: 1 }].entries()) await put(70 + i, junk);
+      await setPersonal("radioInstallationId", crypto.randomUUID(), DB);
+      await setPersonal("radioPending", { views: { 1: 3 }, likes: [] }, DB);
+    });
+    await run(page);
+    assert.deepEqual(api.posts, [{ views: { 1: 55, 2: 1 }, likes: [2] }]);
+    const left = await page.evaluate(async () => (await import("/lib/v2/db.ts")).getAllPersonal(DB));
+    assert.deepEqual(left, { radioPending: { views: {}, likes: [] } }, "no record and no identity is left");
   });
 
-  test("events sent while the browser knows it is offline stay untried", async (t) => {
-    const { api, context, tab } = await profile(t);
+  test("a damaged entry never blocks the valid ones", async (t) => {
+    const { api, tab } = await profile(t);
     const page = await tab();
-    await views(page, 1, 1);
-    await context.setOffline(true);
+    await page.evaluate(() => setPersonal("radioPending", { views: { 1: 2, x: 4, 2: -1, "-5": 3 }, likes: ["1", 2, null] }, DB));
     await run(page);
-    await page.evaluate((ms) => (window.clock = ms), 400 * DAY);
-    await context.setOffline(false);
+    assert.deepEqual([api.posts, await queued(page)], [[{ views: { 1: 2 }, likes: [2] }], 0]);
+    await page.evaluate(() => setPersonal("radioPending", "nonsense", DB));
+    await views(page, 1, 1);
     await run(page, "online");
-    assert.deepEqual([api.views.get(1), await queued(page)], [101, 0]);
+    assert.deepEqual([api.views.get(1), await queued(page)], [103, 0]);
+  });
+
+  test("more than one request can hold is sent in several, and nothing is stored per event", async (t) => {
+    const { api, tab } = await profile(t);
+    for (let id = 1; id <= 60; id++) { api.views.set(id, 0); api.likes.set(id, 0); }
+    const page = await tab();
+    await page.evaluate(() => setPersonal("radioPending", { views: { 1: 250, ...Object.fromEntries(Array.from({ length: 58 }, (_, i) => [i + 2, 1])) }, likes: [60] }, DB));
+    await views(page, 1, 1);
+    assert.equal(await page.evaluate(async () => Object.keys(await (await import("/lib/v2/db.ts")).getAllPersonal(DB)).length), 1);
+    await run(page);
+    assert.deepEqual([api.views.get(1), api.views.get(59), api.likes.get(60), await queued(page), api.posts.length], [251, 1, 1, 0, 3]);
   });
 });
 
 describe("failures", { concurrency: 4 }, () => {
-  test("an event that can never be counted leaves the queue without holding up the others", async (t) => {
+  test("an entry that can never be counted leaves the queue without holding up the others", async (t) => {
     const { api, tab } = await profile(t);
     const page = await tab();
     await views(page, 999, 1);
@@ -262,28 +322,42 @@ describe("failures", { concurrency: 4 }, () => {
     assert.deepEqual([api.views.get(1), await queued(page), api.posts.length], [102, 0, 1]);
   });
 
-  test("a refused batch is split until the bad event is found", async (t) => {
+  test("a refused request is split until the bad entry is found", async (t) => {
     const { api, tab } = await profile(t);
+    for (let id = 1; id <= 40; id++) { api.views.set(id, 0); api.likes.set(id, 0); }
     const page = await tab();
-    await views(page, 1, 20);
-    await views(page, 666, 1);
-    await views(page, 1, 40);
-    api.fault = ({ post, send }) => post?.events.some((e) => e.stationId === 666) && void send(400, { schema: 1, error: "invalid_batch" });
+    await page.evaluate(() => setPersonal("radioPending", { views: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [i + 1, 1])), likes: [1] }, DB));
+    api.fault = ({ post, send }) => post?.views[17] && void send(400, { schema: 1, error: "invalid_batch" });
     await run(page);
-    assert.deepEqual([api.views.get(1), await queued(page)], [160, 0]);
+    assert.deepEqual([sum(Object.fromEntries(api.views)), api.views.get(17), api.likes.get(1), await queued(page)], [39, 0, 1, 0]);
     assert.ok(api.posts.length < 12, `${api.posts.length} requests`);
   });
 
-  test("answers that do not come from the API never cost an event", async (t) => {
+  test("a lost answer keeps the increments, and the retry counts them again", async (t) => {
+    const { api, tab } = await profile(t);
+    const page = await tab();
+    await views(page, 1, 5);
+    api.fault = ({ res, post }) => post && (() => res.destroy()); // counted, then the connection breaks
+    await run(page);
+    assert.deepEqual([api.views.get(1), await queued(page)], [105, 5]);
+    // A later refusal (audit F2) changes nothing about that. The page shows what the server will have.
+    api.fault = ({ post, send }) => post && void send(429, { schema: 1, error: "rate_limited" }, { "Retry-After": "60" });
+    await run(page, "online");
+    assert.deepEqual(await shown(page), { 1: [110, 10], 2: [200, 20] });
+    api.fault = null;
+    await page.evaluate(() => (window.clock = 75_000));
+    await run(page, "online");
+    assert.deepEqual([api.views.get(1), await queued(page), await shown(page)], [110, 0, { 1: [110, 10], 2: [200, 20] }], "accepted: approximate counters");
+  });
+
+  test("answers that do not come from the API never cost a view", async (t) => {
     const { api, tab } = await profile(t);
     const page = await tab();
     await views(page, 1, 3);
     const answers = [
       [400, "<h1>Bad Request (400)</h1>"], [404, "Not found"], [403, "{}"], [413, "too large"], [500, "error"], [502, ""],
-      [200, "<!doctype html>"], [200, { schema: 1, results: [], stations: [] }],
-      [200, { schema: 1, results: [1, 2, 3].map(() => ({ eventId: "other", status: "accepted" })), stations: [] }],
-      [200, { schema: 1, results: [1, 2, 3].map(() => ({ eventId: "other", status: "later" })), stations: [] }],
-      [400, { schema: 1, error: "unsupported_schema" }],
+      [200, "<!doctype html>"], [200, "{}"], [200, { schema: 1, stations: [] }], [200, { schema: 2, stations: [], rejected: [] }],
+      [503, { schema: 1, error: "temporarily_unavailable" }],
     ];
     for (const [status, body] of answers) {
       api.fault = ({ post, send }) => post && void send(status, body);
@@ -349,7 +423,7 @@ describe("failures", { concurrency: 4 }, () => {
     assert.equal(api.views.get(1), 101);
   });
 
-  test("events that arrive during a delivery are sent by the same tab", async (t) => {
+  test("views recorded during a delivery are sent by the same tab", async (t) => {
     const { api, tab } = await profile(t);
     const page = await tab();
     api.fault = () => new Promise((resolve) => setTimeout(resolve, 200));
@@ -381,23 +455,34 @@ describe("failures", { concurrency: 4 }, () => {
   });
 });
 
+test("a tab that lost its lease during a request does not subtract what another tab already did", async (t) => {
+  const { tab } = await profile(t);
+  const page = await tab();
+  await views(page, 1, 2); // recorded after the other tab had sent and settled the same five views
+  const settled = (owner) => page.evaluate(async (owner) => {
+    await q.settleBatch(DB, { views: { 1: 5 }, likes: [] }, { schema: 1, stations: [], rejected: [] }, owner);
+    return (await q.loadRadioState(DB)).pending.views;
+  }, owner);
+  assert.deepEqual(await settled("frozen-tab"), { 1: 2 }, "the lease is gone");
+  await page.evaluate(() => setMeta("radioSyncLease", { ownerId: "other-tab" }, DB));
+  assert.deepEqual(await settled("frozen-tab"), { 1: 2 }, "the lease has another owner");
+  assert.deepEqual(await settled("other-tab"), {});
+});
+
 describe("the live catalog", { concurrency: 4 }, () => {
-  test("a catalog that already counts unconfirmed events is not added to them", async (t) => {
+  test("disabling every station empties the list, and one that returns is shown again (audit F5)", async (t) => {
     const { api, tab } = await profile(t);
     const page = await tab();
-    await views(page, 1, 5);
-    api.views.set(2, 260);
-    // Counted, but answered with an error of a proxy. The catalog still loads and includes the five views.
-    api.fault = ({ post, send }) => post && (() => send(502, "bad gateway"));
     await run(page);
-    assert.deepEqual([api.gets.length, api.views.get(1)], [1, 105]);
-    assert.deepEqual(await shown(page), { 1: [105, 10], 2: [260, 20] });
-    api.fault = null;
-    api.views.set(1, 130); // others opened it as well
-    await run(page, "online");
-    assert.deepEqual(await shown(page), { 1: [130, 10], 2: [260, 20] });
-    await views(page, 1, 1);
-    assert.deepEqual(await shown(page), { 1: [131, 10], 2: [260, 20] });
+    const saved = new Map(api.views);
+    api.views.clear();
+    api.version += 1;
+    await run(page, "lookup");
+    assert.deepEqual(await shown(page), {});
+    api.views.set(2, saved.get(2));
+    api.version += 1;
+    await run(page, "lookup");
+    assert.deepEqual(await shown(page), { 2: [200, 20] });
   });
 
   test("refreshes are conditional and an unchanged catalog is kept", async (t) => {
@@ -428,7 +513,7 @@ describe("the live catalog", { concurrency: 4 }, () => {
     const good = { 1: [555, 10], 2: [200, 20] };
     const broken = (change) => { const data = api.catalog(); change(data); return data; };
     for (const [status, body] of [
-      [200, "<!doctype html>"], [200, ""], [200, broken((c) => (c.stations = []))], [200, broken((c) => (c.schema = 2))],
+      [200, "<!doctype html>"], [200, ""], [200, broken((c) => delete c.stations)], [200, broken((c) => (c.schema = 2))],
       [200, broken((c) => (c.stations[1].viewsCount = -1))], [200, broken((c) => (c.stations[0].streamUrl = "http://a.test"))],
       [200, " ".repeat(4 * 1024 * 1024 + 1)], [500, "x"], [404, "x"], [304, ""],
     ]) {

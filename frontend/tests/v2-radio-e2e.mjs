@@ -9,7 +9,7 @@
  *   FATHAKER_PYTHON=/path/to/python npm run test:radio-e2e
  *
  * Uses a new SQLite file. For PostgreSQL also set DATABASE_URL and FATHAKER_DISPOSABLE_PG_TARGET to an
- * empty throwaway server; the seed step refuses any other (backend/quran_core/safety.py).
+ * empty throwaway server. Every Django process refuses any other (support/pinned_django.py).
  */
 
 import assert from "node:assert/strict";
@@ -26,6 +26,7 @@ import { buildSyntheticRepo, makeEd25519Key } from "./support/synthetic-release.
 const PYTHON = process.env.FATHAKER_PYTHON;
 assert.ok(PYTHON, "Set FATHAKER_PYTHON to a Python with backend/requirements.txt installed.");
 const BACKEND = path.resolve(import.meta.dirname, "../../backend");
+const SUPPORT = path.resolve(import.meta.dirname, "support");
 const TONE = fs.readFileSync(path.resolve(import.meta.dirname, "../static/tone.wav"));
 const SHOTS = process.env.SCREENSHOT_DIR;
 
@@ -33,25 +34,31 @@ const freePort = () => new Promise((resolve) => {
   const probe = net.createServer().listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
 });
 
+const djangoEnv = (extra) => ({
+  ...process.env, DEBUG: "0", DEBLOYED: "0", K_SERVICE: "", SECRETKEY: "local-only-e2e-key-with-at-least-fifty-characters-00000",
+  ALLOWEDHOSTS: "localhost;127.0.0.1", PYTHONDONTWRITEBYTECODE: "1",
+  RADIO_CATALOG_RATE: "10000/min", // these tests read the counters far more often than a visitor
+  ...extra,
+});
+const manage = (env, ...args) => run(PYTHON, [path.join(SUPPORT, "pinned_django.py"), ...args], { cwd: BACKEND, env });
+const GUNICORN = ["-m", "gunicorn", "--pythonpath", SUPPORT, "pinned_django:application"];
+
 /** One Django with its own database. Several of them must not share a PostgreSQL database. */
 async function startDjango(dir, port, origins) {
-  const env = {
-    ...process.env, DEBUG: "0", DEBLOYED: "0", K_SERVICE: "", SECRETKEY: "local-only-e2e-key-with-at-least-fifty-characters-00000",
-    ALLOWEDHOSTS: "localhost;127.0.0.1", PYTHONDONTWRITEBYTECODE: "1", RADIO_API_ALLOWED_ORIGINS: origins,
-    DATABASE_URL: process.env.DATABASE_URL ?? "", SQLITE_PATH: path.join(dir, "e2e.sqlite3"),
-  };
-  const manage = async (...args) => {
-    const result = await run(PYTHON, ["manage.py", ...args], { cwd: BACKEND, env });
+  const env = djangoEnv({
+    RADIO_API_ALLOWED_ORIGINS: origins, DATABASE_URL: process.env.DATABASE_URL ?? "", SQLITE_PATH: path.join(dir, "e2e.sqlite3"),
+  });
+  const command = async (...args) => {
+    const result = await manage(env, ...args);
     assert.equal(result.status, 0, result.stderr.slice(-2000));
     return result.stdout.trim();
   };
-  const shell = (code) => manage("shell", "-v", "0", "-c", code);
-  if (env.DATABASE_URL) await shell("from quran_core.safety import pin_disposable_pg_connection as pin; pin()");
-  await manage("migrate", "--noinput", "-v", "0");
+  const shell = (code) => command("shell", "-v", "0", "-c", code);
+  await command("migrate", "--noinput", "-v", "0");
   let child;
   const api = `http://127.0.0.1:${port}/radio/api/`;
   const start = async () => {
-    child = spawn(PYTHON, ["-m", "gunicorn", "fathaker.wsgi:application", "--workers", "1", "--threads", "4", "--bind", `127.0.0.1:${port}`, "--log-level", "error"], { cwd: BACKEND, env, stdio: "inherit" });
+    child = spawn(PYTHON, [...GUNICORN, "--workers", "1", "--threads", "4", "--bind", `127.0.0.1:${port}`, "--log-level", "error"], { cwd: BACKEND, env, stdio: "inherit" });
     for (const end = Date.now() + 20_000; ; await new Promise((r) => setTimeout(r, 100))) {
       if (await fetch(`${api}catalog/`).then((r) => r.ok, () => false)) return;
       assert.ok(Date.now() < end, "Django did not start");
@@ -91,7 +98,7 @@ before(async () => {
   });
   repoDir = repo.repoDir;
   for (const name of ["same-origin", "cross-origin"]) ports[name] = { site: await freePort(), api: await freePort() };
-  ports.off = { site: await freePort() };
+  ports.off = { site: ports["same-origin"].site }; // the same website after an update, and so the same storage
   await Promise.all(
     ["same-origin", "cross-origin", "off"].map(async (name) => {
       sites[name] = path.join(tmp, "sites", name);
@@ -116,24 +123,25 @@ after(async () => {
 /** The static host of the website. With one origin it forwards /radio/api/ to Django, as Hosting would. */
 async function serveSite(name) {
   const { site, api } = ports[name];
+  assert.ok(!(await fetch(`http://127.0.0.1:${site}/`).catch(() => null)), "the port is still in use");
   const script = path.resolve(import.meta.dirname, "../scripts/serve-v2-product.mjs");
   const child = spawn(process.execPath, [script, sites[name], repoDir, String(site), ...(name === "same-origin" ? [`http://127.0.0.1:${api}`] : [])], { stdio: ["ignore", "ignore", "inherit"] });
   for (const end = Date.now() + 10_000; !(await fetch(`http://127.0.0.1:${site}/`).then((r) => r.ok, () => false)); await new Promise((r) => setTimeout(r, 50))) {
     assert.ok(Date.now() < end, "the site did not start");
   }
-  return () => child.kill();
+  return () => new Promise((resolve) => { child.once("exit", resolve); child.kill(); });
 }
 
 /** A browser that can be closed and started again with the same storage. */
-async function openApp(name, profileName) {
+async function openApp(name, profileName, { prepare } = {}) {
   const base = `http://127.0.0.1:${ports[name].site}`;
-  const api = name !== "cross-origin" ? `${base}/radio/api/` : djangos[name].api;
   const app = { base, posts: [], errors: [] };
   app.start = async ({ offline = false, at = "/radio/" } = {}) => {
     app.context = await chromium.launchPersistentContext(path.join(tmp, `profile-${name}-${profileName}`), { headless: true, locale: "ar", viewport: { width: 390, height: 844 } });
     await app.context.route(/^https:\/\/stream\.test\//, (route) => route.fulfill({ body: TONE, contentType: "audio/wav" }));
-    app.context.on("request", (r) => r.method() === "POST" && r.url() === `${api}events/` && app.posts.push(r.postData()));
+    app.context.on("request", (r) => r.method() === "POST" && r.url().endsWith("/radio/api/events/") && app.posts.push(r.postData()));
     await app.context.setOffline(offline);
+    if (prepare) await app.context.addInitScript(prepare);
     app.page = await app.context.newPage();
     app.page.setDefaultTimeout(10_000);
     app.page.on("pageerror", (err) => app.errors.push(err.message));
@@ -146,6 +154,8 @@ async function openApp(name, profileName) {
   app.hook = (method, ...args) => app.page.evaluate(([m, a]) => window.__FATHAKER_V2_PRODUCT__[m](...a), [method, args]);
   app.queued = async () => (await app.hook("getRadioState")).queued;
   app.stats = async () => (await app.page.locator(".detail-stats .stat-item").allTextContents()).map((text) => Number(text.replace(/\D/g, "")));
+  app.goto = (slug) => app.page.goto(`${base}/radio/${encodeURIComponent(slug)}/`);
+  app.titles = () => app.page.locator("a.station-title").allTextContents();
   app.open = async (title) => {
     await app.page.locator("a.station-title", { hasText: title }).click();
     await app.page.locator("h1.detail-title", { hasText: title }).waitFor();
@@ -177,7 +187,7 @@ for (const name of ["same-origin", "cross-origin"]) {
     let stopSite, app, django, batch;
     before(async () => {
       django = djangos[name];
-      if (process.env.DATABASE_URL) await django.shell("from radio.models import *; Radio.objects.all().delete(); RadioViewReceipt.objects.all().delete()");
+      if (process.env.DATABASE_URL) await django.shell("from radio.models import Radio; Radio.objects.all().delete()");
       await django.shell(SEED);
       await django.start();
       stopSite = await serveSite(name);
@@ -185,7 +195,7 @@ for (const name of ["same-origin", "cross-origin"]) {
     });
     after(async () => {
       await app?.close();
-      stopSite?.();
+      await stopSite?.();
     });
 
     test("five offline openings and a changed mind become exactly +5 views and +1 like", async () => {
@@ -239,16 +249,18 @@ for (const name of ["same-origin", "cross-origin"]) {
       await eventually(app.queued, 0);
       assert.equal(app.posts.length, 1);
       batch = app.posts[0];
-      assert.equal(JSON.parse(batch).events.length, 6);
+      assert.deepEqual(JSON.parse(batch), { views: { 1: 5 }, likes: [1] }, "increments, with no ID of an event or a device");
       assert.deepEqual((await app.hook("getRadioState")).counters[1], { views: 5492, likes: 46 });
     });
 
-    test("replaying the batch adds nothing, and another client sees the server's counters", async () => {
-      for (let i = 0; i < 3; i++) {
-        const response = await fetch(`${django.api}events/`, { method: "POST", headers: { "Content-Type": "application/json" }, body: batch });
-        assert.deepEqual([response.status, new Set((await response.json()).results.map((r) => r.status))], [200, new Set(["duplicate"])]);
+    test("changing the favorite again adds no like, and another client sees the server's counters", async () => {
+      const heart = app.page.locator(".card-like-btn").first();
+      for (const pressed of ["false", "true", "false", "true"]) {
+        await heart.click();
+        await app.page.locator(`.card-like-btn[aria-pressed="${pressed}"]`).first().waitFor();
       }
-      assert.deepEqual(await django.counters(1), [5492, 46]);
+      await app.hook("syncRadio", "online");
+      assert.deepEqual([await app.queued(), await django.counters(1)], [0, [5492, 46]]);
       const other = await openApp(name, "second");
       try {
         await eventually(async () => (await other.hook("getRadioState")).counters[1], { views: 5492, likes: 46 });
@@ -256,8 +268,8 @@ for (const name of ["same-origin", "cross-origin"]) {
         await other.open("إذاعة القرآن");
         await eventually(other.stats, [5493, 46]);
         await other.page.locator(".detail-like-btn").click();
-        await eventually(() => django.counters(1), [5493, 47], "another installation adds its own like");
-        assert.deepEqual(await other.stats(), [5493, 47], "delivered events are not shown twice");
+        await eventually(() => django.counters(1), [5493, 47], "another device adds its own like");
+        await eventually(other.stats, [5493, 47], "delivered increments are not shown twice");
         assert.deepEqual(other.errors, []);
       } finally {
         await other.close();
@@ -265,6 +277,19 @@ for (const name of ["same-origin", "cross-origin"]) {
       // The first client still shows what it knew, then refreshes.
       await app.hook("syncRadio", "lookup");
       assert.deepEqual((await app.hook("getRadioState")).counters[1], { views: 5493, likes: 47 });
+    });
+
+    test("the server counts a repeated request again, and keeps no row for it", async () => {
+      const rows = () => django.shell("from django.apps import apps; print(sorted((m._meta.db_table, m.objects.count()) for m in apps.get_models()))");
+      const before = await rows();
+      for (let i = 0; i < 3; i++) {
+        const response = await fetch(`${django.api}events/`, { method: "POST", headers: { "Content-Type": "application/json" }, body: batch });
+        assert.equal(response.status, 200);
+      }
+      assert.deepEqual(await django.counters(1), [5508, 50]);
+      assert.equal(await rows(), before);
+      await django.shell("from radio.models import Radio; Radio.objects.filter(id=1).update(views_count=5493, likes_count=47)");
+      await app.hook("syncRadio", "lookup");
     });
 
     test("added, changed and disabled stations appear without a new build, also offline", async () => {
@@ -324,6 +349,87 @@ Radio.objects.filter(id=2).update(is_active=False)`);
       assert.deepEqual(app.errors, []);
     });
 
+    test("an address that now belongs to another station credits the station that is shown (audit F4)", async () => {
+      // The built page of station 1 names its ID. Its address goes to station 30, and 1 gets a new one.
+      await django.shell(`
+from radio.models import Radio
+Radio.objects.filter(id=1).update(slug='عنوان-جديد')
+Radio.objects.filter(id=30).update(slug='إذاعة-القرآن')`);
+      const [one, thirty] = [await django.counters(1), await django.counters(30)];
+      const heading = app.page.locator("h1.detail-title");
+      // This page was opened for station 1. A refresh behind it must not turn it into station 30.
+      await app.goto("إذاعة-القرآن");
+      await heading.filter({ hasText: "إذاعة القرآن الكريم" }).waitFor();
+      await eventually(() => django.counters(1), [one[0] + 1, one[1]]);
+      await app.hook("syncRadio", "lookup");
+      await eventually(async () => (await app.hook("getRadioState")).catalog.data.stations.find((s) => s.id === 30).slug, "إذاعة-القرآن");
+      assert.equal(await heading.textContent(), "إذاعة القرآن الكريم");
+      assert.deepEqual([await django.counters(1), await django.counters(30)], [[one[0] + 1, one[1]], thirty]);
+      // The next visits are about the new owner of the address, by reload and through the history.
+      await app.page.reload();
+      await heading.filter({ hasText: "إذاعة جديدة" }).waitFor();
+      await app.page.locator(".back-link").click();
+      await app.page.locator("a.station-title").first().waitFor();
+      await app.page.goBack();
+      await heading.filter({ hasText: "إذاعة جديدة" }).waitFor();
+      await eventually(() => django.counters(30), [thirty[0] + 2, thirty[1]]);
+      await app.goto("عنوان-جديد");
+      await heading.filter({ hasText: "إذاعة القرآن الكريم" }).waitFor();
+      await eventually(() => django.counters(1), [one[0] + 2, one[1]]);
+      assert.deepEqual(await django.counters(30), [thirty[0] + 2, thirty[1]]);
+    });
+
+    test("the page of a disabled station counts nothing, and a station that returns keeps its favorite", async () => {
+      const total = () => django.shell("from radio.models import Radio; print(*Radio.objects.order_by('id').values_list('views_count', flat=True))");
+      const before = await total();
+      await app.context.setOffline(true); // the address is built, the station is disabled, the server cannot help
+      await app.goto("إذاعة-ثانية");
+      await app.page.getByText("هذه الإذاعة غير متاحة الآن").waitFor();
+      assert.equal(await app.queued(), 0);
+      await app.context.setOffline(false);
+      await app.hook("syncRadio", "online");
+      assert.equal(await total(), before);
+
+      // A V1 user whose favorite is disabled during the first visit (audit F6).
+      const guest = await openApp(name, "v1-user", { prepare: () => localStorage.setItem("fathaker_liked_radios", JSON.stringify(["إذاعة-ثانية"])) });
+      try {
+        await eventually(async () => (await guest.titles()).length, 2);
+        await django.shell("from radio.models import Radio; Radio.objects.filter(id=2).update(is_active=True)");
+        await guest.hook("syncRadio", "lookup");
+        await guest.page.locator(".station-card", { hasText: "إذاعة ثانية" }).locator(".card-like-btn.liked").waitFor();
+        assert.deepEqual([(await guest.hook("getPersonal")).favoriteStations, await guest.queued()], [[2], 0]);
+      } finally {
+        await guest.close();
+      }
+    });
+
+    test("all stations can be disabled and enabled again (audit F5)", async () => {
+      await django.shell("from radio.models import Radio; Radio.objects.update(is_active=False)");
+      await app.page.goto(`${app.base}/radio/`);
+      await app.ready();
+      await app.hook("syncRadio", "lookup");
+      await eventually(app.titles, []);
+      await django.shell("from radio.models import Radio; Radio.objects.update(is_active=True)");
+      await app.hook("syncRadio", "lookup");
+      await eventually(async () => (await app.titles()).length, 3);
+    });
+
+    test("a station with the address 'api' opens online and offline, and the API still works (audit F8)", async () => {
+      await django.shell("from radio.models import Radio; Radio.objects.create(id=40, name='محطة الواجهة', slug='api', rank=4, stream_url='https://stream.test/40')");
+      const guest = await openApp(name, "api-slug");
+      try {
+        for (const offline of [false, true]) {
+          await guest.context.setOffline(offline);
+          await guest.goto("api");
+          await guest.page.locator("h1.detail-title", { hasText: "محطة الواجهة" }).waitFor();
+        }
+        await guest.context.setOffline(false);
+        await eventually(() => django.counters(40), [2, 0]);
+      } finally {
+        await guest.close();
+      }
+    });
+
     test("live answers are never stored by the service worker", async () => {
       const cached = await app.page.evaluate(async () => {
         const urls = [];
@@ -332,14 +438,18 @@ Radio.objects.filter(id=2).update(is_active=False)`);
       });
       assert.ok(cached.includes("/station-shell.html"));
       assert.deepEqual(cached.filter((url) => url.includes("/api/")), []);
+      assert.deepEqual(app.errors, []);
     });
   });
 }
-test("a build without live radio works as before: nothing is recorded or requested", async () => {
-  const stopSite = await serveSite("off");
-  const app = await openApp("off", "first");
+});
+
+/** The website was updated to a build without live radio, on the same origin and with the same storage. */
+test("a build without live radio shows the signed stations and leaves stored live data alone (audit F7)", async () => {
+  const requests = [];
+  let stopSite = await serveSite("off");
+  const app = await openApp("off", "fresh");
   try {
-    const requests = [];
     app.context.on("request", (r) => r.url().includes("/radio/api/") && requests.push(r.url()));
     await app.open("إذاعة القرآن");
     await app.page.locator(".detail-like-btn").click();
@@ -348,9 +458,62 @@ test("a build without live radio works as before: nothing is recorded or request
     await app.page.goto(`${app.base}/radio/unknown/`);
     await app.page.getByText("هذه الإذاعة غير متاحة الآن").waitFor();
     assert.deepEqual([requests, app.errors], [[], []]);
+
+    // Live data and undelivered increments of an earlier build, as that build stored them.
+    await app.page.evaluate(async (stored) => {
+      const { name } = (await indexedDB.databases()).find((d) => d.name.startsWith("fathaker"));
+      const db = await new Promise((resolve) => { const r = indexedDB.open(name); r.onsuccess = () => resolve(r.result); });
+      const tx = db.transaction(["personal", "meta"], "readwrite");
+      tx.objectStore("personal").put({ views: { 1: 4, 30: 2 }, likes: [30] }, "radioPending");
+      tx.objectStore("meta").put(stored, "radioLiveCatalog");
+      await new Promise((resolve) => (tx.oncomplete = resolve));
+      db.close();
+    }, { checkedAt: Date.now(), data: { schema: 1, revision: "0".repeat(32), tags: [], stations: [{ id: 30, name: "Renamed", slug: "renamed", description: "", streamUrl: null, image: null, thumbUrl: null, artworkUrl: null, rank: 1, viewsCount: 1, likesCount: 0, tagIds: [] }] } });
+    await app.page.goto(`${app.base}/radio/`);
+    await app.ready();
+    await eventually(app.titles, ["إذاعة القرآن", "إذاعة ثانية"]);
+    await app.open("إذاعة القرآن");
+    assert.deepEqual([await app.stats(), requests], [[5400, 44], []]);
+    await stopSite();
+
+    // Live radio is turned on again: what was waiting is delivered, without anything from the time between.
+    const django = djangos["same-origin"];
+    const [one, thirty] = [await django.counters(1), await django.counters(30)];
+    app.posts.length = 0;
+    stopSite = await serveSite("same-origin");
+    await app.page.evaluate(async () => { for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); for (const key of await caches.keys()) if (!key.endsWith("-assets")) await caches.delete(key); });
+    await app.page.goto(`${app.base}/radio/`);
+    await app.ready();
+    await eventually(() => django.counters(30), [thirty[0] + 2, thirty[1] + 1]);
+    assert.deepEqual(await django.counters(1), [one[0] + 4, one[1]]);
+    assert.deepEqual(app.posts.map((body) => JSON.parse(body)), [{ views: { 1: 4, 30: 2 }, likes: [30] }]);
+    await app.hook("syncRadio", "lookup");
+    await eventually(async () => (await app.titles()).length, 4);
+    assert.deepEqual((await app.hook("getPersonal")).favoriteStations, [1]);
   } finally {
     await app.close();
-    stopSite();
+    await stopSite();
   }
 });
+
+/** Opens no connection: nothing listens in this directory. */
+test("every Django process pins the declared database target itself (audit F9)", async (t) => {
+  const real = fs.mkdtempSync(path.join(fs.realpathSync("/tmp"), "fathaker-pin-"));
+  const alias = `${real}-alias`;
+  fs.symlinkSync(real, alias);
+  t.after(() => { fs.unlinkSync(alias); fs.rmdirSync(real); });
+  const env = (host, declared) => djangoEnv({
+    DATABASE_URL: `postgresql://u:pw@/pin_test?host=${encodeURIComponent(host)}&port=55999`, FATHAKER_DISPOSABLE_PG_TARGET: declared,
+  });
+  const show = "from django.db import connection as c; p = c.get_connection_params(); print(p['host'], p['port'], c.connection)";
+  const viaGunicorn = (e) => run(PYTHON, ["-c", `import sys; sys.path.insert(0, ${JSON.stringify(SUPPORT)}); import pinned_django; ${show}`], { cwd: BACKEND, env: e });
+  const declared = `${real}:55999`;
+  for (const [label, start] of [["command", (e) => manage(e, "shell", "-v", "0", "-c", show)], ["server", viaGunicorn]]) {
+    const good = await start(env(alias, declared));
+    assert.equal(good.stdout.trim(), `${real} 55999 None`, `${label}: ${good.stderr.slice(-1500)}`);
+    for (const other of ["", "127.0.0.1:55999"]) {
+      const refused = await start(env(alias, other));
+      assert.ok(refused.status !== 0 && /UnsafeDatabaseTargetError/.test(refused.stderr), `${label} '${other}': ${refused.stderr.slice(-500)}`);
+    }
+  }
 });
