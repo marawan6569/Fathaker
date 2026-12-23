@@ -141,6 +141,7 @@ for (const [name, bytes] of entries) {
   offset += local.reduce((sum, part) => sum + part.length, 0);
 }
 const index = Buffer.concat(directory);
+if (tamper === "damage") index[0] = 0;
 const end = Buffer.alloc(22);
 end.write("PK\\x05\\x06", 0, "latin1");
 end.writeUInt16LE(entries.size, 8);
@@ -149,7 +150,7 @@ end.writeUInt32LE(index.length, 12);
 end.writeUInt32LE(offset, 16);
 const out = path.join(stage, "android/app/build/outputs/apk/debug");
 fs.mkdirSync(out, { recursive: true });
-fs.writeFileSync(path.join(out, "app-debug.apk"), Buffer.concat([...locals, index, end]));
+fs.writeFileSync(path.join(out, "app-debug.apk"), Buffer.concat([...locals, index, ...(tamper === "truncate" ? [] : [end])]));
 `;
 
 /**

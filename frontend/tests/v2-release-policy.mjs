@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Phase 6E.0B-R1: publication eligibility (H6.3) and direct manifests (H6.4) in the packaging verifier.
+ * Phase 6E.0B-R1: one consistent release (H6.2), publication eligibility (H6.3) and direct manifests
+ * (H6.4) in the packaging verifier.
  *
  * Every rejection is asserted by its exact code and by the detail that names the culprit, and has a
  * valid twin that differs in one respect only. Fixtures are neutral synthetic releases signed with
@@ -8,10 +9,12 @@
  */
 
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { after, before, describe, test } from "node:test";
 
 import { PUBLICATION_POLICY } from "../scripts/v2-publication-policy.mjs";
-import { verifyV2BundleForPackaging } from "../scripts/verify-v2-bundle.mjs";
+import { verifyStagedContentDirectory, verifyV2BundleForPackaging } from "../scripts/verify-v2-bundle.mjs";
 import { createDisposableDir, removeDisposableDir } from "./support/disposable-dir.mjs";
 import {
   approvedMutashabihat,
@@ -26,6 +29,55 @@ before(() => {
   tmp = createDisposableDir("fathaker-r1-");
 });
 after(() => removeDisposableDir(tmp));
+
+describe("H6.2 every file belongs to the one selected release", () => {
+  const extraAsset = (rel = "assets/extra.bin") => ({
+    extraOptionalPack: { id: "extra", kind: "cache-assets", mediaType: "application/octet-stream", path: rel, distributionEligible: true },
+  });
+
+  test("valid twins: an extra binary asset and a declared sidecar", async () => {
+    await verifySynthetic(buildSyntheticRepo(tmp, extraAsset()));
+    await verifySynthetic(buildSyntheticRepo(tmp, { withGzipSidecar: true }));
+  });
+
+  for (const [label, options, code, detail] of [
+    ["two different files declared at one path", { ...extraAsset(), manifestMutator: (m) => { m.packs.at(-1).artifacts[0].path = m.packs.find((pack) => pack.id === "font-assets").artifacts[0].path; } }, "CONFLICTING_ARTIFACT_PATH", /'assets\/syn-font-/],
+    ["restricted asset name", extraAsset("assets/qcf-page.bin"), "UNSAFE_ARTIFACT_PATH", /'assets\/qcf-page\.bin' in pack 'extra'/],
+    ["restricted channel name", { channelName: "qcf" }, "EXCLUDED_ASSET", /'channels\/qcf\.json'/],
+    ["script pack that holds another script", { packMutator: (packs) => { packs["quran-script-qpc-hafs"].packId = "quran-script-digital-khatt-v2"; } }, "PACK_ID_MISMATCH", /'quran-script-qpc-hafs' .*'quran-script-digital-khatt-v2'/],
+    ["sidecar that the manifest does not declare", { manifestMutator: (m, dir) => fs.writeFileSync(path.join(dir, `${m.packs[0].artifacts[0].path}.gz`), "x") }, "UNDECLARED_SIDECAR", /'packs\/quran-core\..*\.gz'/],
+  ]) {
+    test(`rejects: ${label}`, () => rejects(verifySynthetic(buildSyntheticRepo(tmp, options)), code, detail, label));
+  }
+
+  test("rejects: a channel that is not JSON, and a missing repository", async () => {
+    const fx = buildSyntheticRepo(tmp);
+    await verifySynthetic(fx);
+    await rejects(verifySynthetic({ ...fx, repoDir: path.join(tmp, "absent") }), "MISSING_REPO_DIR", /\/absent'/);
+    fs.writeFileSync(path.join(fx.repoDir, fx.channelRel), "{");
+    await rejects(verifySynthetic(fx), "INVALID_JSON", /channel pointer \(public\.json\)/);
+  });
+
+  test("a staged directory holds one channel, or one release without a channel", async () => {
+    const staged = (change = () => {}) => {
+      const fx = buildSyntheticRepo(tmp);
+      return verifyStagedContentDirectory(change(fx.repoDir) ?? fx.repoDir, {
+        clientMode: "production",
+        overrideTrustRoots: fx.trustRoots,
+        syntheticPackagingTest: true,
+      });
+    };
+    const without = (...names) => (dir) => {
+      for (const name of names) fs.renameSync(path.join(dir, name), path.join(tmp, `${path.basename(dir)}-${name}`));
+    };
+    assert.equal((await staged()).entryType, "channel");
+    assert.equal((await staged(without("channels"))).entryType, "manifest");
+    await rejects(staged((dir) => fs.copyFileSync(path.join(dir, "channels/public.json"), path.join(dir, "channels/other.json"))), "AMBIGUOUS_CHANNEL_INVENTORY", /found 2/);
+    await rejects(staged((dir) => { without("channels")(dir); fs.mkdirSync(path.join(dir, "releases/other")); }), "AMBIGUOUS_RELEASE_INVENTORY", /found 2/);
+    await rejects(staged(without("channels", "releases")), "MISSING_ENTRY_POINT", /neither channels\/ nor releases\//);
+    await rejects(staged((dir) => path.join(dir, "absent")), "MISSING_STAGED_DIR", /\/absent'/);
+  });
+});
 
 describe("H6.3 publication eligibility comes from the records", () => {
   const resource = (index, change) => ({ attributionMutator: (pack) => change(pack.resources[index]) });
@@ -81,6 +133,7 @@ describe("H6.3 publication eligibility comes from the records", () => {
     ["quarantined entries in a public dataset", approvedThen((pack) => { pack.quarantined = [[1, 9, 1, 1, "blocked", "exact", false, []]]; }), "CONTRADICTORY_MUTASHABIHAT_PACK", /1 quarantined/],
     ["manifest status that differs from the dataset", { ...phrases(), manifestMutator: (m) => { m.mutashabihatStatus = "empty_pending_scholarly_approval"; } }, "MUTASHABIHAT_STATUS_MISMATCH", /'approved_complete'/],
     ["private visibility in a public release", approvedThen((pack) => { pack.visibility = "private_preview"; }), "INELIGIBLE_MUTASHABIHAT_PACK", /visibility='private_preview'/],
+    ["artifact that cites no source at all", { manifestMutator: (m) => { mutashabihatPack(m).artifacts[0].attributionRefs = []; } }, "PRIVATE_MANIFEST_REJECTED", /pack 'mutashabihat' with empty attributionRefs/],
     ["approved phrases that cite no Mutashabihat source", { ...phrases(), manifestMutator: (m) => { mutashabihatPack(m).artifacts[0].attributionRefs = ["synthetic-first-party"]; } }, "MISSING_MUTASHABIHAT_PROVENANCE", /mutashabihat source/],
 
     // Pack identity and kind.

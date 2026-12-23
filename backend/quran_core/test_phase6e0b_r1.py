@@ -4,8 +4,8 @@
   observed from outside: a loopback listener counts who connects to it.
 - The CI workflow provisions a server that the strict guard accepts.
 - `shared/contracts/v2/publication-policy.json`, which the build-time verifier follows, agrees with
-  the models and with what the real publisher writes. Where the pinned Node version is installed,
-  the verifier also runs on that release.
+  the models and with what the real publisher writes. The verifier also runs on that release. This
+  needs the pinned Node version: without it the test is skipped, except in CI, where it fails.
 """
 
 from __future__ import annotations
@@ -18,7 +18,6 @@ import socket
 import subprocess
 import sys
 import threading
-import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -281,12 +280,18 @@ class PublicationPolicyAgreementTests(TestCase):
                 self.assertEqual(occurrence[6], POLICY["approvedReviewStatus"])
                 self.assertIn(occurrence[7], POLICY["approvedProvenanceSources"])
 
-    @unittest.skipUnless(_pinned_node(), "Needs the pinned Node version and npm ci in frontend/")
     def test_build_time_verifier_agrees_with_the_publisher(self):
+        node = _pinned_node()
+        if node is None:
+            reason = "Needs the pinned Node version and npm ci in frontend/"
+            if os.environ.get("CI"):
+                self.fail(reason)  # the workflow provides both, so a skip there would hide a lost check
+            self.skipTest(reason)
+
         def verify(repo, entry, mode):
             roots = [key.to_trust_root().to_dict() for key in (self.prod_test_key, self.dev_test_key)]
             result = subprocess.run(
-                [_pinned_node(), str(FRONTEND / "scripts/verify-v2-bundle.mjs"), str(repo), entry, mode],
+                [node, str(FRONTEND / "scripts/verify-v2-bundle.mjs"), str(repo), entry, mode],
                 env=_clean_environment(
                     FATHAKER_SYNTHETIC_PACKAGING_TEST="1",
                     FATHAKER_SYNTHETIC_TEST_TRUST_ROOTS_JSON=json.dumps(roots),

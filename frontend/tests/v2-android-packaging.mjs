@@ -175,7 +175,7 @@ describe("H6.2 and H6.6: finished sites and Android packaging", { concurrency: 4
       ["NO_BUNDLED_CONTENT", /FATHAKER_ALLOW_REMOTE_CONTENT=1/, shellSite, {}],
       ["UNEXPECTED_CONTENT_IN_SHELL", /content-v2/, copyOf(shellSite, (dir) => fs.mkdirSync(path.join(dir, "content-v2"))), { FATHAKER_ALLOW_REMOTE_CONTENT: "1" }],
       ["UNEXPECTED_UNLISTED_FILE", /packs\/sentinel\.json/, copyOf(privateSite, (dir) => fs.writeFileSync(path.join(dir, "content-v2/packs/sentinel.json"), "{}")), synthetic()],
-      ["LENGTH_MISMATCH", /./, copyOf(privateSite, corruptPack), synthetic()],
+      ["LENGTH_MISMATCH", /Artifact 'packs\/.+' byte length mismatch/, copyOf(privateSite, corruptPack), synthetic()],
       ["MISSING_SITE", /index\.html/, copyOf(privateSite, (dir) => fs.rmSync(path.join(dir, "index.html"))), synthetic()],
     ]) {
       const result = await packageAndroid(frontend, tmp, site, env);
@@ -191,6 +191,8 @@ describe("H6.2 and H6.6: finished sites and Android packaging", { concurrency: 4
       ["change", "APK_ASSET_CHANGED", /'index\.html'/],
       ["extra", "APK_ASSET_UNEXPECTED", /'content-v2\/packs\/extra\.json'/],
       ["missing", "APK_ASSET_MISSING", /'tone\.wav'/],
+      ["truncate", "APK_UNREADABLE", /app-debug\.apk' has no ZIP directory/],
+      ["damage", "APK_UNREADABLE", /Damaged ZIP directory/],
     ]) {
       const result = await packageAndroid(frontend, tmp, privateSite, { ...synthetic(), STUB_TAMPER: tamper });
       assert.equal(result.status, 1, tamper);

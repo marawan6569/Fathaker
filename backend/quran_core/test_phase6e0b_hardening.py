@@ -1,7 +1,6 @@
 """Phase 6E.0B — Focused Release Integrity Hardening Tests (M6 & L2).
 
-Covers:
-Every refusal is asserted by its exact code, next to an accepted control configuration.
+Every refusal is asserted by its exact code, next to an accepted control configuration. Covers:
 
 - L2: Effective PostgreSQL connection parameter resolution (7-configuration matrix):
   1. Explicit isolated TCP loopback host + non-default port.
@@ -329,6 +328,12 @@ class L2DatabaseTargetResolutionTests(SimpleTestCase):
                     assert_disposable_database("default")
                 self.assertEqual(caught.exception.code, "PROTECTED_SQLITE")
 
+        other = mock.MagicMock(settings_dict={"ENGINE": "django.db.backends.mysql", "NAME": "test_db"})
+        with mock.patch("quran_core.safety.connections", {"default": other}), override_settings(PRODUCTION=False):
+            with self.assertRaises(UnsafeDatabaseTargetError) as caught:
+                assert_disposable_database("default")
+        self.assertEqual(caught.exception.code, "UNSUPPORTED_ENGINE")
+
 
 def _parse_guard_ddl(sql: str):
     """Read triggers and functions out of migration DDL in the form the expected maps use."""
@@ -509,6 +514,7 @@ class M6AndL2LivePostgreSQLTests(TransactionTestCase):
                 ("other database", "pg_postmaster_start_time", lambda row: ("other", row[1]), "SECONDARY_SERVER_MISMATCH"),
                 # A different postmaster would not see the lock that the primary holds.
                 ("lock is free", "pg_try_advisory_lock", lambda row: (True,), "SECONDARY_LOCK_NOT_SHARED"),
+                ("lock stays taken", "pg_try_advisory_lock", lambda row: (False,), "SECONDARY_LOCK_NOT_RELEASED"),
             ):
                 connect, opened = answer_differently(fragment, change)
                 with self.subTest(case=label), mock.patch("psycopg.connect", side_effect=connect):
@@ -522,6 +528,20 @@ class M6AndL2LivePostgreSQLTests(TransactionTestCase):
                             open_verified_secondary_pg_connection(**arguments)
                         self.assertEqual(caught.exception.code, code)
                     self.assertEqual([conn.closed for conn in opened], [True])
+
+            # The proof needs a lock that only the primary holds. Here another session has it.
+            arguments = dict(primary_connection=connection, user=role_name, password=role_pw, autocommit=True)
+            with open_verified_secondary_pg_connection(**arguments) as holder, holder.cursor() as cur:
+                cur.execute("SELECT pg_try_advisory_lock(7, 7)")
+                self.assertEqual(cur.fetchone(), (True,))
+                with (
+                    mock.patch("quran_core.safety.secrets.randbelow", return_value=6),
+                    mock.patch("psycopg.connect") as connect,
+                    self.assertRaises(UnsafeDatabaseTargetError) as caught,
+                ):
+                    open_verified_secondary_pg_connection(**arguments)
+            self.assertEqual(caught.exception.code, "PRIMARY_LOCK_UNAVAILABLE")
+            connect.assert_not_called()
         finally:
             self._drop_temp_runtime_role(db_name, role_name)
 
