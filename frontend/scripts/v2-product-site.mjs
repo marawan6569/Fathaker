@@ -18,6 +18,7 @@ import path from "node:path";
 import { createHash } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
 import { STATIC_ASSET_PATHS } from "./static-sources.mjs";
+import { isJsonDocument } from "./v2-publication-policy.mjs";
 import {
   assertSameContentIdentity,
   collectRelativeFilesRecursive,
@@ -49,6 +50,14 @@ const OTHER_PATHS = [/^(?:sw\.js|fathaker-build\.json)$/, /^local-media\/\d+-art
 
 /** The service worker precaches exactly these paths, so it can never list release content. */
 export const isPrecachedSitePath = (rel) => PRECACHED_PATHS.some((re) => re.test(rel));
+
+// The only JSON file that is copied into a site from outside the sources.
+const MEDIA_CATALOG = "local-media/catalog.json";
+const MEDIA_CATALOG_KEYS = new Set(["revision", "navigation", "stations", "audio"]);
+function isMediaCatalog(bytes) {
+  const keys = isJsonDocument(bytes) ? Object.keys(JSON.parse(bytes.toString("utf8"))) : [];
+  return keys.length > 0 && keys.every((key) => MEDIA_CATALOG_KEYS.has(key));
+}
 
 const FORBIDDEN_PRODUCTION_MARKERS = [
   "fathaker-dev-2026-k1",
@@ -113,6 +122,19 @@ function readBuildMetadata(files) {
     );
   }
   return meta;
+}
+
+/** Library data is JSON. It must not travel outside the release under a path that the policy allows. */
+function assertNoDisguisedData(files) {
+  for (const [rel, bytes] of files) {
+    if (isContent(rel)) continue;
+    if (rel === MEDIA_CATALOG && !isMediaCatalog(bytes)) {
+      reject("UNEXPECTED_SITE_FILE", `'${rel}' is not a media catalog.`);
+    }
+    if (!/\.(?:json|webmanifest)$/.test(rel) && isJsonDocument(bytes)) {
+      reject("UNEXPECTED_SITE_FILE", `'${rel}' holds JSON data under another name.`);
+    }
+  }
 }
 
 function assertCompiledMode(files, clientMode) {
@@ -209,6 +231,7 @@ export async function verifyProductSite(
     const changed = Object.keys({ ...meta.shellFiles, ...found }).find((rel) => meta.shellFiles[rel] !== found[rel]);
     if (changed) reject("SITE_CHANGED_SINCE_BUILD", `'${changed}' is not as it was built. Build the site again.`);
   }
+  if (isV2) assertNoDisguisedData(files);
   if (!allowRemoteContent && !(isV2 ? content : files.has("content/manifest.json"))) {
     reject(
       "NO_BUNDLED_CONTENT",
@@ -250,7 +273,8 @@ function readApkEntries(apkPath) {
 /** Compare the web assets inside a finished APK with the inventory verified before packaging. */
 export function verifyPackagedApk(apkPath, inventory) {
   const prefix = "assets/public/";
-  const generated = new Set(["cordova.js", "cordova_plugins.js"]); // written by `capacitor sync`
+  // `capacitor sync` adds these two. They are empty, because the app has no Cordova plugins.
+  const generated = new Set(["cordova.js", "cordova_plugins.js"]);
   const expected = new Map(inventory.files.map((file) => [file.path, file]));
   for (const [name, read] of readApkEntries(apkPath)) {
     if (name.endsWith("/")) continue;
@@ -261,7 +285,7 @@ export function verifyPackagedApk(apkPath, inventory) {
     const rel = name.slice(prefix.length);
     const file = expected.get(rel);
     if (!file) {
-      if (generated.has(rel)) continue;
+      if (generated.has(rel) && read().length === 0) continue;
       reject("APK_ASSET_UNEXPECTED", `'${rel}' was not in the verified site.`);
     }
     const bytes = read();

@@ -106,14 +106,11 @@ if (bundleV2Content || fs.existsSync(path.join(contentRepoDir, entryPath))) {
 // 2. Extract station & navigation entries strictly from the VERIFIED radio-catalog pack
 let stationEntries = [];
 let navEntries = [];
-let mediaCatalog = null;
 
-if (legacyMediaArg) {
-  const mediaCatalogPath = path.join(path.resolve(legacyMediaArg), "catalog.json");
-  if (fs.existsSync(mediaCatalogPath)) {
-    mediaCatalog = JSON.parse(fs.readFileSync(mediaCatalogPath, "utf8"));
-  }
-}
+// Read once, so that the compiled navigation and the shipped catalog come from the same bytes.
+const mediaDir = legacyMediaArg && fs.existsSync(legacyMediaArg) ? path.resolve(legacyMediaArg) : null;
+const mediaCatalogBytes = mediaDir && fs.readFileSync(path.join(mediaDir, "catalog.json"));
+const mediaCatalog = mediaCatalogBytes && JSON.parse(mediaCatalogBytes.toString("utf8"));
 
 const radioPack = verifiedBundle?.radioCatalogPack;
 if (radioPack && Array.isArray(radioPack.stations)) {
@@ -207,12 +204,11 @@ try {
   // 4. Mount optional legacy local-media (station thumbs/artwork + 18,708 ayah audio links)
   const localMediaDir = path.join(stageDir, "local-media");
   fs.mkdirSync(localMediaDir, { recursive: true });
-  if (legacyMediaArg && fs.existsSync(path.resolve(legacyMediaArg))) {
-    const from = path.resolve(legacyMediaArg);
-    fs.copyFileSync(path.join(from, "catalog.json"), path.join(localMediaDir, "catalog.json"));
-    for (const entry of fs.readdirSync(from, { withFileTypes: true })) {
+  if (mediaDir) {
+    fs.writeFileSync(path.join(localMediaDir, "catalog.json"), mediaCatalogBytes);
+    for (const entry of fs.readdirSync(mediaDir, { withFileTypes: true })) {
       if (entry.isFile() && /^\d+-(thumb|artwork)\.webp$/.test(entry.name)) {
-        fs.copyFileSync(path.join(from, entry.name), path.join(localMediaDir, entry.name));
+        fs.copyFileSync(path.join(mediaDir, entry.name), path.join(localMediaDir, entry.name));
       }
     }
   } else {

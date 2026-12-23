@@ -13,19 +13,24 @@ export const STATIC_ASSET_PATHS = [
   /^(?:manifest\.webmanifest|tone\.wav)$/,
   /^brand\/[\w./-]+\.(?:css|svg|png|webp|woff2|ttf|txt)$/,
 ];
-const NEUTRAL_CORPUS_PATH = /^content\/(?:manifest|[0-9a-f]{64})\.json$/; // written by prepare.mjs
+const NEUTRAL_CORPUS = path.resolve(import.meta.dirname, "../../shared/contracts/v1/neutral.json");
 
 export function assertStaticSources(staticDir) {
+  const neutralCorpus = fs.readFileSync(NEUTRAL_CORPUS);
   for (const entry of fs.readdirSync(staticDir, { recursive: true, withFileTypes: true })) {
     if (entry.isDirectory()) continue;
     const file = path.join(entry.parentPath, entry.name);
     const rel = path.relative(staticDir, file).replace(/\\/g, "/");
-    const isCorpus = NEUTRAL_CORPUS_PATH.test(rel);
-    if (!entry.isFile() || !(isCorpus || STATIC_ASSET_PATHS.some((re) => re.test(rel)))) {
+    const bytes = entry.isFile() ? fs.readFileSync(file) : null;
+    // prepare.mjs writes the neutral library and its manifest before every build. Any other library
+    // in content/ is a leftover, and the schema-v1 build would ship it.
+    const isCorpus =
+      rel === "content/manifest.json" || (rel.startsWith("content/") && Boolean(bytes?.equals(neutralCorpus)));
+    if (!bytes || !(isCorpus || STATIC_ASSET_PATHS.some((re) => re.test(rel)))) {
       throw new Error(`UNEXPECTED_STATIC_FILE: 'static/${rel}' is not one of the app's own assets.`);
     }
     // Library data is JSON, whatever a file is called.
-    if (!isCorpus && rel !== "manifest.webmanifest" && isJsonDocument(fs.readFileSync(file))) {
+    if (!isCorpus && rel !== "manifest.webmanifest" && isJsonDocument(bytes)) {
       throw new Error(`UNEXPECTED_STATIC_FILE: 'static/${rel}' holds JSON data under the name of an asset.`);
     }
   }
