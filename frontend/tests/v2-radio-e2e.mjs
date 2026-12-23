@@ -34,6 +34,12 @@ const freePort = () => new Promise((resolve) => {
   const probe = net.createServer().listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
 });
 
+const ended = (child) => new Promise((resolve) => {
+  if (!child || child.exitCode !== null || child.signalCode) return resolve();
+  child.once("exit", resolve);
+  child.kill();
+});
+
 const djangoEnv = (extra) => ({
   ...process.env, DEBUG: "0", DEBLOYED: "0", K_SERVICE: "", SECRETKEY: "local-only-e2e-key-with-at-least-fifty-characters-00000",
   ALLOWEDHOSTS: "localhost;127.0.0.1", PYTHONDONTWRITEBYTECODE: "1",
@@ -64,11 +70,7 @@ async function startDjango(dir, port, origins) {
       assert.ok(Date.now() < end, "Django did not start");
     }
   };
-  const stop = () => new Promise((resolve) => {
-    if (!child || child.exitCode !== null || child.signalCode) return resolve();
-    child.once("exit", resolve);
-    child.kill();
-  });
+  const stop = () => ended(child);
   const counters = async (id) => {
     const { stations } = await (await fetch(`${api}catalog/`)).json();
     const s = stations.find((x) => x.id === id);
@@ -129,7 +131,7 @@ async function serveSite(name) {
   for (const end = Date.now() + 10_000; !(await fetch(`http://127.0.0.1:${site}/`).then((r) => r.ok, () => false)); await new Promise((r) => setTimeout(r, 50))) {
     assert.ok(Date.now() < end, "the site did not start");
   }
-  return () => new Promise((resolve) => { child.once("exit", resolve); child.kill(); });
+  return () => ended(child);
 }
 
 /** A browser that can be closed and started again with the same storage. */
@@ -377,6 +379,37 @@ Radio.objects.filter(id=30).update(slug='إذاعة-القرآن')`);
       await heading.filter({ hasText: "إذاعة القرآن الكريم" }).waitFor();
       await eventually(() => django.counters(1), [one[0] + 2, one[1]]);
       assert.deepEqual(await django.counters(30), [thirty[0] + 2, thirty[1]]);
+    });
+
+    test("a visitor who leaves before the stored catalog was read is still counted", async () => {
+      // Reading it takes a second here. Until then the page does not know which station its address means.
+      const guest = await openApp(name, "quick", { prepare: () => {
+        const get = IDBObjectStore.prototype.get;
+        IDBObjectStore.prototype.get = function (key) {
+          if (key !== "radioLiveCatalog" || performance.now() > 1_000) return get.call(this, key);
+          const slow = {};
+          const read = () => { // the repeated request keeps the transaction open
+            const request = get.call(this, key);
+            request.onsuccess = () => {
+              if (performance.now() < 1_000) return read();
+              slow.result = request.result;
+              slow.onsuccess?.({ target: slow });
+            };
+          };
+          read();
+          return slow;
+        };
+      } });
+      try {
+        const before = await django.counters(30);
+        await guest.goto("إذاعة-القرآن");
+        await guest.page.locator(".back-link").click();
+        await guest.page.waitForURL(/\/radio\/$/);
+        assert.ok(await guest.page.evaluate(() => performance.now()) < 1_000, "too slow to test this");
+        await eventually(() => django.counters(30), [before[0] + 1, before[1]]);
+      } finally {
+        await guest.close();
+      }
     });
 
     test("the page of a disabled station counts nothing, and a station that returns keeps its favorite", async () => {

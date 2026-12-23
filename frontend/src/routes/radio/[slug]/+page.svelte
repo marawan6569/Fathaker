@@ -1,6 +1,6 @@
 <script lang="ts">
   import { afterNavigate } from "$app/navigation";
-  import { catalog } from "../../../lib/catalog";
+  import { catalog, catalogLoaded, type Station } from "../../../lib/catalog";
   import { recordV2StationView, syncV2Radio } from "../../../lib/v2/runtime";
   import {
     favorite,
@@ -19,18 +19,23 @@
   );
   let name = $derived(station?.name ?? data.name);
   // Entering the page is one view, also by reload or Back. Nothing that happens while it stays open is.
-  afterNavigate(({ from, to }) => {
-    const samePage = from?.route.id === to?.route.id && from?.params?.slug === to?.params?.slug;
-    if (!samePage) visit = { slug: to?.params?.slug ?? "", id: 0 };
+  afterNavigate(async ({ from, to }) => {
+    if (from?.route.id === to?.route.id && from?.params?.slug === to?.params?.slug) return;
+    visit = { slug: to?.params?.slug ?? "", id: 0 };
+    const [entered, builtId] = [visit, data.id];
+    // Counts even if the visitor has left before the catalog was read.
+    bind(entered, builtId, (await catalogLoaded()).data.stations);
   });
-  $effect(() => {
-    if (!$catalog || visit.id || visit.slug !== data.slug) return;
-    const { stations } = $catalog.data;
+  function bind(entered: typeof visit, builtId: number, stations: Station[]) {
     // By address first. The ID of the generated page finds a station that was renamed since.
-    const found = stations.find((s) => s.slug === data.slug) ?? stations.find((s) => s.id === data.id);
-    if (!found) return;
-    visit.id = found.id;
+    const found = stations.find((s) => s.slug === entered.slug) ?? stations.find((s) => s.id === builtId);
+    if (entered.id || !found) return;
+    entered.id = found.id;
     void recordV2StationView(found.id);
+  }
+  // A station that was unknown at first, as soon as a refresh brings it.
+  $effect(() => {
+    if ($catalog && visit.slug === data.slug) bind(visit, data.id, $catalog.data.stations);
   });
   // Unknown here, but it may have been added since the last refresh.
   let looking = $state(false);

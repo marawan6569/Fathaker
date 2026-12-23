@@ -182,3 +182,13 @@ export const catalog = IS_V2_PRODUCT
         };
       },
     );
+
+/** The local catalog, as soon as it was read. */
+export const catalogLoaded = () =>
+  new Promise<Catalog>((resolve) => {
+    const stop = catalog.subscribe((value) => {
+      if (!value) return;
+      resolve(value);
+      queueMicrotask(() => stop());
+    });
+  });
