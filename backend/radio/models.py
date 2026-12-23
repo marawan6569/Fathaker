@@ -1,4 +1,6 @@
 from django.db import models
+from django.db.models import F
+from django.db.models.functions import Least
 from django.utils.text import slugify
 from taggit.managers import TaggableManager
 from django.utils.safestring import mark_safe
@@ -24,10 +26,29 @@ class Radio(models.Model):
 
     tags = TaggableManager(blank=True)
 
+    COUNTERS = ("likes_count", "views_count")
+    MAX_COUNT = 2 ** 31 - 1  # what the counter columns hold on PostgreSQL
+
     class Meta:
         ordering = ["rank"]
 
+    @classmethod
+    def count(cls, *, views=0, likes=0, **lookup):
+        """Add to the counters of one station inside the database. True if there is such a station.
+
+        A total that would not fit stays at the maximum instead of failing.
+        """
+        return bool(cls.objects.filter(**lookup).update(
+            views_count=Least(F("views_count"), cls.MAX_COUNT - views) + views,
+            likes_count=Least(F("likes_count"), cls.MAX_COUNT - likes) + likes,
+        ))
+
     def save(self, *args, **kwargs):
+        """Saving an existing station leaves its counters alone, whatever this instance holds.
+
+        The instance may have been read before other visitors were counted, as in an open Admin form.
+        `count` adds to the counters. `update_fields` can still name them explicitly.
+        """
         if not self.slug:
             base_slug = slugify(self.name, allow_unicode=True)
             if not base_slug:
@@ -38,6 +59,11 @@ class Radio(models.Model):
                 slug = f"{base_slug}-{counter}"
                 counter += 1
             self.slug = slug
+        if self.pk and not self._state.adding and not args and not kwargs.keys() & {"force_insert", "update_fields"}:
+            untouched = {*self.COUNTERS, *self.get_deferred_fields()}
+            kwargs["update_fields"] = [
+                f.name for f in self._meta.concrete_fields if not f.primary_key and f.attname not in untouched
+            ]
         super().save(*args, **kwargs)
 
     def stream_link(self):
@@ -45,36 +71,3 @@ class Radio(models.Model):
 
     def __str__(self):
         return self.name
-
-
-
-class RadioInstallationLike(models.Model):
-    """The one cumulative like that an anonymous installation can add to a station.
-
-    Kept permanently: it is not the current favorite, so removing a favorite never deletes it.
-    `installation_id` is a random UUID made by the client. It identifies no person or device.
-    """
-    installation_id = models.UUIDField(verbose_name=_("Installation"))
-    radio = models.ForeignKey(Radio, on_delete=models.CASCADE, related_name="installation_likes")
-    created_at = models.DateTimeField(auto_now_add=True)
-
-    class Meta:
-        constraints = [
-            models.UniqueConstraint(fields=["installation_id", "radio"], name="radio_one_like_per_installation"),
-        ]
-
-    def __str__(self):
-        return f"{self.radio_id}: {self.installation_id}"
-
-
-class RadioViewReceipt(models.Model):
-    """Proof that a view event was counted, so that a repeated delivery is not counted again.
-
-    Deliberately holds neither the station nor the installation: it cannot be read as a history.
-    `prune_radio_receipts` removes old rows without touching any counter.
-    """
-    event_id = models.UUIDField(primary_key=True, editable=False)
-    received_at = models.DateTimeField(auto_now_add=True)
-
-    def __str__(self):
-        return str(self.event_id)

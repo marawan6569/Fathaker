@@ -1,19 +1,16 @@
-"""Live radio catalog and anonymous counter events for the Fathaker V2 clients.
+"""Live radio catalog and anonymous counter increments for the Fathaker V2 clients.
 
 Contracts: `shared/contracts/live/`. Semantics: `docs/v2/phase6e1-live-radio.md`.
 The V1 pages and `RadioLike` keep their own behaviour and add to the same counters.
 """
-from collections import Counter
 import hashlib
 import json
 import re
-import uuid
 from urllib.parse import urlsplit
 
 from django.conf import settings
 from django.core.cache import caches
-from django.db import DatabaseError, IntegrityError, OperationalError, transaction
-from django.db.models import F
+from django.db import OperationalError, transaction
 from django.http import HttpResponse
 from django.utils.cache import patch_vary_headers
 from django.utils.http import parse_etags
@@ -28,13 +25,13 @@ from rest_framework.throttling import SimpleRateThrottle
 from rest_framework.views import APIView
 
 from .images import image_url
-from .models import Radio, RadioInstallationLike, RadioViewReceipt
+from .models import Radio
 
 SCHEMA = 1
-MAX_EVENTS = 50
-MAX_BODY_BYTES = 16 * 1024
+MAX_ENTRIES = 50
+MAX_VIEWS = 100  # of one station in one request; a client with more sends several
+MAX_BODY_BYTES = 4 * 1024
 BUSY_RETRY_SECONDS = 2
-UUID4 = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}')
 ERROR_CODES = {400: 'invalid_json', 405: 'method_not_allowed', 406: 'not_acceptable',
                415: 'unsupported_media_type', 429: 'rate_limited'}
 
@@ -88,13 +85,10 @@ class RadioApiView(APIView):
         return response
 
     def handle_exception(self, exc):
-        if isinstance(exc, (OperationalError, IntegrityError)):
-            # Locked, deadlocked, unreachable, or a lost race. The transaction was rolled back, so the
-            # client can send exactly the same batch again.
+        if isinstance(exc, OperationalError):
+            # Locked, deadlocked or unreachable. Nothing was counted, so the client can try again.
             return Response({'schema': SCHEMA, 'error': 'temporarily_unavailable'}, status=503,
                             headers={'Retry-After': str(BUSY_RETRY_SECONDS)})
-        if isinstance(exc, DatabaseError):
-            raise exc
         response = super().handle_exception(exc)
         code = str(exc.detail) if isinstance(exc, BatchError) else ERROR_CODES.get(response.status_code, 'request_refused')
         response.data = {'schema': SCHEMA, 'error': code}
@@ -159,74 +153,42 @@ class RadioLiveCatalog(RadioApiView):
         return Response(payload, headers={'ETag': etag})
 
 
-def parse_event(item):
-    """(event, None) or (None, rejection code). The codes are permanent: a retry cannot succeed."""
-    if not isinstance(item, dict) or not is_uuid4(item.get('eventId')):
-        return None, 'invalid_event'
-    kind, station = item.get('type'), item.get('stationId')
-    if kind not in ('view', 'like'):
-        return None, 'unsupported_type'
-    if type(station) is not int or not 0 < station < 2 ** 63:
-        return None, 'invalid_event'
-    if kind == 'like' and not is_uuid4(item.get('installationId')):
-        return None, 'invalid_event'
-    return {'id': uuid.UUID(item['eventId']), 'kind': kind, 'station': station,
-            'installation': uuid.UUID(item['installationId']) if kind == 'like' else None}, None
-
-
-def is_uuid4(value):
-    return isinstance(value, str) and UUID4.fullmatch(value) is not None
+def station_id(value):
+    """The number if it can be a station ID, otherwise None. Larger ones are not exact in JavaScript."""
+    return value if type(value) is int and 0 < value < 2 ** 53 else None
 
 
 @transaction.atomic
-def ingest(items):
-    """Count each new view and each first like once. Returns (one result per item, current counters).
+def add_deltas(views, likes):
+    """Add the increments to the stations. Returns (current counters, entries that can never be counted).
 
-    The station rows are locked first, in one order. Deliveries of the same event name the same
-    station, so the second one waits here and then sees the committed receipt or like of the first.
-    SQLite has no row locks. There, the loser of a race fails as busy and is told to retry.
+    Every addition happens inside the database, so parallel requests, V1 included, cannot overwrite each
+    other. Stations are updated in one order, so requests that name the same ones cannot deadlock.
     """
-    parsed = [parse_event(item) for item in items]
-    wanted = {event['station'] for event, _ in parsed if event}
-    known = set(Radio.objects.select_for_update(no_key=True).filter(pk__in=wanted)
-                .order_by('pk').values_list('pk', flat=True))
-    events = [event for event, _ in parsed if event and event['station'] in known]
-    seen = set(RadioViewReceipt.objects.filter(pk__in=[e['id'] for e in events if e['kind'] == 'view'])
-               .values_list('pk', flat=True))
-    liked = set(RadioInstallationLike.objects.filter(
-        installation_id__in={e['installation'] for e in events if e['kind'] == 'like'}, radio_id__in=known,
-    ).values_list('installation_id', 'radio_id'))
+    deltas, rejected = {}, []
 
-    views, likes, receipts, new_likes, results = Counter(), Counter(), [], [], []
-    for item, (event, code) in zip(items, parsed):
-        event_id = item.get('eventId') if isinstance(item, dict) and is_uuid4(item.get('eventId')) else None
-        if event and event['station'] not in known:
-            code = 'unknown_station'
-        if code:
-            results.append({'eventId': event_id, 'status': 'rejected', 'code': code})
-            continue
-        if event['kind'] == 'view':
-            fresh = event['id'] not in seen
-            if fresh:
-                seen.add(event['id'])
-                receipts.append(RadioViewReceipt(event_id=event['id']))
-                views[event['station']] += 1
+    def reject(kind, station, code):
+        rejected.append({'type': kind, 'stationId': station, 'code': code})
+
+    for key, number in views.items():
+        station = station_id(int(key)) if key.isascii() and key.isdigit() and key[0] != '0' else None
+        if station is None or type(number) is not int or not 0 < number <= MAX_VIEWS:
+            reject('view', station, 'invalid_entry')
         else:
-            like = (event['installation'], event['station'])
-            fresh = like not in liked
-            if fresh:
-                liked.add(like)
-                new_likes.append(RadioInstallationLike(installation_id=like[0], radio_id=like[1]))
-                likes[event['station']] += 1
-        results.append({'eventId': event_id, 'status': 'accepted' if fresh else 'duplicate'})
+            deltas.setdefault(station, {})['views'] = number
+    for value in likes:
+        station = station_id(value)
+        if station is None:
+            reject('like', None, 'invalid_entry')
+        else:
+            deltas.setdefault(station, {})['likes'] = 1  # naming it twice is still one like
 
-    RadioViewReceipt.objects.bulk_create(receipts)
-    RadioInstallationLike.objects.bulk_create(new_likes)
-    for station in sorted(views.keys() | likes.keys()):
-        Radio.objects.filter(pk=station).update(
-            views_count=F('views_count') + views[station], likes_count=F('likes_count') + likes[station])
-    counters = Radio.objects.filter(pk__in=known).order_by('pk').values_list('pk', 'views_count', 'likes_count')
-    return results, [{'id': pk, 'viewsCount': v, 'likesCount': n} for pk, v, n in counters]
+    for station, delta in sorted(deltas.items()):
+        if not Radio.count(pk=station, **delta):
+            for name in delta:
+                reject(name.removesuffix('s'), station, 'unknown_station')
+    counters = Radio.objects.filter(pk__in=deltas).order_by('pk').values_list('pk', 'views_count', 'likes_count')
+    return [{'id': pk, 'viewsCount': v, 'likesCount': n} for pk, v, n in counters], rejected
 
 
 class RadioEvents(RadioApiView):
@@ -234,20 +196,17 @@ class RadioEvents(RadioApiView):
     cors_methods = 'POST'
 
     @extend_schema(
-        summary='Deliver radio view and like events',
+        summary='Add radio views and likes',
         description=(
-            f'At most {MAX_EVENTS} events and {MAX_BODY_BYTES // 1024} KiB. One result per event, in the same order. '
-            '`accepted`: counted now. `duplicate`: counted before, or this installation already liked the station. '
-            '`rejected`: can never be counted. All three are final, so the client can forget the event. Any other '
-            'answer counted nothing: send the same events again, with the same IDs.'
+            f'Increments for the cumulative counters: views per station (1 to {MAX_VIEWS}), and stations that were '
+            f'liked. At most {MAX_ENTRIES} entries and {MAX_BODY_BYTES // 1024} KiB. A 200 answer is final for the '
+            'whole request: everything was counted except the entries in `rejected`, which never can be. Any other '
+            'answer from this API counted nothing. **Requests are not deduplicated: sending an accepted request '
+            'again adds its increments again.**'
         ),
         request=OpenApiTypes.OBJECT,
         responses={200: OpenApiTypes.OBJECT},
-        examples=[OpenApiExample('Batch', request_only=True, value={'schema': 1, 'events': [
-            {'eventId': '5f0c1d5e-8a53-4c1b-9a53-0d6f7f1f2a01', 'type': 'view', 'stationId': 4},
-            {'eventId': '0b8d3c52-3f0e-4c55-8a39-6e1f6f6c7b02', 'type': 'like', 'stationId': 4,
-             'installationId': '9d2f7a10-5b7e-4b7c-8f44-2f1f0a3c9e03'},
-        ]})],
+        examples=[OpenApiExample('Increments', request_only=True, value={'views': {'1': 5, '7': 3, '12': 8}, 'likes': [1, 7]})],
     )
     def post(self, request):
         try:
@@ -257,11 +216,12 @@ class RadioEvents(RadioApiView):
         if length > MAX_BODY_BYTES:
             raise BatchError('payload_too_large', 413)
         data = request.data
-        if not isinstance(data, dict) or not isinstance(data.get('events'), list) or not data['events']:
+        if not isinstance(data, dict) or not data.keys() <= {'views', 'likes'}:
             raise BatchError('invalid_batch', 400)
-        if type(data.get('schema')) is not int or data['schema'] != SCHEMA:
-            raise BatchError('unsupported_schema', 400)
-        if len(data['events']) > MAX_EVENTS:
+        views, likes = data.get('views', {}), data.get('likes', [])
+        if not isinstance(views, dict) or not isinstance(likes, list) or not (views or likes):
+            raise BatchError('invalid_batch', 400)
+        if len(views) + len(likes) > MAX_ENTRIES:
             raise BatchError('batch_too_large', 413)
-        results, stations = ingest(data['events'])
-        return Response({'schema': SCHEMA, 'results': results, 'stations': stations})
+        stations, rejected = add_deltas(views, likes)
+        return Response({'schema': SCHEMA, 'stations': stations, 'rejected': rejected})

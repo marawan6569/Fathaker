@@ -4,7 +4,7 @@ from django.urls import reverse
 from django.templatetags.static import static
 from django.views.generic import TemplateView
 from django.shortcuts import get_object_or_404
-from django.db.models import F
+from django.db import transaction
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAdminUser, AllowAny
 from rest_framework.response import Response
@@ -14,9 +14,38 @@ from core.models import NavLink
 from .models import Radio
 
 
-class RadioRankDown(APIView):
+class RadioRankMove(APIView):
+    """Swap a station with its neighbour. Writes nothing but the two ranks."""
     allowed_methods = ['get']
     permission_classes = [IsAdminUser]
+    step = 0
+
+    def get(self, request, *args, **kwargs):
+        try:
+            name, old, new = self.swap(self.kwargs.get('id'))
+            messages.success(request, f'{name} rank changed from {old} to {new} successfully.')
+        except Exception as e:
+            messages.error(request, f'Failed to swap ranks.\n Errors: {e}')
+
+        referer = request.META.get('HTTP_REFERER')
+        return redirect(referer if referer else reverse("admin:radio_radio_changelist"))
+
+    @transaction.atomic
+    def swap(self, radio_id):
+        neighbour_id = Radio.objects.values_list('pk', flat=True).get(rank=Radio.objects.get(pk=radio_id).rank + self.step)
+        # Locked in one order, then read again: another swap may have finished in between.
+        locked = {r.pk: r for r in Radio.objects.select_for_update().filter(pk__in=[radio_id, neighbour_id]).order_by('pk')}
+        radio, neighbour = locked[radio_id], locked[neighbour_id]
+        if neighbour.rank != radio.rank + self.step:
+            raise RuntimeError('The ranks were changed at the same time. Try again.')
+        Radio.objects.filter(pk=radio_id).update(rank=-radio_id)  # free the unique value
+        Radio.objects.filter(pk=neighbour_id).update(rank=radio.rank)
+        Radio.objects.filter(pk=radio_id).update(rank=neighbour.rank)
+        return radio.name, radio.rank, neighbour.rank
+
+
+class RadioRankDown(RadioRankMove):
+    step = 1
 
     @extend_schema(
         summary='Move radio rank down',
@@ -27,35 +56,11 @@ class RadioRankDown(APIView):
         responses={302: None},
     )
     def get(self, request, *args, **kwargs):
-        try:
-            radio_id = self.kwargs.get("id", None)
-            radio = Radio.objects.get(id=radio_id)
-            prev_radio = Radio.objects.get(rank=radio.rank + 1)
-
-            current_rank = radio.rank
-            prev_rank = prev_radio.rank
-
-            radio.rank = - 1
-            prev_radio.rank = -2
-            radio.save()
-            prev_radio.save()
-
-            radio.rank = prev_rank
-            prev_radio.rank = current_rank
-            radio.save()
-            prev_radio.save()
-
-            messages.success(request, f'{radio.name} rank changed from {current_rank} to {prev_rank} successfully.')
-        except Exception as e:
-            messages.error(request, f'Failed to swap ranks.\n Errors: {e}')
-
-        referer = request.META.get('HTTP_REFERER')
-        return redirect(referer if referer else reverse("admin:radio_radio_changelist"))
+        return super().get(request, *args, **kwargs)
 
 
-class RadioRankUp(APIView):
-    allowed_methods = ['get']
-    permission_classes = [IsAdminUser]
+class RadioRankUp(RadioRankMove):
+    step = -1
 
     @extend_schema(
         summary='Move radio rank up',
@@ -66,30 +71,7 @@ class RadioRankUp(APIView):
         responses={302: None},
     )
     def get(self, request, *args, **kwargs):
-        try:
-            radio_id = self.kwargs.get("id", None)
-            radio = Radio.objects.get(id=radio_id)
-            next_radio = Radio.objects.get(rank=radio.rank - 1)
-
-            current_rank = radio.rank
-            next_rank = next_radio.rank
-
-            radio.rank = - 1
-            next_radio.rank = -2
-            radio.save()
-            next_radio.save()
-
-            radio.rank = next_rank
-            next_radio.rank = current_rank
-            radio.save()
-            next_radio.save()
-
-            messages.success(request, f'{radio.name} rank changed from {current_rank} to {next_rank} successfully.')
-        except Exception as e:
-            messages.error(request, f'Failed to swap ranks.\n Errors: {e}')
-
-        referer = request.META.get('HTTP_REFERER')
-        return redirect(referer if referer else reverse("admin:radio_radio_changelist"))
+        return super().get(request, *args, **kwargs)
 
 
 class RadiosList(TemplateView):
@@ -108,7 +90,7 @@ class RadioDetail(TemplateView):
     def get_context_data(self, **kwargs):
         data = super().get_context_data(**kwargs)
         radio = get_object_or_404(Radio, slug=self.kwargs['slug'], is_active=True)
-        Radio.objects.filter(pk=radio.pk).update(views_count=F('views_count') + 1)
+        Radio.count(pk=radio.pk, views=1)
         radio.refresh_from_db()
         data['radio'] = radio
         data['radio_image_url'] = self.request.build_absolute_uri(
@@ -135,6 +117,6 @@ class RadioLike(APIView):
     )
     def post(self, request, slug):
         radio = get_object_or_404(Radio, slug=slug, is_active=True)
-        Radio.objects.filter(pk=radio.pk).update(likes_count=F('likes_count') + 1)
+        Radio.count(pk=radio.pk, likes=1)
         radio.refresh_from_db()
         return Response({'likes_count': radio.likes_count}, status=status.HTTP_200_OK)
