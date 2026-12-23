@@ -2,7 +2,38 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
-## Priority 23 · Phase 6E.2-R1 — Owner decisions and measurement expansion (IMPLEMENTED — PENDING INDEPENDENT REVIEW)
+## Priority 24 · Phase 6E.2-R2 — Audit remediation and search terms (IMPLEMENTED — PENDING INDEPENDENT VERIFICATION)
+
+**Status:** **PHASE 6E.1 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.2-R2 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION** · **PHASE 6E.3 — NOT STARTED**.
+
+It replaces the event list and the consent of Priority 23. Still local, nothing pushed, no Google setting changed, no event sent to Google.
+
+- **Corrected:** the eight findings M1 to M8 of the independent audit of `2a1f157`. Each was reproduced on R1 first. Matrix: [contract](docs/v2/phase6e2-unified-analytics.md), §16.
+- **Search:** the list of 74 terms is gone. Every completed search is GA4's `search` event, with its text unless a filter on the device finds it personal, too long or empty. The filter lowers the risk and is no guarantee.
+- **Consent:** the owner's text, a new number (3), so everybody is asked again. A privacy policy in Arabic is in the app at `/الخصوصية/`. **It is a draft and must not be published before its open points are decided.**
+- **Android:** page views are `screen_view`, and `route_view` in the visit in which someone agrees, because Firebase refuses the first there.
+- **Read:** [contract](docs/v2/phase6e2-unified-analytics.md), [GA4 blueprint](docs/v2/phase6e2-ga4-blueprint.md) with all formulas, [Ramadan guide](docs/v2/phase6e2-ramadan-reporting.md).
+
+Checked on `9c33dfba10a7fa4177f412a9d81a2250af780f27` (tree `20a05f7f7b00621cbcff77f55ad688c1a8e3f790`), in clean clones:
+
+| Check | Result |
+|---|---|
+| Type check, `npm test` | pass; 195 passed |
+| Built website in Chromium with a stand-in tag | 29 passed |
+| The same with Google's real tag, without a way out of the computer | 29 passed |
+| Android 12 emulator with the real Firebase SDK and an invented configuration: page views, playback service, storage faults, consent | pass, judged by the events the SDK stored |
+| The same emulator with debug analytics: radio with the screen off and the app swiped away, search, Mushaf | pass |
+| Radio counters end to end, their queue, first installation | 26, 39 and 7 passed |
+| Whole product with all 604 pages: search, Mushaf, playback, offline | pass |
+| Website of V1 | builds |
+
+**Owner to decide:** the open points of the policy with a professional (responsible person and contact, hosting, legal basis, transfer, children); the data safety form of Google Play (§12, "political or religious beliefs" recommended); whether the limits of the search filter are acceptable.
+
+**Not executed:** anything that reaches Google, so also whether GA4 shows long Arabic terms whole; a physical device; Safari and Firefox.
+
+**Next action:** independent verification of R2. Phase 6E.3 starts only after owner acceptance.
+
+## Priority 23 · Phase 6E.2-R1 — Owner decisions and measurement expansion (AUDITED: BLOCKED — REPLACED BY PRIORITY 24)
 
 **Status:** **PHASE 6E.1 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.2-R1 — IMPLEMENTED — PENDING INDEPENDENT REVIEW** · **PHASE 6E.3 — NOT STARTED**.
 
@@ -29,7 +60,7 @@ It continues Priority 22 and replaces its event list. Still local, nothing pushe
 
 **Next action:** independent review of 6E.2 with R1. Phase 6E.3 starts only after owner acceptance.
 
-## Priority 22 · Phase 6E.2 — Unified Analytics (IMPLEMENTED — PENDING INDEPENDENT REVIEW)
+## Priority 22 · Phase 6E.2 — Unified Analytics (REPLACED BY PRIORITIES 23 AND 24)
 
 **Status:** **PHASE 6E.1 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.2 — IMPLEMENTED — PENDING INDEPENDENT REVIEW** · **PHASE 6E.3 — NOT STARTED**.
 

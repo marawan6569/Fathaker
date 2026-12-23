@@ -82,7 +82,7 @@ All events need consent. "Class" is **U** for general use, **S** for use of a st
 - On Android the service listens to its own player and uses a clock that runs on in standby. It works with the screen off and after the app was swiped away. It does not influence playback.
 - `background_seconds` is the part of `listen_seconds` that was heard while the app was not on the screen: another tab or app, or the screen off. On Android the activity tells the service. It is part of the whole and must not be added to it.
 - Parts are reported after 1, 2, 4 and 8 minutes and then every 10, and at a pause, change, stop or error.
-- **Known loss:** if the app is killed, everything since the last part is missing: less than half of a short session and at most about 10 minutes of a long one. The same usually holds for closing the browser tab. Chromium drops what a page under a service worker sends while it closes; we measured this. Reported time is therefore a lower limit.
+- **Known loss:** if the app is killed, everything since the last part is missing: usually less than half of a short session and up to about 10 minutes of a long one. That is typical and no guaranteed maximum, because browsers slow down hidden pages and events can be lost on the way. The same usually holds for closing the browser tab. Chromium drops what a page under a service worker sends while it closes; we measured this. Reported time is therefore a lower limit.
 - A pause before the first sound ends the request. The next attempt is a new request with its own waiting time. A phone call before the first sound has the same effect.
 - When consent is given or withdrawn, everything measured so far is forgotten. A request that was still waiting then gets no `radio_play` and no `radio_error`.
 - On Android a station that is chosen without a connection never reaches the service, so it gives no `radio_request` and no `radio_error`.
@@ -97,7 +97,7 @@ All events need consent. "Class" is **U** for general use, **S** for use of a st
 | Refused | As before the answer. The two Google cookies of this environment are deleted. |
 | Changed later, under **المكتبة ← إحصائيات الاستخدام** | The tag is switched off, its frame removed, its two cookies deleted. Events that were waiting are lost. All open tabs follow. On Android collection is switched off and `resetAnalyticsData()` is called. |
 
-**The question** is the owner's text of R2. It names search terms, durations, Surahs and opened Ayahs, and links to the privacy policy in the app. The settings show the same disclosure above their switch. That the data can show religious interests, that Google processes it, which identifiers exist and what a withdrawal cannot undo is explained in the policy and no longer in the notice.
+**The question** is the owner's text of R2. It names search terms, durations, Surahs and opened Ayahs, and links to the privacy policy in the app. The settings show the same disclosure above their switch. That the data can show religious interests, how Google processes it, which identifiers exist and what a withdrawal cannot undo is explained in the policy and no longer in the notice.
 
 **The number of the question** is `CONSENT_CONTRACT`, now 3, on both sides. An answer to an earlier question is deleted and never read. On Android such an answer also clears what the SDK kept.
 
@@ -154,7 +154,7 @@ The owner asked which words, Surahs and Ayahs are used most, and in R2 for the w
 | Several words that the Quran has | the text |
 | Several words without a result, misspelled ones included | the text, unless it looks personal |
 | A given name with another word after it, two names in a row, فلان بن فلان, «اسمي …», «رقم …», «زوجي …», more than 8 words, all without a result | `withheld` |
-| Anything with `@ / \\ _ = & % # + < >`, a point inside a word, letters and digits in one word, capitals inside a word, a word of more than 20 letters | `withheld` |
+| Anything with `@ / \ _ = & % # + < >`, a point inside a word, letters and digits in one word, capitals inside a word, a word of more than 20 letters | `withheld` |
 | Four digits in a row or five in total, Latin, Arabic or Persian; more than four numbers in words | `withheld` |
 | More than 100 characters after the tidying below | `too_long`. Never cut, because a cut text looks like another search |
 | Filters only | `no_text` |
@@ -256,20 +256,35 @@ For the release phase. Automated tests do not prove legal compliance; the texts 
 
 ## 13. Cost
 
-| Compressed with gzip | Before 6E.2 | Analytics off | Production website |
-|---|---|---|---|
-| All JavaScript of the site | 216.8 KB | 223.1 KB | 226.1 KB |
-| JavaScript of the radio page | 125.9 KB | 130.4 KB | 133.0 KB |
-| Frame | none | none | 1.3 KB, after consent |
-| Google's tag, from Google | none | none | 183 KB, after consent |
+| Compressed with gzip | Before 6E.2 | R1, production | R2, analytics off | R2, production website |
+|---|---|---|---|---|
+| All JavaScript of the site | 216.8 KB | 226.1 KB | 228.2 KB | 231.1 KB |
+| JavaScript of the radio page | 125.9 KB | 133.0 KB | 130.6 KB | 133.5 KB |
+| Frame | none | 1.3 KB | none | 1.4 KB, after consent |
+| Google's tag, from Google | none | 183 KB | none | 183 KB, after consent |
 
-R1 added about 2.5 KB of this, mostly the list of search terms and the text of the question.
+R2 added about 5 KB, mostly the privacy filter, the policy page and the safer consent.
 
 - **Loading**, measured before R1: the radio page in Chromium on a workstation, median of 10: first paint 52 ms in both cases; ready after 391 ms without analytics and 441 ms with it and consent. The tag came from the same machine, so a real network adds its own time, but nothing waits for it.
-- **Android, debug APK:** 8,032,525 bytes with analytics off, 8,035,585 with the debug collector. A trial build with Firebase had 10,083,091, so the SDK adds about 2.0 MB before any shrinking.
+- **Android, debug APK:** 8,050,947 bytes with analytics off, 8,053,883 with the debug collector, 10,071,947 with Firebase. The SDK adds about 2.0 MB before any shrinking.
 - **While listening:** one short timer every 15 seconds. It runs only while a station plays. Battery use was not measured.
 
 ## 14. Evidence
+
+**R2:** commit `9c33dfba10a7fa4177f412a9d81a2250af780f27`, tree `20a05f7f7b00621cbcff77f55ad688c1a8e3f790`, in clean clones on 2026-12-24. Later commits only change documentation.
+
+| Check | Result |
+|---|---|
+| Type check, `npm test` | pass; 195 passed |
+| Built website in Chromium with a stand-in tag | 29 passed |
+| The same with Google's real tag, without a way out of the computer | 29 passed |
+| Android 12 emulator with the real Firebase SDK and an invented configuration: page views, playback service, storage faults, consent | pass, judged by the events the SDK stored |
+| The same emulator with debug analytics: radio with the screen off and the app swiped away, search, Mushaf | pass |
+| Radio counters end to end, their queue, first installation | 26, 39 and 7 passed |
+| Whole product with all 604 pages: search, Mushaf, playback, offline | pass |
+| Website of V1 | builds |
+
+Not repeated, because R2 does not touch them: backend, delivery, fail-closed, V1 PWA, Phase 6B and 6C. An earlier complete run (`cb5c836`) failed in three browser checks and is not used. The causes: a test that did not wait for a page; a container of another project on the same computer, whose restarts make Chromium abort requests; a second load test of ours; and one missing part of the listening, which led to the defect in §16. The browsers now run in a network of their own.
 
 **R1:** commit `9da8ede0bc883ddd0b9507debb69c907f58f106c`, tree `398755208d266e07dfa3651b91bff4bc19827bf7`, in clean clones on 2026-12-23. Later commits only change documentation.
 
@@ -304,7 +319,7 @@ The stand-in tag is greedy on purpose: it reports the address, title and links i
 **Not executed**
 
 - Any event to Google, Realtime, DebugView, reports, custom dimensions. No property for tests exists yet.
-- Firebase running with a real configuration. Its offline storage, its reset after a withdrawal and its data in GA4 are known from its documentation only.
+- Firebase with a real project. What Google does with the events, and that the reset after a withdrawal keeps unsent ones from arriving, are known from its documentation only.
 - A physical device, calls and Bluetooth during listening, battery use.
 - Safari, Firefox, screen readers.
 - Firebase Hosting with the header for the frame.
@@ -315,3 +330,28 @@ The stand-in tag is greedy on purpose: it reports the address, title and links i
 - Website: [page views and enhanced measurement](https://developers.google.com/analytics/devguides/collection/ga4/views), [enhanced measurement settings](https://support.google.com/analytics/answer/9216061), [content security policy](https://developers.google.com/tag-platform/security/guides/csp), [switching the tag off](https://developers.google.com/tag-platform/security/guides/privacy), [consent mode](https://developers.google.com/tag-platform/security/concepts/consent-mode)
 - Data: [reserved names](https://support.google.com/analytics/answer/13316687), [personal information](https://support.google.com/analytics/answer/6366371)
 - Android: [apps with a WebView](https://firebase.google.com/docs/analytics/webview), [late events](https://support.google.com/analytics/answer/11198161), [data collected automatically](https://support.google.com/analytics/answer/11582702), [advertising ID](https://support.google.com/googleplay/android-developer/answer/6048248)
+
+## 16. The audit of R1 and its corrections
+
+The independent audit (`2a1f157`) blocked R1 with eight findings. Each was reproduced on an unmodified copy of R1 before it was corrected.
+
+| | Reproduced on R1 | Cause | Correction | Tests |
+|---|---|---|---|---|
+| **M1** Withdrawal undone | With a full storage, the frame, the cookies and a `page_view` came back on the next page | The storage was the only authority and was read again for every event | The page decides, the storage only remembers. Refusal: overwrite, remove, or a cookie that outranks the grant. Channel between tabs. On Android confirmed storing with a second way (§4) | Broken writing, removing, reading, cookies; several tabs; restart; loading tag; frozen page; Android settings that cannot be written |
+| **M2** Search from before consent sent | A slow search was reported after the visitor agreed | Consent was checked when the result came, not when the search began | Permits: consent without interruption since the action began | Slow search and slow favorite across consent, withdrawal and new consent |
+| **M3** Staging used cookies of `fathaker.com` | The real tag took over the client ID `111111.222222` of the parent domain | Same cookie names, automatic domain | Own names and own host for staging, staging below `fathaker.com` refused, only our two cookies are removed and only on refusal | Real tag on invented HTTPS hosts with cookies of parent, sibling and other sites; client IDs in the requests |
+| **M4** No page views on Android | 0 of 4 `screen_view` accepted, "app is in the background" | Firebase was created after the activity was in front and never saw it start | Created before the activity is in front; `route_view` where that is impossible (§8) | The real SDK in an emulator without a network, judged by the events it stored |
+| **M5** Second search had no first selection | Search A, B, back to A, open: `further` | One flag for all searches | The state belongs to each search and goes into its history entry | Interleaved searches, returning, reload, search from before consent |
+| **M6** Events with the wrong page | `mushaf_open` was sent with the page of the search | The page was only known after the event | The page is entered just before it is drawn; every event carries `route` | All ways between pages, back, forward, direct entry, media |
+| **M7** 3 + 3 seconds became a reading | One `mushaf_reading` of 7 seconds | Short stretches were added up | Each stretch is judged alone | 3 + 3 none, 4 + 5 the second only, modes, consent, idle |
+| **M8** Radio starts | A request from before consent got its `radio_play` after it; a cancelled request lived on | No state for "asked, but not told" and none for "given up" | Both states exist in the web page and the service, and share one set of cases | 0, 11.5 and 11.6 seconds, pause before sound, change of station, consent in every state |
+
+**Also corrected (Part 12 of the brief):** time in front starts at zero with every consent; the consent of the app has a number; the app checks events against the list of the website; station numbers up to 2,147,483,647; library actions are reported at their end; an unknown library state is said to be unknown; a tag that does not come is given up after 20 seconds; Firebase is not enabled by an event that arrives after a withdrawal; an activity that stops late does not count as the app being hidden.
+
+**Found by ourselves in R2, corrected and tested:** a tab that had heard of an unstored refusal wrote it over a later grant. On the website, up to 15 seconds of listening were lost when a station was changed or failed before the first count, if its sound had begun at position 0; R1 and 6E.2 had this too.
+
+**What remains**
+
+- If neither storage nor cookies can be written, a refusal holds only until the page or app is started again. The visitor is told.
+- Google's tag sends in groups, about every 5 seconds. An event in the last seconds before a reload, a closed tab or a withdrawal can be lost.
+- Not tested in a browser: a page change that takes long while the consent changes, and that "more results" is not a search. Both rest on the same code as tested cases.
