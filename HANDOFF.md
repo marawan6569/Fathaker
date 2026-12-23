@@ -2,7 +2,31 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
-## Priority 19 · Phase 6E.1-R1 — Approximate Radio Counters and Audit Remediation (IMPLEMENTED — PENDING INDEPENDENT VERIFICATION)
+## Priority 20 · Phase 6E.1-R2 — Pending Views Above 10,000 (IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION)
+
+**Status:** **PHASE 6E.1-R2 — IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION** · **PHASE 6E.2 — NOT STARTED**. Everything above `5f605690a12448eaae50c7d538d6ad025c21d758` (`origin/v2`) is local. Nothing was pushed or deployed.
+
+The R1 re-audit accepted the architecture and all nine earlier findings, and found one new defect, **R1-01**: 10,002 stored offline views gave 10,000 delivered ones, without an error.
+
+- **Cause:** `cleanPending` in `radioQueue.ts` cut each station's number to 10,000, and it runs at every read, also before adding a view.
+- **Commit:** `8e20f305e2d7493d4b5ea3e6f8007608a85d69ad`, tree `9f428b6df8b27b19059efd415c127ce285a542ee`. Documentation follows.
+- **Now:** a number is kept up to JavaScript's largest exact integer. A view beyond it is refused with a `RangeError`, and the stored number stays. One request still holds at most 100 views per station and 50 entries.
+- **Stations take turns.** Before, the 50 lowest IDs were always sent first, so large numbers there held up all other stations and likes. The new key `radioLastSent` in `meta` keeps the turn over a restart.
+- **Unchanged:** API, server, migrations, database version, retry, Web Locks and lease.
+- **Limit:** at 60 requests per minute and address, 10,000 waiting views of one station take a little over a minute.
+
+| Checked on that commit, in clean clones | Result |
+|---|---|
+| Type check, `npm test` | pass, 141 passed |
+| Queue and delivery in Chromium | 39 passed, 12 of them new |
+| Built app against real Django on SQLite | 26 passed, and the same 26 at the default limit of 60 requests per minute |
+| First installation and offline restart | 9 passed |
+
+10 of the 12 new tests fail on `718ef3f`. The two at 9,999 and 10,000 pass there. The backend is unchanged, so its suites, PostgreSQL, Android and Phases 6B and 6C were not repeated.
+
+**Next Action:** focused independent verification of R1-01.
+
+## Priority 19 · Phase 6E.1-R1 — Approximate Radio Counters and Audit Remediation (RE-AUDITED: ACCEPTED EXCEPT R1-01, SEE PRIORITY 20)
 
 **Status:** **PHASE 6E.0B — OWNER ACCEPTED — CLOSED** · **PHASE 6E.1-R1 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION** · **PHASE 6E.2 — NOT STARTED**. All commits above `5f605690a12448eaae50c7d538d6ad025c21d758` (`origin/v2`) are local. Nothing was pushed, merged, deployed or published.
 

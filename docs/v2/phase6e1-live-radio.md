@@ -1,6 +1,6 @@
 # Phase 6E.1 — Live radio services
 
-**Status:** PHASE 6E.1-R1 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION. Local commits on `v2`. Nothing is deployed.
+**Status:** PHASE 6E.1-R2 — IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION. Local commits on `v2`. Nothing is deployed.
 
 The app shows its stations at once from what it already has, refreshes them in the background, and reports views and likes that survive being offline. This document is the contract. Code comments explain the details.
 
@@ -128,7 +128,7 @@ Everything is in the existing IndexedDB database `fathaker-v2…`. Its version i
 
 Pending numbers do not expire. A damaged entry is ignored, and the valid ones are sent. There is no limit on waiting openings below JavaScript's largest exact integer, 9,007,199,254,740,991 per station. An opening beyond it is refused with an error, and the stored number stays.
 
-**Large numbers take several requests.** One request holds at most 100 views of a station, and each confirmed part is subtracted before the next is sent. With more than 50 stations waiting, they take turns: a request continues after the station that was sent last, also after a restart. Likes go first. At 60 requests per minute, 10,000 waiting views of one station take about two minutes.
+**Large numbers take several requests.** One request holds at most 100 views of a station, and each confirmed part is subtracted before the next is sent. With more than 50 stations waiting, they take turns: a request continues after the station that was sent last, also after a restart. Likes go first. At 60 requests per minute, 10,000 waiting views of one station take a little over a minute.
 
 **Migration of earlier builds.** Development builds of Phase 6E.1 stored one record per event (`radioEvent:*`) and a random `radioInstallationId`. The first delivery turns valid events into pending numbers and deletes the records and the ID, in one transaction. Events that such a build had sent without an answer may be counted again. This has no effect on public users, since no such build was published. A build with live radio off leaves all of this untouched.
 
@@ -194,7 +194,7 @@ The first version counted exactly once: every event had a UUID, every device an 
 | Client queue | one record per event, 150-day limit for unconfirmed views | one record of numbers, no limit |
 | A repeated request | counted once | counted again |
 
-| Audit finding | Status in R1 |
+| Audit finding | Status |
 |---|---|
 | F1 Saving a station from an old Admin form, or changing its rank, erased views and likes | **Corrected.** Saving leaves the counters out; the rank is written alone. |
 | F2 A later refusal hid that an event may have been counted, so it could count twice after pruning | **Superseded.** Receipts, pruning and expiry are gone. A repetition after a lost answer is accepted. Its effect on the displayed count is corrected: pending numbers are always shown once. |
@@ -205,3 +205,4 @@ The first version counted exactly once: every event had a UUID, every device an 
 | F7 A build with live radio off still showed stored live stations | **Corrected.** Such a build reads none of it. |
 | F8 The page of a station named `api` was taken for the API | **Corrected** in the service worker and the preview server. Hosting must follow the rule in §7. |
 | F9 The PostgreSQL browser test checked its database in one process and connected from others | **Corrected.** Every process checks and pins its own target before it connects. |
+| R1-01 (found in R1) Views above 10,000 waiting ones of a station were lost without an error | **Corrected in R2.** What may wait is no longer limited by what one request holds. |
