@@ -2,6 +2,33 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
+## Priority 23 · Phase 6E.2-R1 — Owner decisions and measurement expansion (IMPLEMENTED — PENDING INDEPENDENT REVIEW)
+
+**Status:** **PHASE 6E.1 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.2-R1 — IMPLEMENTED — PENDING INDEPENDENT REVIEW** · **PHASE 6E.3 — NOT STARTED**.
+
+It continues Priority 22 and replaces its event list. Still local, nothing pushed, no Google setting changed, no event sent to Google.
+
+- **Decided:** GA4 is the only analytics platform. Production keeps its property and `G-6NHQ4PT7XH`, 14 months; staging is separate, 2 months. Enhanced Measurement is switched off for V2 at the move, not before.
+- **New in the reports:** Surahs chosen, Ayahs opened from the search, 74 listed search terms, searches without a result, listening in the background, tab against installed app, library ready now.
+- **Never sent:** anything else someone types, pages, the reading position, saved places. The question names the new categories, so earlier answers no longer count.
+- **Read:** [contract](docs/v2/phase6e2-unified-analytics.md) (§6 policies and list), [GA4 blueprint](docs/v2/phase6e2-ga4-blueprint.md), [Ramadan guide](docs/v2/phase6e2-ramadan-reporting.md).
+
+| Checked on `9da8ede0bc883ddd0b9507debb69c907f58f106c` (tree `398755208d266e07dfa3651b91bff4bc19827bf7`), in clean clones | Result |
+|---|---|
+| Type check, `npm test` | pass, 171 passed |
+| Built website in Chromium, every other host answered locally | 12 passed with a stand-in tag, the same 12 with Google's real tag |
+| Android 12 emulator, debug analytics | pass at the second attempt; for the first the emulator had not been started |
+| Trial build with the Firebase SDK, no configuration | compiles |
+| Radio counters end to end, whole product with 604 pages | pass |
+
+**Corrected:** the page name was listed as a custom dimension, but is not sent as one. It would have stayed empty.
+
+**Owner to decide:** approve the list of search terms; whether Google Play's "political or religious beliefs" is declared (recommended).
+
+**Not executed:** as in Priority 22.
+
+**Next action:** independent review of 6E.2 with R1. Phase 6E.3 starts only after owner acceptance.
+
 ## Priority 22 · Phase 6E.2 — Unified Analytics (IMPLEMENTED — PENDING INDEPENDENT REVIEW)
 
 **Status:** **PHASE 6E.1 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.2 — IMPLEMENTED — PENDING INDEPENDENT REVIEW** · **PHASE 6E.3 — NOT STARTED**.

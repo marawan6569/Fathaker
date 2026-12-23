@@ -291,20 +291,38 @@ For the release phase. Automated tests do not prove legal compliance; the texts 
 
 ## 13. Cost
 
-| Compressed with gzip | Before | Analytics off | Production website |
+| Compressed with gzip | Before 6E.2 | Analytics off | Production website |
 |---|---|---|---|
-| All JavaScript of the site | 216.8 KB | 220.6 KB | 223.2 KB |
-| JavaScript of the radio page | 125.9 KB | 128.5 KB | 130.9 KB |
+| All JavaScript of the site | 216.8 KB | 223.1 KB | 226.1 KB |
+| JavaScript of the radio page | 125.9 KB | 130.4 KB | 133.0 KB |
 | Frame | none | none | 1.3 KB, after consent |
 | Google's tag, from Google | none | none | 183 KB, after consent |
 
-- **Loading** the radio page in Chromium on a workstation, median of 10: first paint 52 ms in both cases; ready after 391 ms without analytics and 441 ms with it and consent. The tag came from the same machine, so a real network adds its own time, but nothing waits for it.
-- **Android, debug APK:** 8,029,045 bytes with analytics off, 8,031,897 with the debug collector. A trial build with Firebase had 10,053,089, so the SDK adds about 2.0 MB before any shrinking.
+R1 added about 2.5 KB of this, mostly the list of search terms and the text of the question.
+
+- **Loading**, measured before R1: the radio page in Chromium on a workstation, median of 10: first paint 52 ms in both cases; ready after 391 ms without analytics and 441 ms with it and consent. The tag came from the same machine, so a real network adds its own time, but nothing waits for it.
+- **Android, debug APK:** 8,032,525 bytes with analytics off, 8,035,585 with the debug collector. A trial build with Firebase had 10,083,091, so the SDK adds about 2.0 MB before any shrinking.
 - **While listening:** one short timer every 15 seconds. It runs only while a station plays. Battery use was not measured.
 
 ## 14. Evidence
 
-Commit `59f6f2b3353219d9dcafa1e0d704b12e91ee991b`, tree `8061687663ce5997c7d2fd705837e80ac189c022`, in clean clones on 2026-12-23. The later commits only change documentation.
+**R1:** commit `9da8ede0bc883ddd0b9507debb69c907f58f106c`, tree `398755208d266e07dfa3651b91bff4bc19827bf7`, in clean clones on 2026-12-23. Later commits only change documentation.
+
+| Check | Result |
+|---|---|
+| `npm run check`, `npm test` | pass; 171 passed, 30 of them for analytics |
+| `npm run test:analytics-e2e`, stand-in tag | 12 passed |
+| The same with Google's real tag, every request answered on this machine | 12 passed |
+| Android 12 emulator with WebView 91, debug analytics | pass at the second attempt; the first ended at once, because the emulator had not been started |
+| Heard with the screen off and the app swiped away | 61 seconds, 60 of them reported as background |
+| Trial build with the real Firebase SDK and no configuration | compiles; never run |
+| Radio counters end to end | 26 passed |
+| Whole product with all 604 pages: search, Mushaf, playback, offline | pass |
+| Website of V1 | builds |
+
+Not repeated, because R1 does not touch them: first installation, delivery queue, fail-closed, V1 PWA, Phase 6B and 6C, backend. Their results are those of 6E.2:
+
+**6E.2:** commit `59f6f2b3353219d9dcafa1e0d704b12e91ee991b`, tree `8061687663ce5997c7d2fd705837e80ac189c022`, in clean clones on 2026-12-23.
 
 | Check | Result |
 |---|---|
