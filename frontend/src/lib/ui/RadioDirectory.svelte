@@ -232,6 +232,8 @@
                 alt=""
                 class="station-artwork"
                 src={media.thumb}
+                onerror={(e) => ((e.currentTarget as HTMLImageElement).hidden = true)}
+                onload={(e) => ((e.currentTarget as HTMLImageElement).hidden = false)}
               />{/if}
           </div>
           <div class="station-label">
@@ -263,7 +265,7 @@
             class:liked={$favorites.includes(s.id)}
             aria-pressed={$favorites.includes(s.id)}
             aria-label={"إعجاب بـ " + s.name}
-            onclick={() => favorite(s.id)}><i class="fa-heart"></i></button
+            onclick={() => favorite(s)}><i class="fa-heart"></i></button
           ><button
             type="button"
             class="ds-icon-button ds-primary"

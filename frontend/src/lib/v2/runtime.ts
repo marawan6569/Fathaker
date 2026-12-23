@@ -45,6 +45,8 @@ import {
   type InstallerSnapshot,
 } from "./installer.ts";
 import type { ClientMode } from "./integrity.ts";
+import { EMPTY_RADIO_STATE, loadRadioState, queueView, toggleFavorite, type RadioState } from "./radioQueue.ts";
+import { RadioSync, type SyncReason } from "./radioSync.ts";
 import {
   createOfflineMushafDataProvider,
   type ExtendedOfflineMushafProvider,
@@ -59,6 +61,7 @@ declare const __FATHAKER_V2_CONTENT_BASE__: string;
 declare const __FATHAKER_V2_BUNDLED_CONTENT__: boolean | undefined;
 declare const __FATHAKER_V2_DB_NAME__: string;
 declare const __FATHAKER_V2_ASSET_CACHE__: string;
+declare const __FATHAKER_RADIO_API_BASE__: string | undefined;
 
 export const CONTENT_SCHEMA: "v1" | "v2" =
   typeof __FATHAKER_CONTENT_SCHEMA__ !== "undefined" && __FATHAKER_CONTENT_SCHEMA__ === "v2"
@@ -106,6 +109,10 @@ export const V2_ASSET_CACHE =
   typeof __FATHAKER_V2_ASSET_CACHE__ !== "undefined"
     ? __FATHAKER_V2_ASSET_CACHE__
     : DEFAULT_V2_ASSET_CACHE;
+
+const RADIO_API_BASE = typeof __FATHAKER_RADIO_API_BASE__ !== "undefined" ? __FATHAKER_RADIO_API_BASE__ : "";
+/** Empty when this build has no live radio. The packaged app has no Django behind its own origin. */
+const radioApi = () => (RADIO_API_BASE.startsWith("/") && android() ? "" : RADIO_API_BASE);
 
 export interface StationMediaEntry {
   url?: string;
@@ -197,6 +204,8 @@ export const v2Navigation = writable<ReaderNavigation | null>(null);
 export const v2RadioCatalog = writable<RadioCatalogPackV2 | null>(null);
 export const v2Attribution = writable<SourceAttributionPackV2 | null>(null);
 export const v2Media = writable<LocalMediaCatalog>(EMPTY_MEDIA);
+/** Live catalog, server counters and events that are still to be delivered. */
+export const v2RadioState = writable<RadioState>(EMPTY_RADIO_STATE);
 export const v2Personal = writable<V2PersonalState>({
   loaded: false,
   personalSchemaVersion: PERSONAL_SCHEMA_VERSION,
@@ -386,18 +395,66 @@ export async function loadV2FavoriteStations(
   return ids;
 }
 
-export async function toggleV2FavoriteStation(id: number): Promise<number[]> {
-  const nextIds = await mutatePersonal<number[]>(
-    "favoriteStations",
-    (existing) => {
-      const list = Array.isArray(existing) ? existing : [];
-      return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
-    },
-    V2_DB_NAME,
-  );
+export async function toggleV2FavoriteStation(id: number, slug = ""): Promise<number[]> {
+  let likedInV1 = false;
+  try {
+    likedInV1 = JSON.parse(localStorage.getItem("fathaker_liked_radios") ?? "[]").includes(slug);
+  } catch {
+    /* No readable V1 list. */
+  }
+  const nextIds = await toggleFavorite(V2_DB_NAME, id, { recordLike: Boolean(radioApi()), likedInV1 });
   v2Personal.update((cur) => ({ ...cur, loaded: true, favoriteStations: nextIds }));
-  notifyPersonalUpdated();
+  radioChanged();
+  radioSync?.soon();
   return nextIds;
+}
+
+let radioSync: RadioSync | null = null;
+let radioLoads = 0;
+let radioShown = 0;
+
+async function loadRadio(): Promise<void> {
+  if (typeof indexedDB === "undefined") return;
+  const load = ++radioLoads;
+  try {
+    const state = await loadRadioState(V2_DB_NAME);
+    if (load < radioShown) return; // a later read was faster
+    radioShown = load;
+    v2RadioState.set(state);
+  } catch {
+    /* Keep what is shown. The signed catalog works without any of this. */
+  }
+}
+
+function radioChanged(): void {
+  void loadRadio();
+  notifyPersonalUpdated();
+}
+
+/** Resolves when the attempt is over, whatever its result. */
+export async function syncV2Radio(reason: SyncReason): Promise<void> {
+  await radioSync?.request(reason);
+  await loadRadio();
+}
+
+/**
+ * Record one opening of a station page. Kept in the database until the server has counted it.
+ * Without live radio nothing is recorded, because nothing would ever deliver it.
+ */
+export async function recordV2StationView(stationId: number): Promise<void> {
+  if (!radioApi() || typeof indexedDB === "undefined") return;
+  const doc = document as Document & { prerendering?: boolean };
+  // The browser may render a page ahead of time that the user then never opens.
+  if (doc.prerendering) {
+    await new Promise((resolve) => doc.addEventListener("prerenderingchange", resolve, { once: true }));
+  }
+  try {
+    await queueView(V2_DB_NAME, stationId);
+  } catch {
+    return; // No storage. The page works, this view is lost.
+  }
+  radioChanged();
+  radioSync?.soon();
 }
 
 export async function toggleFavoriteAyah(verseKey: string): Promise<boolean> {
@@ -609,13 +666,25 @@ export function observeV2Tabs(): () => void {
   const installer = getV2Installer();
   void loadV2PersonalData();
   void loadLocalMedia();
+  void loadRadio();
   const stopTabs = installer.observeTabs();
+  if (radioApi()) {
+    radioSync = new RadioSync({ api: radioApi(), dbName: V2_DB_NAME, onChange: radioChanged });
+    void radioSync.request("start");
+  }
+  const online = () => void radioSync?.request("online");
+  const visible = () => {
+    if (!document.hidden) void radioSync?.request("visible");
+  };
+  window.addEventListener("online", online);
+  document.addEventListener("visibilitychange", visible);
 
   if (typeof BroadcastChannel !== "undefined") {
     personalChannel = new BroadcastChannel(`${V2_DB_NAME}-personal`);
     personalChannel.onmessage = ({ data }) => {
       if (data?.kind === "personal_updated") {
         void loadV2PersonalData();
+        void loadRadio();
       }
     };
   }
@@ -635,6 +704,8 @@ export function observeV2Tabs(): () => void {
       removeBookmark: (vk: string) => removeV2Bookmark(vk),
       loadFavoriteStations: (stations: Array<{ id: number; slug: string }>) => loadV2FavoriteStations(stations),
       toggleFavoriteStation: (id: number) => toggleV2FavoriteStation(id),
+      getRadioState: () => get(v2RadioState),
+      syncRadio: (reason: SyncReason) => syncV2Radio(reason),
       setReaderPreference: (key: "showMutashabihat" | "fontScale", value: boolean | number) =>
         setV2ReaderPreference(key, value),
       clearReadingPosition: () => clearV2ReadingPosition(),
@@ -681,6 +752,10 @@ export function observeV2Tabs(): () => void {
   }
   return () => {
     stopTabs();
+    radioSync?.stop();
+    radioSync = null;
+    window.removeEventListener("online", online);
+    document.removeEventListener("visibilitychange", visible);
     personalChannel?.close();
     personalChannel = null;
   };

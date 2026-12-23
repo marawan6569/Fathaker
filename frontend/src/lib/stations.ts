@@ -39,9 +39,9 @@ export async function loadFavorites(stations: Station[]) {
     db.close();
   }
 }
-export async function favorite(id: number) {
+export async function favorite({ id, slug }: Station) {
   if (IS_V2_PRODUCT) {
-    const ids = await toggleV2FavoriteStation(id);
+    const ids = await toggleV2FavoriteStation(id, slug);
     favorites.set(ids);
     return;
   }

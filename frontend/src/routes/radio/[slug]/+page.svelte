@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { afterNavigate } from "$app/navigation";
   import { catalog } from "../../../lib/catalog";
+  import { recordV2StationView, syncV2Radio } from "../../../lib/v2/runtime";
   import {
     favorite,
     favorites,
@@ -8,10 +10,34 @@
     tune,
   } from "../../../lib/stations";
   import { connected, hasPlayIntent, playback, volume, mute } from "../../../lib/playback";
-  let { data }: { data: { name: string; slug: string } } = $props();
+  let { data }: { data: { id: number; name: string; slug: string } } = $props();
+  // By ID as well, because a station can be renamed after its page was built.
   let station = $derived(
-    $catalog?.data.stations.find((s) => s.slug === data.slug),
+    $catalog?.data.stations.find((s) => s.slug === data.slug) ??
+      $catalog?.data.stations.find((s) => s.id === data.id),
   );
+  let name = $derived(station?.name ?? data.name);
+  // Entering the page is one view, also by reload or Back. Nothing that happens while it stays open is.
+  let opened = $state("");
+  afterNavigate(({ from, to }) => {
+    const samePage = from?.route.id === to?.route.id && from?.params?.slug === to?.params?.slug;
+    if (!samePage) opened = to?.params?.slug ?? "";
+  });
+  $effect(() => {
+    const id = station?.id ?? ($catalog ? 0 : data.id);
+    if (!id || opened !== data.slug) return;
+    opened = "";
+    void recordV2StationView(id);
+  });
+  // Unknown here, but it may have been added since the last refresh.
+  let looking = $state(false);
+  let lookedFor = "";
+  $effect(() => {
+    if (!$catalog || station || lookedFor === data.slug) return;
+    lookedFor = data.slug;
+    looking = true;
+    void syncV2Radio("lookup").finally(() => (looking = false));
+  });
   let media = $derived(station && $catalog?.media.stations[station.id]);
   let art = $derived(($connected && media?.artwork) || media?.thumb || "/brand/radio-placeholder.png");
   let playing = $derived(
@@ -23,7 +49,7 @@
   });
 </script>
 
-<svelte:head><title>فذكر | {data.name}</title></svelte:head>
+<svelte:head><title>فذكر | {name || "الإذاعات"}</title></svelte:head>
 <div class="detail-hero">
   <div class="hero-bg" style:background-image={'url("' + art + '")'}></div>
   <div class="hero-overlay"></div>
@@ -33,18 +59,19 @@
       <img
         class="detail-art"
         src={art}
-        alt={data.name}
+        alt={name}
         onerror={(e) => {
           const img = e.currentTarget as HTMLImageElement;
-          const fallback = media?.thumb || "/brand/radio-placeholder.png";
-          if (img.getAttribute("src") !== fallback) img.src = fallback;
+          const placeholder = "/brand/radio-placeholder.png";
+          const failed = img.getAttribute("src");
+          if (failed !== placeholder) img.src = (failed !== media?.thumb && media?.thumb) || placeholder;
         }}
       />
     </div>
     <div class="detail-visualizer" class:paused={!playing}>
       {#each Array(20) as _}<div class="vis-bar"></div>{/each}
     </div>
-    <h1 class="detail-title">{data.name}</h1>
+    <h1 class="detail-title">{name}</h1>
     {#if station}<div class="detail-tags">
         {#each $catalog?.stationTags.get(station.id) ?? [] as t}<span
             class="detail-tag">{t}</span
@@ -89,7 +116,7 @@
           class="detail-like-btn"
           class:liked={$favorites.includes(station.id)}
           aria-pressed={$favorites.includes(station.id)}
-          onclick={() => favorite(station!.id)}
+          onclick={() => favorite(station!)}
           ><i class="fa-heart"></i> إعجاب</button
         ><button
           class="detail-share-btn"
@@ -97,6 +124,9 @@
           ><i class="fa-share-alt"></i> مشاركة</button
         >
       </div>
-      <p role="status">{notice}</p>{/if}
+      <p role="status">{notice}</p>
+    {:else if $catalog}<p role="status">
+        {looking ? "جارٍ البحث عن الإذاعة" : "هذه الإذاعة غير متاحة الآن"}
+      </p>{/if}
   </div>
 </div>

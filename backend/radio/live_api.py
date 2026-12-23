@@ -109,7 +109,7 @@ def public_https_url(url):
         parts.port  # raises for an invalid port
     except ValueError:
         return None
-    return url if usable and not re.search(r'[\s"\'<>\\]', url) else None
+    return url if usable and not re.search(r'[\s"\'<>\\@]', url) else None
 
 
 def catalog_payload(request):
@@ -122,7 +122,7 @@ def catalog_payload(request):
             return public_https_url(request.build_absolute_uri(image_url(radio.image, variant))) if radio.image else None
 
         stations.append({
-            'id': radio.pk, 'name': radio.name, 'slug': radio.slug, 'description': radio.description or '',
+            'id': radio.pk, 'name': radio.name, 'slug': radio.slug, 'description': (radio.description or '')[:10000],
             'streamUrl': public_https_url(radio.stream_url),
             'image': radio.image.name if radio.image else None,
             'thumbUrl': artwork('thumb'), 'artworkUrl': artwork('artwork'),

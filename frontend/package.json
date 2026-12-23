@@ -11,8 +11,10 @@
     "check": "node scripts/prepare.mjs && svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "build": "node scripts/build.mjs",
     "pretest": "node scripts/prepare.mjs",
-    "test": "node --test tests/search.mjs tests/audio.mjs tests/mushaf.mjs tests/v2-offline.mjs tests/v2-signing-unit.mjs tests/v2-packaging-hardening.mjs tests/v2-release-policy.mjs tests/v2-output-directory.mjs tests/v2-release-builds.mjs tests/v2-android-packaging.mjs",
+    "test": "node --test tests/search.mjs tests/audio.mjs tests/mushaf.mjs tests/v2-offline.mjs tests/v2-signing-unit.mjs tests/v2-packaging-hardening.mjs tests/v2-release-policy.mjs tests/v2-output-directory.mjs tests/v2-release-builds.mjs tests/v2-android-packaging.mjs tests/v2-radio-live.mjs",
     "test:first-install": "node --test tests/v2-first-install.mjs",
+    "test:radio": "node --test tests/v2-radio-sync.mjs",
+    "test:radio-e2e": "node --test tests/v2-radio-e2e.mjs",
     "test:pwa": "node tests/browser.mjs",
     "preview": "python3 -m http.server 4173 --bind 127.0.0.1 --directory build"
   },

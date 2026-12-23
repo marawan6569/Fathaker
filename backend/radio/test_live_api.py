@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 import threading
 import uuid
 from datetime import timedelta
@@ -372,3 +375,20 @@ class ConcurrentDeliveryTests(TransactionTestCase):
         self.deliver([[like(self.stations[0], installation)] for _ in range(8)])
         self.assertEqual(Radio.objects.get(pk=self.stations[0].pk).likes_count, 8)
         self.assertEqual(RadioInstallationLike.objects.count(), 1)
+
+
+class SettingsTests(TestCase):
+    def test_only_exact_origins_can_be_configured(self):
+        def check(origins, production):
+            env = {**os.environ, 'RADIO_API_ALLOWED_ORIGINS': origins, 'DEBUG': '0', 'DEBLOYED': '1' if production else '0',
+                   'SECRETKEY': 'x' * 60, 'ALLOWEDHOSTS': 'a.test', 'TRUSTEDORIGINS': 'https://a.test', 'GS_BUCKET_NAME': 'none',
+                   'DATABASE_URL': 'postgresql://nobody@127.0.0.1:1/none' if production else ''}
+            code = 'from fathaker import settings; print(sorted(settings.RADIO_API_ALLOWED_ORIGINS))'
+            done = subprocess.run([sys.executable, '-c', code], cwd=settings.BASE_DIR, env=env, capture_output=True, text=True)
+            return done.stdout.strip() if done.returncode == 0 else done.stderr.strip().splitlines()[-1]
+
+        self.assertEqual(check('https://localhost; https://app.example.org', True), "['https://app.example.org', 'https://localhost']")
+        self.assertEqual(check('http://127.0.0.1:4311', False), "['http://127.0.0.1:4311']")
+        for origins in ('*', 'https://*', 'https://*.example.org', 'https://a.test/', 'null', 'http://127.0.0.1:4311', 'http://a.test'):
+            with self.subTest(origins):
+                self.assertIn('ImproperlyConfigured', check(origins, True))

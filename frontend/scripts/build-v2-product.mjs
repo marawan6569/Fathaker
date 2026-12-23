@@ -11,6 +11,8 @@
  * - `clientMode` is `production` or `private_development` (the default when omitted).
  * - `entryPath` is a channel pointer or a direct release manifest. The runtime installs through
  *   whichever one the build was given.
+ * - FATHAKER_RADIO_API names the server of the live radio catalog and counters: `same-origin`, an exact
+ *   origin such as https://api.example.org, or `off` (the default). See `radio-api.mjs`.
  * - FATHAKER_BUNDLE_V2_CONTENT=1 ships the release inside the site. Otherwise the site has no
  *   content-v2/ directory at all.
  *
@@ -36,6 +38,7 @@ import {
   verifyV2BundleForPackaging,
 } from "./verify-v2-bundle.mjs";
 import { inspectOutput, openStage, resolveOutputDir } from "./output-dir.mjs";
+import { radioApiBase } from "./radio-api.mjs";
 import { assertStaticSources } from "./static-sources.mjs";
 import {
   isPrecachedSitePath,
@@ -92,7 +95,7 @@ const radioPack = verifiedBundle?.radioCatalogPack;
 if (radioPack && Array.isArray(radioPack.stations)) {
   stationEntries = [...radioPack.stations]
     .sort((a, b) => a.rank - b.rank)
-    .map(({ slug, name }) => ({ slug, name }));
+    .map(({ id, slug, name }) => ({ id, slug, name }));
   if (mediaCatalog?.navigation && Array.isArray(radioPack.navigation)) {
     navEntries = radioPack.navigation
       .map((link) => ({
@@ -108,6 +111,8 @@ const dbName = PRODUCT_DB_NAMES[clientMode];
 const assetCacheName = `${dbName}-assets`;
 const v2ContentBase = process.env.FATHAKER_V2_CONTENT_BASE || "/content-v2";
 
+const radioApi = radioApiBase(process.env.FATHAKER_RADIO_API, clientMode);
+
 const env = {
   ...process.env,
   FATHAKER_CONTENT_SCHEMA: "v2",
@@ -115,6 +120,7 @@ const env = {
   FATHAKER_V2_CHANNEL: entryType === "channel" ? entryPath : defaultChannel,
   FATHAKER_V2_MANIFEST: entryType === "manifest" ? entryPath : "",
   FATHAKER_V2_CONTENT_BASE: v2ContentBase,
+  FATHAKER_RADIO_API_BASE: radioApi,
   FATHAKER_BUNDLE_V2_CONTENT: bundleV2Content ? "1" : "0",
   FATHAKER_V2_DB_NAME: dbName,
   FATHAKER_V2_ASSET_CACHE: assetCacheName,
@@ -131,12 +137,13 @@ const identity = createHash("sha256")
   .update(env.FATHAKER_V2_CHANNEL)
   .update(env.FATHAKER_V2_MANIFEST)
   .update(env.FATHAKER_V2_CONTENT_BASE)
+  .update(env.FATHAKER_RADIO_API_BASE)
   .update(env.FATHAKER_BUNDLE_V2_CONTENT)
   .update(env.FATHAKER_STATION_ENTRIES)
   .update(env.FATHAKER_NAVIGATION)
   .update(env.FATHAKER_V2_TRUST_ROOTS_JSON || "");
 
-for (const root of ["src", "scripts", "static", "../shared/contracts/v2"]) {
+for (const root of ["src", "scripts", "static", "../shared/contracts/v2", "../shared/contracts/live"]) {
   const absRoot = path.join(frontendRoot, root);
   if (!fs.existsSync(absRoot)) continue;
   for (const file of fs.readdirSync(absRoot, { recursive: true }).sort()) {
@@ -366,6 +373,7 @@ self.addEventListener("fetch", (event) => {
   if (
     url.pathname.startsWith("/admin/") ||
     url.pathname.startsWith("/api/") ||
+    url.pathname.startsWith("/radio/api/") ||
     url.pathname.startsWith("/accounts/") ||
     url.pathname.startsWith("/content-v2/channels/") ||
     url.pathname.startsWith("/content-v2/releases/") ||
@@ -398,6 +406,10 @@ self.addEventListener("fetch", (event) => {
   let target = url.pathname;
   if (!shell.includes(target) && req.mode === "navigate" && !target.endsWith("/") && shell.includes(target + "/")) {
     target = target + "/";
+  }
+  // A station added after this build has no page of its own. The shell page looks it up at run time.
+  if (!shell.includes(target) && req.mode === "navigate" && /^\\/radio\\/[^/]+\\/?$/.test(target)) {
+    target = "/station-shell.html";
   }
   if (shell.includes(target)) {
     event.respondWith(
@@ -481,6 +493,7 @@ console.log(
       dbName,
       assetCacheName,
       cacheName,
+      radioApi: radioApi || "off",
       stationRoutes,
       shellAssetCount,
       shellTotalBytes,

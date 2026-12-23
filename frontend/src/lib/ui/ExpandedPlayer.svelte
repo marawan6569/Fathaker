@@ -79,7 +79,7 @@
               class="fullscreen-like-btn"
               class:liked
               aria-pressed={liked}
-              onclick={() => favorite(station!.id)}
+              onclick={() => favorite(station!)}
               ><i class="fa-heart"></i> {liked ? "مفضلة" : "إعجاب"}</button
             ><button
               class="fullscreen-share-btn"

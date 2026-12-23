@@ -91,6 +91,8 @@ const v2Entries = [
   ["RenderProfilesPackV2", "validRenderProfilesPackV2", "render-profiles"],
   ["RadioCatalogPackV2", "validRadioCatalogPackV2", "radio-catalog"],
   ["SourceAttributionPackV2", "validSourceAttributionPackV2", "source-attribution"],
+  ["RadioLiveCatalog", "validRadioLiveCatalog", "../live/radio-catalog"],
+  ["RadioEventsResult", "validRadioEventsResult", "../live/radio-events-result"],
 ];
 const ajvV2 = new Ajv({ code: { source: true, esm: true } });
 const v2ExportMap = {};

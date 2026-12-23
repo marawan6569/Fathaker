@@ -143,14 +143,14 @@ export interface UserPersonalData {
   fontScale?: number;
 }
 
-function idbReq<T>(req: IDBRequest<T>): Promise<T> {
+export function idbReq<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error ?? new Error("IndexedDB request failed"));
   });
 }
 
-function idbTxDone(tx: IDBTransaction): Promise<void> {
+export function idbTxDone(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error ?? new Error("IndexedDB transaction aborted"));
@@ -423,17 +423,18 @@ export async function setStagingInstall(
 
 export async function acquireInstallerLock(
   ownerId: string,
-  options: { dbName?: string; ttlMs?: number } = {},
+  options: { dbName?: string; ttlMs?: number; key?: string } = {},
 ): Promise<boolean> {
   const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
   const ttlMs = options.ttlMs ?? DEFAULT_INSTALLER_LOCK_TTL_MS;
+  const key = options.key ?? "installerLock";
   const db = await openV2Database(dbName);
   try {
     const tx = db.transaction("meta", "readwrite", { durability: "strict" });
     const done = idbTxDone(tx);
     const store = tx.objectStore("meta");
     let acquired = false;
-    const req = store.get("installerLock");
+    const req = store.get(key);
     req.onsuccess = () => {
       const now = Date.now();
       const existing = req.result as InstallerLeaseLock | undefined;
@@ -445,7 +446,7 @@ export async function acquireInstallerLock(
             acquiredAt: existing?.ownerId === ownerId ? existing.acquiredAt : now,
             expiresAt: now + ttlMs,
           } satisfies InstallerLeaseLock,
-          "installerLock",
+          key,
         );
       }
     };
@@ -458,17 +459,18 @@ export async function acquireInstallerLock(
 
 export async function renewInstallerLock(
   ownerId: string,
-  options: { dbName?: string; ttlMs?: number } = {},
+  options: { dbName?: string; ttlMs?: number; key?: string } = {},
 ): Promise<boolean> {
   const dbName = options.dbName ?? DEFAULT_V2_DB_NAME;
   const ttlMs = options.ttlMs ?? DEFAULT_INSTALLER_LOCK_TTL_MS;
+  const key = options.key ?? "installerLock";
   const db = await openV2Database(dbName);
   try {
     const tx = db.transaction("meta", "readwrite", { durability: "strict" });
     const done = idbTxDone(tx);
     const store = tx.objectStore("meta");
     let renewed = false;
-    const req = store.get("installerLock");
+    const req = store.get(key);
     req.onsuccess = () => {
       const existing = req.result as InstallerLeaseLock | undefined;
       if (existing && existing.ownerId === ownerId) {
@@ -479,7 +481,7 @@ export async function renewInstallerLock(
             acquiredAt: existing.acquiredAt,
             expiresAt: Date.now() + ttlMs,
           } satisfies InstallerLeaseLock,
-          "installerLock",
+          key,
         );
       }
     };
@@ -493,17 +495,18 @@ export async function renewInstallerLock(
 export async function releaseInstallerLock(
   ownerId: string,
   dbName: string = DEFAULT_V2_DB_NAME,
+  key = "installerLock",
 ): Promise<void> {
   const db = await openV2Database(dbName);
   try {
     const tx = db.transaction("meta", "readwrite", { durability: "strict" });
     const done = idbTxDone(tx);
     const store = tx.objectStore("meta");
-    const req = store.get("installerLock");
+    const req = store.get(key);
     req.onsuccess = () => {
       const existing = req.result as InstallerLeaseLock | undefined;
       if (existing && existing.ownerId === ownerId) {
-        store.delete("installerLock");
+        store.delete(key);
       }
     };
     await done;

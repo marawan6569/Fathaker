@@ -40,7 +40,7 @@ const PUBLICATION_MODES = { production: "public_eligible", private_development: 
 // Together with OTHER_PATHS, the only paths allowed outside content-v2/.
 const PRECACHED_PATHS = [
   ...STATIC_ASSET_PATHS,
-  /^(?:index\.html|__data\.json)$/,
+  /^(?:index\.html|station-shell\.html|__data\.json)$/,
   /^(?:المكتبة|المصادر|radio|verses\/(?:mushaf|search|mutashabihat))\/index\.html$/,
   /^radio\/[-\p{L}\p{M}\p{N}_]+\/index\.html$/u,
   /^_app\/(?:version\.json|immutable\/[\w./-]+\.(?:js|css|woff2|svg|png|webp))$/,

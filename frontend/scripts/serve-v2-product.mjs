@@ -78,6 +78,8 @@ const server = http.createServer((req, res) => {
     } else if (candidate && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
       filePath = candidate;
     }
+    // Hosting needs the same rule: a station without a generated page opens the station shell.
+    if (!filePath && /^\/radio\/[^/]+\/?$/.test(rawPath)) filePath = path.join(siteDir, "station-shell.html");
     isImmutable = rawPath.startsWith("/_app/immutable/");
   }
 
