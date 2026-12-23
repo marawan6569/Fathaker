@@ -24,6 +24,7 @@ import type {
   RenderProfilesPackV2,
   SourceAttributionPackV2,
 } from "../contracts.v2.generated";
+import { CORE_PACK_KINDS_V2 } from "../contracts.v2.generated.ts";
 import {
   validChannelV2,
   validManifestV2,
@@ -61,6 +62,7 @@ export class ManifestValidationError extends Error {
     | "UNSAFE_PATH"
     | "INVALID_DEPENDENCY"
     | "PACK_HASH_MISMATCH"
+    | "PACK_KIND_MISMATCH"
     | "SIZE_LIMIT_EXCEEDED"
     | "EXCLUDED_ASSET"
     | "UNSIGNED_MANIFEST"
@@ -319,6 +321,22 @@ export async function validateManifestForClient(
       throw new ManifestValidationError(
         "PRIVATE_MANIFEST_REJECTED",
         `Production client refused ineligible pack '${pack.id}' (distributionEligible=false).`,
+      );
+    }
+    // `kind` decides whether a pack is decoded and checked as JSON, so a signed manifest must not
+    // be able to relabel a core pack, make it optional, or hide JSON among cached binary assets.
+    const coreKind = CORE_PACK_KINDS_V2[pack.id];
+    if (coreKind !== undefined && (pack.kind !== coreKind || !pack.required)) {
+      throw new ManifestValidationError(
+        "PACK_KIND_MISMATCH",
+        `Core pack '${pack.id}' must be a required '${coreKind}' pack, got kind='${pack.kind}' required=${pack.required}.`,
+      );
+    }
+    const jsonArtifacts = pack.artifacts.filter((art) => /^application\/json\b/i.test(art.mediaType)).length;
+    if (pack.kind === "indexeddb-json" ? pack.artifacts.length !== 1 || jsonArtifacts !== 1 : jsonArtifacts > 0) {
+      throw new ManifestValidationError(
+        "PACK_KIND_MISMATCH",
+        `Pack '${pack.id}' artifacts do not match its kind '${pack.kind}'.`,
       );
     }
     packMap.set(pack.id, pack);

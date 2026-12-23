@@ -20,6 +20,7 @@ export default {
     __FATHAKER_CONTENT_SCHEMA__: JSON.stringify(process.env.FATHAKER_CONTENT_SCHEMA || "v1"),
     __FATHAKER_CLIENT_MODE__: JSON.stringify(process.env.FATHAKER_CLIENT_MODE || "production"),
     __FATHAKER_V2_CHANNEL__: JSON.stringify(process.env.FATHAKER_V2_CHANNEL || "channels/public.json"),
+    __FATHAKER_V2_MANIFEST__: JSON.stringify(process.env.FATHAKER_V2_MANIFEST || ""),
     __FATHAKER_V2_CONTENT_BASE__: JSON.stringify(v2ContentBase),
     __FATHAKER_V2_BUNDLED_CONTENT__: JSON.stringify(process.env.FATHAKER_BUNDLE_V2_CONTENT === "1"),
     __FATHAKER_V2_DB_NAME__: JSON.stringify(process.env.FATHAKER_V2_DB_NAME || "fathaker-product-v2"),

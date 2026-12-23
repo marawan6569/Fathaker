@@ -6,25 +6,51 @@
  * Strictly refuses to emit private product builds inside the Git repository.
  *
  * Usage:
- *   node scripts/build-v2-product.mjs <privateOutDir> <publishedV2RepoDir> [legacyMediaDir] [clientMode]
+ *   node scripts/build-v2-product.mjs <privateOutDir> <publishedV2RepoDir> [legacyMediaDir] [clientMode] [entryPath]
+ *
+ * - `clientMode` is `production` or `private_development` (the default when omitted).
+ * - `entryPath` is a channel pointer or a direct release manifest. The runtime installs through
+ *   whichever one the build was given.
+ * - FATHAKER_BUNDLE_V2_CONTENT=1 ships the release inside the site. Otherwise the site has no
+ *   content-v2/ directory at all.
+ *
+ * Content consistency: the repository is read once. The station list, the bundled files and
+ * `fathaker-build.json` all come from the bytes that were verified in that read, and the finished
+ * tree is verified again before it replaces the previous output.
+ *
+ * Failure behaviour: an ordinary error leaves the previous output in place. Replacement takes two
+ * renames, so it is not atomic across a crash or power loss. After one, look for the previous
+ * output in the sibling `.<name>.bak-*` directory and rename it back.
+ *
+ * Replacing an output deletes it, so an existing <privateOutDir> must be empty or an earlier
+ * Fathaker V2 site. Anything else is refused and left alone.
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
+// Loading the verifier also generates the git-ignored contract files that the build itself needs.
 import {
-  verifyStagedContentDirectory,
+  entryTypeOf,
+  normalizeClientMode,
+  syntheticTrustOptionsFromEnv,
   verifyV2BundleForPackaging,
 } from "./verify-v2-bundle.mjs";
+import {
+  BUILD_METADATA_FILE,
+  isPrecachedSitePath,
+  PRODUCT_DB_NAMES,
+  verifyProductSite,
+} from "./v2-product-site.mjs";
 
 const outDirArg = process.argv[2];
 const contentRepoArg = process.argv[3];
 const legacyMediaArg = process.argv[4] || "";
-const clientMode = process.argv[5] === "production" ? "production" : "private_development";
-const entryPath =
-  process.argv[6] ||
-  (clientMode === "production" ? "channels/public.json" : "channels/private-dev.json");
+const clientMode = normalizeClientMode(process.argv[5] || "private_development");
+const defaultChannel = clientMode === "production" ? "channels/public.json" : "channels/private-dev.json";
+const entryPath = process.argv[6] || defaultChannel;
+const entryType = entryTypeOf(entryPath);
 
 if (!outDirArg || !contentRepoArg) {
   console.error(
@@ -42,12 +68,27 @@ if (outDir === repoRoot || outDir.startsWith(repoRoot + path.sep)) {
   throw new Error(`Refusing to build private V2 product inside Git repository: ${outDir}`);
 }
 
+/** True if an output exists that may be replaced, false if there is none. */
+function hasReplaceableOutput() {
+  const current = fs.lstatSync(outDir, { throwIfNoEntry: false });
+  if (!current) return false;
+  const worker = path.join(outDir, "sw.js");
+  const owned = !process.getuid || current.uid === process.getuid();
+  const isEmptyOrSite = () =>
+    fs.readdirSync(outDir).length === 0 ||
+    (fs.existsSync(worker) && fs.readFileSync(worker).includes("v2DbName="));
+  if (!current.isDirectory() || !owned || !isEmptyOrSite()) {
+    throw new Error(
+      `OUTPUT_NOT_REPLACEABLE: '${outDir}' exists and is not an earlier Fathaker V2 site. Choose another directory.`,
+    );
+  }
+  return true;
+}
+hasReplaceableOutput(); // before the build, and again just before the replacement
+
 const bundleV2Content = process.env.FATHAKER_BUNDLE_V2_CONTENT === "1";
-const syntheticPackagingTest = process.env.FATHAKER_SYNTHETIC_PACKAGING_TEST === "1";
-const rawSyntheticRoots =
-  syntheticPackagingTest && process.env.FATHAKER_SYNTHETIC_TEST_TRUST_ROOTS_JSON
-    ? JSON.parse(process.env.FATHAKER_SYNTHETIC_TEST_TRUST_ROOTS_JSON)
-    : undefined;
+const trustOptions = syntheticTrustOptionsFromEnv();
+const { syntheticPackagingTest, overrideTrustRoots: rawSyntheticRoots } = trustOptions;
 
 if (clientMode === "production" && !syntheticPackagingTest && process.env.FATHAKER_V2_TRUST_ROOTS_JSON) {
   throw new Error(
@@ -55,26 +96,13 @@ if (clientMode === "production" && !syntheticPackagingTest && process.env.FATHAK
   );
 }
 
-// 1. Ensure generated v1 + v2 contracts/validators are up to date
-execFileSync(process.execPath, [path.join(frontendRoot, "scripts/prepare.mjs")], {
-  cwd: frontendRoot,
-  stdio: "inherit",
-});
-
-// 2. Cryptographically authenticate channel/direct-manifest BEFORE reading metadata or emitting any files
-const entryFile = path.join(contentRepoDir, entryPath);
-const entryExists = fs.existsSync(entryFile);
+// 1. Cryptographically authenticate channel/direct-manifest BEFORE reading metadata or emitting any files
 let verifiedBundle = null;
-
-if (bundleV2Content || entryExists) {
-  verifiedBundle = await verifyV2BundleForPackaging(contentRepoDir, entryPath, {
-    clientMode,
-    overrideTrustRoots: rawSyntheticRoots,
-    syntheticPackagingTest,
-  });
+if (bundleV2Content || fs.existsSync(path.join(contentRepoDir, entryPath))) {
+  verifiedBundle = await verifyV2BundleForPackaging(contentRepoDir, entryPath, { clientMode, ...trustOptions });
 }
 
-// 3. Extract station & navigation entries strictly from the VERIFIED radio-catalog pack
+// 2. Extract station & navigation entries strictly from the VERIFIED radio-catalog pack
 let stationEntries = [];
 let navEntries = [];
 let mediaCatalog = null;
@@ -102,9 +130,8 @@ if (radioPack && Array.isArray(radioPack.stations)) {
   }
 }
 
-const dbName = clientMode === "production" ? "fathaker-product-pub-v2" : "fathaker-product-v2";
-const assetCacheName =
-  clientMode === "production" ? "fathaker-product-pub-v2-assets" : "fathaker-product-v2-assets";
+const dbName = PRODUCT_DB_NAMES[clientMode];
+const assetCacheName = `${dbName}-assets`;
 const v2ContentBase = process.env.FATHAKER_V2_CONTENT_BASE || "/content-v2";
 
 // Isolate build into a fresh sibling staging directory so failures NEVER leave partial or stale output
@@ -122,7 +149,8 @@ const env = {
   ...process.env,
   FATHAKER_CONTENT_SCHEMA: "v2",
   FATHAKER_CLIENT_MODE: clientMode,
-  FATHAKER_V2_CHANNEL: entryPath,
+  FATHAKER_V2_CHANNEL: entryType === "channel" ? entryPath : defaultChannel,
+  FATHAKER_V2_MANIFEST: entryType === "manifest" ? entryPath : "",
   FATHAKER_V2_CONTENT_BASE: v2ContentBase,
   FATHAKER_BUNDLE_V2_CONTENT: bundleV2Content ? "1" : "0",
   FATHAKER_V2_DB_NAME: dbName,
@@ -139,6 +167,7 @@ const identity = createHash("sha256")
   .update(env.FATHAKER_CONTENT_SCHEMA)
   .update(env.FATHAKER_CLIENT_MODE)
   .update(env.FATHAKER_V2_CHANNEL)
+  .update(env.FATHAKER_V2_MANIFEST)
   .update(env.FATHAKER_V2_CONTENT_BASE)
   .update(env.FATHAKER_BUNDLE_V2_CONTENT)
   .update(env.FATHAKER_STATION_ENTRIES)
@@ -164,40 +193,17 @@ let shellTotalBytes = 0;
 let cacheName = "";
 
 try {
-  // 4. Build the actual SvelteKit product with adapter-static into isolated stageDir
+  // 3. Build the actual SvelteKit product with adapter-static into isolated stageDir
   execFileSync(process.execPath, [path.join(frontendRoot, "node_modules/vite/bin/vite.js"), "build"], {
     cwd: frontendRoot,
     env,
     stdio: "inherit",
   });
 
-  // 4a. Audit compiled production JS bundle to ensure ZERO dev trust roots, private keys, or morphology refs
-  if (clientMode === "production") {
-    const appDir = path.join(stageDir, "_app");
-    if (fs.existsSync(appDir)) {
-      const forbiddenNeedles = [
-        "fathaker-dev-2026-k1",
-        "fathaker-dev-2026-k2",
-        "BEGIN PRIVATE KEY",
-        "BEGIN RSA PRIVATE KEY",
-        "quran-morphology",
-      ];
-      for (const entry of fs.readdirSync(appDir, { recursive: true })) {
-        const full = path.join(appDir, String(entry));
-        if (!fs.statSync(full).isFile() || !/\.(?:js|mjs|css|json)$/i.test(String(entry))) continue;
-        const text = fs.readFileSync(full, "utf8");
-        for (const needle of forbiddenNeedles) {
-          if (text.includes(needle)) {
-            throw new Error(
-              `PRODUCTION_BUNDLE_LEAK: Forbidden marker '${needle}' found in compiled production asset '${entry}'.`,
-            );
-          }
-        }
-      }
-    }
-  }
+  // Vite copies all of static/. V2 never reads the neutral v1 corpus that prepare.mjs puts there.
+  fs.rmSync(path.join(stageDir, "content"), { recursive: true, force: true });
 
-  // 5. Mount optional legacy local-media (station thumbs/artwork + 18,708 ayah audio links)
+  // 4. Mount optional legacy local-media (station thumbs/artwork + 18,708 ayah audio links)
   const localMediaDir = path.join(stageDir, "local-media");
   fs.mkdirSync(localMediaDir, { recursive: true });
   if (legacyMediaArg && fs.existsSync(path.resolve(legacyMediaArg))) {
@@ -215,75 +221,44 @@ try {
     );
   }
 
-  // 5b. Copy ONLY cryptographically verified content-v2 files into stageDir/content-v2/
+  // 5. Write the verified bytes themselves. The repository may have changed since it was read.
   if (bundleV2Content) {
-    if (!verifiedBundle) {
-      throw new Error("VERIFICATION_MISSING: Cannot bundle V2 content without a verified bundle result.");
-    }
-    const bundledRoot = path.join(stageDir, "content-v2");
-    fs.mkdirSync(bundledRoot, { recursive: true });
-    let bundledBytes = 0;
-    for (const rel of verifiedBundle.relPaths) {
-      if (rel.includes("..") || rel.includes("QCF_SurahHeader_COLOR")) {
-        throw new Error(`Refusing unsafe/excluded bundled content path: ${rel}`);
-      }
-      const src = path.resolve(contentRepoDir, rel);
-      if (!src.startsWith(contentRepoDir + path.sep) || !fs.existsSync(src)) {
-        throw new Error(`Missing required verified content artifact for bundling: ${rel}`);
-      }
-      const dst = path.resolve(bundledRoot, rel);
-      if (!dst.startsWith(bundledRoot + path.sep)) {
-        throw new Error(`Bundled destination escapes content-v2 root: ${rel}`);
-      }
+    for (const [rel, bytes] of verifiedBundle.files) {
+      const dst = path.join(stageDir, "content-v2", rel);
       fs.mkdirSync(path.dirname(dst), { recursive: true });
-      fs.copyFileSync(src, dst);
-      bundledBytes += fs.statSync(dst).size;
+      fs.writeFileSync(dst, bytes);
     }
-
-    // Re-verify the exact staged directory with strict recursive unlisted-file rejection
-    await verifyStagedContentDirectory(bundledRoot, {
-      clientMode,
-      entryRelPath: entryPath,
-      overrideTrustRoots: rawSyntheticRoots,
-      syntheticPackagingTest,
-    });
-
+    const { identity } = verifiedBundle;
     bundledContentSummary = {
-      releaseId: verifiedBundle.manifest.releaseId,
-      publicationMode: verifiedBundle.manifest.publicationMode,
-      entryType: verifiedBundle.entryType,
+      releaseId: identity.releaseId,
+      publicationMode: identity.publicationMode,
+      entryType,
       entryPath,
-      fileCount: verifiedBundle.relPaths.length,
-      uncompressedBytes: bundledBytes,
+      channelSequence: identity.channel?.sequence ?? null,
+      manifestSha256: identity.manifestSha256,
+      fileCount: identity.files.length,
+      uncompressedBytes: identity.files.reduce((sum, file) => sum + file.bytes, 0),
       verifiedPacks: verifiedBundle.verifiedPackIds.length,
     };
   }
+  fs.writeFileSync(
+    path.join(stageDir, BUILD_METADATA_FILE),
+    JSON.stringify({
+      schema: 1,
+      product: "fathaker-v2",
+      clientMode,
+      syntheticTrustRoots: syntheticPackagingTest,
+      appVersion: env.FATHAKER_APP_VERSION,
+      bundledContent: bundleV2Content ? verifiedBundle.identity : null,
+    }) + "\n",
+  );
 
   // 6. Generate verified Product Service Worker (`sw.js`) covering full SvelteKit shell
   const files = fs
     .readdirSync(stageDir, { recursive: true })
     .map((f) => String(f).replace(/\\/g, "/"))
-    .filter(
-      (f) =>
-        fs.statSync(path.join(stageDir, f)).isFile() &&
-      (/^radio\/[-\p{L}\p{M}\p{N}_]+\/(?:index\.html|__data\.json)$/u.test(f) ||
-        /^(?:_app\/|brand\/)/.test(f) ||
-        /^local-media\/\d+-thumb\.webp$/.test(f) ||
-        [
-          "local-media/catalog.json",
-          "manifest.webmanifest",
-          "tone.wav",
-          "index.html",
-          "__data.json",
-          "المكتبة/index.html",
-          "المصادر/index.html",
-          "radio/index.html",
-          "verses/mushaf/index.html",
-          "verses/search/index.html",
-          "verses/mutashabihat/index.html",
-        ].includes(f)),
-  )
-  .sort();
+    .filter((f) => isPrecachedSitePath(f) && fs.statSync(path.join(stageDir, f)).isFile())
+    .sort();
 
 const swCode = `
 async function isInstallPaused() {
@@ -513,8 +488,12 @@ for (const f of files) {
     "utf8",
   );
 
-  // 7. Atomic activation: preserve any prior valid outDir until the replacement is completely ready
-  if (fs.existsSync(outDir)) {
+  // 7. Verify the finished tree, whatever produced it: exact paths, compiled mode, production leak
+  // scan, and bundled content identical to what was authenticated in step 1.
+  await verifyProductSite(stageDir, { requestedMode: clientMode, allowRemoteContent: true, ...trustOptions });
+
+  // 8. Replace the previous output. An ordinary failure restores it (see the header about crashes).
+  if (hasReplaceableOutput()) {
     fs.renameSync(outDir, backupDir);
     try {
       fs.renameSync(stageDir, outDir);
@@ -540,8 +519,11 @@ console.log(
       status: "PASS",
       outDir,
       clientMode,
+      entryType,
       entryPath,
-      channelPath: entryPath,
+      channelPath: env.FATHAKER_V2_CHANNEL,
+      manifestPath: env.FATHAKER_V2_MANIFEST || null,
+      syntheticTrustRoots: syntheticPackagingTest,
       dbName,
       assetCacheName,
       cacheName,

@@ -60,6 +60,7 @@ export type SignatureErrorCode =
   | "REVOKED_KEY"
   | "RETIRED_KEY"
   | "KEY_NOT_YET_VALID"
+  | "CHANNEL_SEQUENCE_REQUIRED"
   | "INVALID_SIGNATURE";
 
 export class SignatureVerificationError extends Error {
@@ -374,6 +375,12 @@ export async function verifyDetachedSignature(
     expectedSubject: string;
     trustRoots: readonly TrustRootKey[];
     channelSequence?: number;
+    /**
+     * Set when first accepting a manifest that no channel pointer vouches for. A key limited to a
+     * channelSequence window cannot be evaluated without a sequence, so it must not authenticate
+     * the manifest. Re-checks of an already accepted release leave this unset.
+     */
+    requireSequenceForKeyWindow?: boolean;
     engine?: Ed25519Engine;
   },
 ): Promise<VerifiedSignatureResult> {
@@ -478,6 +485,7 @@ export async function verifyDetachedSignature(
   const verifiedKeyIds: string[] = [];
   let sawWrongDomainKey = false;
   let sawRetiredKey = false;
+  let sawUnevaluableKey = false;
   let engineUsed: "webcrypto" | "noble" = "noble";
 
   for (const entry of typedEnv.signatures) {
@@ -512,6 +520,14 @@ export async function verifyDetachedSignature(
         "REVOKED_KEY",
         `Signing key '${entry.keyId}' was revoked at sequence ${root.revokedAtSequence}.`,
       );
+    }
+    if (
+      options.requireSequenceForKeyWindow &&
+      options.channelSequence === undefined &&
+      (root.minChannelSequence !== undefined || root.maxChannelSequence !== undefined)
+    ) {
+      sawUnevaluableKey = true;
+      continue;
     }
     if (
       options.channelSequence !== undefined &&
@@ -556,6 +572,12 @@ export async function verifyDetachedSignature(
       throw new SignatureVerificationError(
         "RETIRED_KEY",
         `No active non-retired key verified '${options.expectedSubject}' at sequence ${options.channelSequence}.`,
+      );
+    }
+    if (sawUnevaluableKey) {
+      throw new SignatureVerificationError(
+        "CHANNEL_SEQUENCE_REQUIRED",
+        `'${options.expectedSubject}' is signed only by keys limited to a channelSequence window. Install it through a signed channel pointer.`,
       );
     }
     if (sawWrongDomainKey) {

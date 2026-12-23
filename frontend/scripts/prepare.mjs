@@ -3,6 +3,16 @@ import { createHash } from "node:crypto";
 import Ajv from "ajv/dist/2020.js";
 import standalone from "ajv/dist/standalone/index.js";
 
+// Other processes may import these files while a build regenerates them. Replace a file only
+// when its content changes, and never expose a partial write.
+function write(file, content) {
+  const next = Buffer.from(content);
+  if (fs.existsSync(file) && fs.readFileSync(file).equals(next)) return;
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, next);
+  fs.renameSync(temp, file);
+}
+
 const contracts = "../shared/contracts/v1/";
 const schema = (name) =>
   JSON.parse(fs.readFileSync(contracts + name + ".schema.json"));
@@ -10,7 +20,7 @@ const library = schema("library");
 const manifest = schema("manifest");
 const ajv = new Ajv({ code: { source: true, esm: true } });
 ajv.addSchema(library, "library").addSchema(manifest, "manifest");
-fs.writeFileSync(
+write(
   "src/lib/validate.generated.js",
   standalone(ajv, { validLibrary: "library", validManifest: "manifest" }),
 );
@@ -58,7 +68,7 @@ function type(node, root = node) {
   }
   return node.type === "integer" ? "number" : node.type;
 }
-fs.writeFileSync(
+write(
   "src/lib/contracts.generated.ts",
   "export type Library = " +
     type(library) +
@@ -95,14 +105,22 @@ const rawV2Validator = standalone(ajvV2, v2ExportMap).replace(
   /const (\w+) = require\("ajv\/dist\/runtime\/ucs2length"\)\.default;/g,
   'const $1 = (s) => Array.from(s).length;',
 );
-fs.writeFileSync("src/lib/validate.v2.generated.js", rawV2Validator);
-fs.writeFileSync(
+write("src/lib/validate.v2.generated.js", rawV2Validator);
+write(
   "src/lib/validate.v2.generated.d.ts",
   Object.keys(v2ExportMap)
     .map((fnName) => `export declare function ${fnName}(data: unknown): boolean;`)
     .join("\n") + "\n",
 );
-fs.writeFileSync("src/lib/contracts.v2.generated.ts", v2Types.join("\n") + "\n");
+// The backend publisher tests assert the same policy file, so both sides share one pack table.
+const { corePacks } = JSON.parse(fs.readFileSync(contractsV2 + "publication-policy.json", "utf8"));
+write(
+  "src/lib/contracts.v2.generated.ts",
+  v2Types.join("\n") +
+    "\nexport const CORE_PACK_KINDS_V2: Readonly<Record<string, string>> = " +
+    JSON.stringify(corePacks) +
+    ";\n",
+);
 
 // Static builds always contain only the neutral CI corpus.
 const bytes = fs.readFileSync(contracts + "neutral.json");
@@ -118,5 +136,5 @@ const info = {
 if (!ajv.validate("library", data) || !ajv.validate("manifest", info))
   throw Error(ajv.errorsText());
 fs.mkdirSync("static/content", { recursive: true });
-fs.writeFileSync("static/content/" + sha256 + ".json", bytes);
-fs.writeFileSync("static/content/manifest.json", JSON.stringify(info));
+write("static/content/" + sha256 + ".json", bytes);
+write("static/content/manifest.json", JSON.stringify(info));

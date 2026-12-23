@@ -1,0 +1,20 @@
+{
+  "schema": 2,
+  "policy": "fathaker-publication-policy-v1",
+  "clearedRightsStatuses": ["cleared_with_attribution", "conditional_no_modify"],
+  "approvedReviewStatus": "approved",
+  "approvedProvenanceSources": ["local_editorial", "verified_upstream"],
+  "minimumPhraseOccurrences": 2,
+  "corePacks": {
+    "font-assets": "cache-assets",
+    "mushaf-layout-1421h": "indexeddb-json",
+    "mutashabihat": "indexeddb-json",
+    "quran-core": "indexeddb-json",
+    "quran-script-digital-khatt-v2": "indexeddb-json",
+    "quran-script-qpc-hafs": "indexeddb-json",
+    "quran-search": "indexeddb-json",
+    "radio-catalog": "indexeddb-json",
+    "render-profiles": "indexeddb-json",
+    "source-attribution": "indexeddb-json"
+  }
+}

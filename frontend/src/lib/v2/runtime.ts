@@ -54,6 +54,7 @@ import { defaultFontManager } from "../mushaf/fonts";
 declare const __FATHAKER_CONTENT_SCHEMA__: string;
 declare const __FATHAKER_CLIENT_MODE__: string;
 declare const __FATHAKER_V2_CHANNEL__: string;
+declare const __FATHAKER_V2_MANIFEST__: string;
 declare const __FATHAKER_V2_CONTENT_BASE__: string;
 declare const __FATHAKER_V2_BUNDLED_CONTENT__: boolean | undefined;
 declare const __FATHAKER_V2_DB_NAME__: string;
@@ -78,6 +79,14 @@ export const V2_CHANNEL_PATH =
   typeof __FATHAKER_V2_CHANNEL__ !== "undefined"
     ? __FATHAKER_V2_CHANNEL__
     : "channels/public.json";
+
+/**
+ * Set only by a build given a direct release manifest instead of a channel pointer.
+ * V2_CHANNEL_PATH then names the mode's default channel, whose stored high-water mark still
+ * blocks a downgrade when an earlier build installed through that channel.
+ */
+export const V2_MANIFEST_PATH =
+  typeof __FATHAKER_V2_MANIFEST__ !== "undefined" ? __FATHAKER_V2_MANIFEST__ : "";
 
 export const V2_CONTENT_BASE =
   typeof __FATHAKER_V2_CONTENT_BASE__ !== "undefined"
@@ -223,6 +232,7 @@ export function getV2Installer(): V2OfflineInstaller {
       clientMode: CLIENT_MODE,
       contentBaseUrl: V2_CONTENT_BASE,
       channelPath: V2_CHANNEL_PATH,
+      manifestPath: V2_MANIFEST_PATH || undefined,
       dbName: V2_DB_NAME,
       assetCacheName: V2_ASSET_CACHE,
       lockName: `${V2_DB_NAME}-install`,

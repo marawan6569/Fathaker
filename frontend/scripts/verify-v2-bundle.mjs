@@ -1,30 +1,39 @@
 #!/usr/bin/env node
 /**
- * Build-time cryptographic & eligibility verifier for Fathaker schema-v2 content bundles (Phase 6E.0B / H6).
+ * Build-time cryptographic and eligibility verifier for Fathaker schema-v2 content (H6).
  *
- * Reuses the exact shared TypeScript verification modules from `frontend/src/lib/v2/`
- * (`integrity.ts`, `signing.ts`, `trustRoots.ts`) so publisher, build packaging, and
- * runtime clients share a single Ed25519 + canonical-JSON + schema-v2 implementation.
+ * Reuses the TypeScript modules the runtime uses (`integrity.ts`, `signing.ts`, `trustRoots.ts`),
+ * so packaging and clients share one Ed25519, canonical-JSON and schema-v2 implementation.
  *
- * Security invariants:
- * - Preserves `PRODUCTION_TRUST_ROOTS = []` (strictly fail-closed on real production builds).
- * - Authenticates detached Ed25519 signatures for BOTH channel pointers (`channels/*.json`)
- *   and direct manifests (`releases/<id>/manifest.json`).
- * - Verifies trust domain, publication mode, schema/reader contracts, channel↔manifest bindings,
- *   signing-key validity/revocation/sequence policy, `signingKeyIds` declaration, required AND
- *   optional pack/artifact `distributionEligible` flags, SHA-256 & byte lengths (including any
- *   present `.gz`/`.br` sidecars), AJV schema + semantic cross-checks, and `source-attribution`
- *   rights evidence closure.
- * - Rejects unexpected/unlisted files when verifying a staged `content-v2/` directory.
- * - Morphology-free (strictly scoped to active schema-v2 core release contracts).
+ * - `PRODUCTION_TRUST_ROOTS = []` stays empty, so real production content always fails closed.
+ * - Each file is read once. The bytes that were verified are returned in `files`, so a caller can
+ *   ship exactly those bytes and never needs to read the mutable repository again.
+ * - `identity` records what was verified: channel, sequence, release, manifest digest, publication
+ *   metadata and every file with its size and hash. Compare identities across packaging steps.
+ * - A direct manifest has no channel sequence. The release sequence is never used in its place, and
+ *   a signing key limited to a sequence window is refused with CHANNEL_SEQUENCE_REQUIRED.
  *
- * CLI Usage:
- *   node scripts/verify-v2-bundle.mjs <contentRepoDir> <entryRelPath|--staged-dir> [production|private_development]
+ * Importing this module generates the git-ignored contract validators first. It needs the pinned
+ * Node version and `npm ci` in `frontend/`, nothing else.
+ *
+ * CLI usage:
+ *   node scripts/verify-v2-bundle.mjs <contentRepoDir> <entryRelPath|--staged-dir> <production|private_development>
  */
 
 import fs from "node:fs";
 import path from "node:path";
-import {
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { assertBinaryAsset, assertPackIdentity, assertPublicationPolicy } from "./v2-publication-policy.mjs";
+
+// `integrity.ts` imports generated files that a clean checkout does not have yet, so it must be
+// loaded dynamically after they exist.
+execFileSync(process.execPath, [path.join(import.meta.dirname, "prepare.mjs")], {
+  cwd: path.resolve(import.meta.dirname, ".."),
+  stdio: ["ignore", "ignore", "inherit"],
+});
+const {
+  canonicalJsonString,
   decodeAndValidateJsonPack,
   deriveDetachedSignaturePath,
   isSafeArtifactPath,
@@ -33,20 +42,15 @@ import {
   validateChannelPointer,
   validateManifestForClient,
   verifyDecodedArtifactBytes,
-} from "../src/lib/v2/integrity.ts";
-import { verifyDetachedSignature } from "../src/lib/v2/signing.ts";
-import {
-  PRIVATE_DEV_TRUST_ROOTS,
-  PRODUCTION_TRUST_ROOTS,
-} from "../src/lib/v2/trustRoots.ts";
+} = await import("../src/lib/v2/integrity.ts");
+const { verifyDetachedSignature } = await import("../src/lib/v2/signing.ts");
+const { PRIVATE_DEV_TRUST_ROOTS, PRODUCTION_TRUST_ROOTS } = await import("../src/lib/v2/trustRoots.ts");
 
 const CHANNEL_ENTRY_RE = /^channels\/([a-zA-Z0-9._-]+)\.json$/;
 const DIRECT_MANIFEST_ENTRY_RE = /^releases\/([a-zA-Z0-9._-]+)\/manifest\.json$/;
 const EXCLUDED_PATH_RE = /(?:qpc[-_]v2|qcf|QCF_SurahHeader_COLOR|quran[-_]morphology)/i;
-const BAD_RIGHTS_STATUS_RE = /(?:unresolved|restricted|unconfirmed|prohibited|not_cleared|pending)/i;
-const REAL_RESTRICTED_PROVIDER_RE = /(?:qul|kfgqpc|tarteel|quran\.com|digital[ _-]?khatt)/i;
 
-function normalizeClientMode(mode) {
+export function normalizeClientMode(mode) {
   if (mode === "production" || mode === "private_development") return mode;
   throw new Error(`INVALID_CLIENT_MODE: Expected 'production' or 'private_development', got '${String(mode)}'.`);
 }
@@ -137,7 +141,7 @@ function resolveTrustRootsForBundle(clientMode, { overrideTrustRoots, syntheticP
   return { expectedDomain, trustRoots: domainRoots };
 }
 
-function collectRelativeFilesRecursive(rootDir) {
+export function collectRelativeFilesRecursive(rootDir) {
   const out = [];
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
@@ -159,61 +163,44 @@ function collectRelativeFilesRecursive(rootDir) {
   return out.sort();
 }
 
-function assertSourceAttributionClosure(sourceAttributionPack, referencedIds, { clientMode, syntheticPackagingTest }) {
-  if (!sourceAttributionPack) {
-    throw new Error("MISSING_ATTRIBUTION_PACK: Manifest is missing decoded 'source-attribution' pack payload.");
-  }
-  const resourceMap = new Map();
-  for (const res of sourceAttributionPack.resources) {
-    if (resourceMap.has(res.id)) {
-      throw new Error(`DUPLICATE_ATTRIBUTION_ID: Duplicate resource id '${res.id}' in source-attribution pack.`);
-    }
-    resourceMap.set(res.id, res);
-    if (clientMode === "production") {
-      if (res.distributionEligible && BAD_RIGHTS_STATUS_RE.test(res.rightsStatus)) {
-        throw new Error(
-          `CONTRADICTORY_RIGHTS_METADATA: Resource '${res.id}' declares distributionEligible=true with rightsStatus='${res.rightsStatus}'.`,
-        );
-      }
-      if (syntheticPackagingTest) {
-        const providerAndId = `${res.provider} ${res.id}`;
-        if (REAL_RESTRICTED_PROVIDER_RE.test(providerAndId) || (!res.isFirstParty && !/^synthetic\b/i.test(res.provider))) {
-          throw new Error(
-            `SYNTHETIC_TEST_GUARD: Refusing non-synthetic attribution resource '${res.id}' (provider='${res.provider}') under synthetic packaging test trust roots.`,
-          );
-        }
-      }
-    }
-  }
+const fileRecord = (rel, bytes) => ({
+  path: rel,
+  bytes: bytes.byteLength,
+  sha256: createHash("sha256").update(bytes).digest("hex"),
+});
 
-  for (const refId of referencedIds) {
-    const res = resourceMap.get(refId);
-    if (!res) {
+function contentIdentity({ entryPath, channel, channelBytes, manifest, manifestSha256, files }) {
+  return {
+    entryType: channel ? "channel" : "manifest",
+    entryPath,
+    channel: channel
+      ? {
+          name: channel.channel,
+          sequence: channel.channelSequence,
+          sha256: createHash("sha256").update(channelBytes).digest("hex"),
+        }
+      : null,
+    releaseId: manifest.releaseId,
+    releaseSequence: manifest.releaseSequence,
+    manifestSha256,
+    trustDomain: manifest.trustDomain,
+    publicationMode: manifest.publicationMode,
+    distributionEligible: manifest.distributionEligible,
+    containsPrivatePreviewData: manifest.containsPrivatePreviewData,
+    mutashabihatStatus: manifest.mutashabihatStatus,
+    files: [...files].map(([rel, bytes]) => fileRecord(rel, bytes)).sort((x, y) => (x.path < y.path ? -1 : 1)),
+  };
+}
+
+/** Refuse to continue when content seen at a later step is not the content verified earlier. */
+export function assertSameContentIdentity(expected, actual, step) {
+  for (const field of new Set([...Object.keys(expected), ...Object.keys(actual)])) {
+    const want = JSON.stringify(expected[field]);
+    const got = JSON.stringify(actual[field]);
+    if (want !== got) {
       throw new Error(
-        `MISSING_ATTRIBUTION_REF: Artifact references unknown source-attribution resource '${refId}'.`,
+        `CONTENT_IDENTITY_MISMATCH: ${step}: '${field}' changed since verification (expected ${want?.slice(0, 160)}, got ${got?.slice(0, 160)}).`,
       );
-    }
-    if (clientMode === "production") {
-      if (!res.distributionEligible) {
-        throw new Error(
-          `INELIGIBLE_RIGHTS_SOURCE: Referenced resource '${refId}' has distributionEligible=false.`,
-        );
-      }
-      if (BAD_RIGHTS_STATUS_RE.test(res.rightsStatus)) {
-        throw new Error(
-          `UNRESOLVED_RIGHTS_GATE: Referenced resource '${refId}' has non-cleared rightsStatus='${res.rightsStatus}'.`,
-        );
-      }
-      if (!res.licenseName.trim() || !res.requiredAttribution.trim() || !res.originalAuthors.trim()) {
-        throw new Error(
-          `INCOMPLETE_ATTRIBUTION: Referenced resource '${refId}' lacks required licence/author/attribution text.`,
-        );
-      }
-      if (!res.isFirstParty && (!res.officialUrl.trim() || !res.licenseUrl.trim())) {
-        throw new Error(
-          `INCOMPLETE_ATTRIBUTION_URLS: Third-party referenced resource '${refId}' lacks officialUrl or licenseUrl.`,
-        );
-      }
     }
   }
 }
@@ -239,7 +226,7 @@ async function verifyOptionalSidecar(repoRoot, art, ext, meta, label) {
       `SIDECAR_HASH_MISMATCH: Sidecar '${sidecarRel}' SHA-256 mismatch: expected ${meta.sha256}, got ${actualSha}.`,
     );
   }
-  return sidecarRel;
+  return [sidecarRel, sideBytes];
 }
 
 /**
@@ -287,7 +274,7 @@ export async function verifyDirectManifestBundle(
   const manifestSigAbs = resolveSafeRepoFile(repoRoot, manifestSigRel, "manifest signature");
 
   const { bytes: manifestBytes, parsed: rawManifest } = readJsonBytesAndParse(manifestAbs, "manifest");
-  const { parsed: manifestSig } = readJsonBytesAndParse(manifestSigAbs, "manifest signature");
+  const { bytes: manifestSigBytes, parsed: manifestSig } = readJsonBytesAndParse(manifestSigAbs, "manifest signature");
 
   const actualManifestSha = await sha256Hex(manifestBytes);
   if (expectedManifestSha256 && actualManifestSha !== expectedManifestSha256) {
@@ -296,20 +283,14 @@ export async function verifyDirectManifestBundle(
     );
   }
 
-  const effectiveSequence =
-    typeof channelSequence === "number"
-      ? channelSequence
-      : typeof rawManifest?.releaseSequence === "number"
-        ? rawManifest.releaseSequence
-        : undefined;
-
   // 1. Authenticate detached Ed25519 manifest signature
   const sigResult = await verifyDetachedSignature(manifestBytes, manifestSig, {
     expectedArtifactType: "manifest",
     expectedTrustDomain: expectedDomain,
     expectedSubject: manifestRelPath,
     trustRoots,
-    channelSequence: effectiveSequence,
+    channelSequence,
+    requireSequenceForKeyWindow: true,
   });
 
   // 2. Full schema-v2, compatibility, trust-domain, eligibility (required + optional), and DAG checks
@@ -330,29 +311,18 @@ export async function verifyDirectManifestBundle(
   }
 
   // 3. Verify EVERY pack (required AND optional) and EVERY artifact before any file is emitted
-  const relPaths = new Set([manifestRelPath, manifestSigRel]);
-  const sidecarPaths = new Set();
+  const files = new Map([
+    [manifestRelPath, manifestBytes],
+    [manifestSigRel, manifestSigBytes],
+  ]);
+  const sidecars = new Map();
   const seenArtifacts = new Map();
-  const verifiedPackIds = [];
-  const referencedAttributionIds = new Set();
-  let sourceAttributionPack = null;
-  let radioCatalogPack = null;
+  const decodedPacks = new Map();
 
   for (const pack of manifest.packs) {
-    if (mode === "production" && !pack.distributionEligible) {
-      throw new Error(
-        `INELIGIBLE_PACK: Production bundle refused pack '${pack.id}' with distributionEligible=false.`,
-      );
-    }
-
     for (const art of pack.artifacts) {
       if (!isSafeArtifactPath(art.path) || EXCLUDED_PATH_RE.test(art.path)) {
         throw new Error(`UNSAFE_ARTIFACT_PATH: Refusing artifact '${art.path}' in pack '${pack.id}'.`);
-      }
-      if (mode === "production" && !art.distributionEligible) {
-        throw new Error(
-          `INELIGIBLE_ARTIFACT: Production bundle refused artifact '${art.path}' in pack '${pack.id}'.`,
-        );
       }
       const prevDesc = seenArtifacts.get(art.path);
       if (prevDesc && (prevDesc.decodedSha256 !== art.decodedSha256 || prevDesc.decodedBytes !== art.decodedBytes)) {
@@ -373,7 +343,7 @@ export async function verifyDirectManifestBundle(
         art.compression?.gzip,
         `pack '${pack.id}' artifact`,
       );
-      if (gzSidecar) sidecarPaths.add(gzSidecar);
+      if (gzSidecar) sidecars.set(...gzSidecar);
 
       const brSidecar = await verifyOptionalSidecar(
         repoRoot,
@@ -382,77 +352,34 @@ export async function verifyDirectManifestBundle(
         art.compression?.brotli,
         `pack '${pack.id}' artifact`,
       );
-      if (brSidecar) sidecarPaths.add(brSidecar);
+      if (brSidecar) sidecars.set(...brSidecar);
 
-      for (const refId of art.attributionRefs || []) {
-        referencedAttributionIds.add(refId);
-      }
-
+      // validateManifestForClient has already bound every core pack ID to its kind.
       if (pack.kind === "indexeddb-json") {
         const decoded = decodeAndValidateJsonPack(pack.id, artBytes);
-        if (decoded && typeof decoded === "object") {
-          if ("releaseId" in decoded && decoded.releaseId !== manifest.releaseId) {
-            throw new Error(
-              `PACK_RELEASE_ID_MISMATCH: Pack '${pack.id}' declares releaseId='${decoded.releaseId}' != manifest '${manifest.releaseId}'.`,
-            );
-          }
-          if ("packId" in decoded && decoded.packId !== pack.id) {
-            throw new Error(
-              `PACK_ID_MISMATCH: Pack '${pack.id}' artifact declares packId='${decoded.packId}'.`,
-            );
-          }
-          if (pack.id === "mutashabihat" && mode === "production") {
-            if (decoded.visibility !== "public_eligible" || decoded.containsPrivatePreviewData) {
-              throw new Error(
-                `INELIGIBLE_MUTASHABIHAT_PACK: Production bundle refused mutashabihat visibility='${decoded.visibility}' containsPrivatePreviewData=${decoded.containsPrivatePreviewData}.`,
-              );
-            }
-            if (decoded.datasetStatus === "private_preview_unapproved") {
-              throw new Error(
-                "INELIGIBLE_MUTASHABIHAT_PACK: Production bundle refused private_preview_unapproved mutashabihat pack.",
-              );
-            }
-            if (
-              decoded.datasetStatus === "empty_pending_scholarly_approval" &&
-              (decoded.phrases.length > 0 || decoded.quarantined.length > 0 || decoded.includedPhraseCount > 0)
-            ) {
-              throw new Error(
-                "CONTRADICTORY_MUTASHABIHAT_PACK: empty_pending_scholarly_approval mutashabihat pack must contain 0 phrases and 0 quarantined entries.",
-              );
-            }
-            if (decoded.datasetStatus === "approved_complete" && decoded.quarantined.length > 0) {
-              throw new Error(
-                "INELIGIBLE_MUTASHABIHAT_PACK: Public mutashabihat pack must contain 0 quarantined entries.",
-              );
-            }
-          }
-          if (pack.id === manifest.attributionPackId) {
-            sourceAttributionPack = decoded;
-          }
-          if (pack.id === "radio-catalog") {
-            radioCatalogPack = decoded;
-          }
-        }
+        assertPackIdentity(manifest, pack, decoded);
+        decodedPacks.set(pack.id, decoded);
+      } else {
+        assertBinaryAsset(pack.id, art, artBytes);
       }
-
-      relPaths.add(art.path);
+      files.set(art.path, artBytes);
     }
-    verifiedPackIds.push(pack.id);
   }
 
-  // 4. Enforce complete source-attribution closure & rights evidence in production mode
-  assertSourceAttributionClosure(sourceAttributionPack, referencedAttributionIds, {
-    clientMode: mode,
+  // 4. Publication policy, read from the records of every pack
+  assertPublicationPolicy(manifest, decodedPacks, {
+    production: mode === "production",
     syntheticPackagingTest,
+    canonicalJson: canonicalJsonString,
   });
 
   if (includeVerifiedSidecars) {
-    for (const sc of sidecarPaths) relPaths.add(sc);
+    for (const [rel, bytes] of sidecars) files.set(rel, bytes);
   }
 
   // 5. Optional exact directory inventory enforcement (no unlisted/stale files inside staged content-v2/)
   if (verifyExactDirectoryInventory) {
-    const allowed = new Set([...relPaths, ...sidecarPaths, ...extraAllowedRelPaths]);
+    const allowed = new Set([...files.keys(), ...sidecars.keys(), ...extraAllowedRelPaths]);
     const onDisk = collectRelativeFilesRecursive(repoRoot);
     const unexpected = onDisk.filter((rel) => !allowed.has(rel));
     if (unexpected.length > 0) {
@@ -470,10 +397,17 @@ export async function verifyDirectManifestBundle(
     manifestSigRel,
     manifestSha256: actualManifestSha,
     verifiedManifestKeyIds: sigResult.verifiedKeyIds,
-    verifiedPackIds,
-    radioCatalogPack,
-    relPaths: [...relPaths].sort(),
-    verifiedSidecarPaths: [...sidecarPaths].sort(),
+    verifiedPackIds: manifest.packs.map((pack) => pack.id),
+    radioCatalogPack: decodedPacks.get("radio-catalog"),
+    files,
+    relPaths: [...files.keys()].sort(),
+    verifiedSidecarPaths: [...sidecars.keys()].sort(),
+    identity: contentIdentity({
+      entryPath: manifestRelPath,
+      manifest,
+      manifestSha256: actualManifestSha,
+      files,
+    }),
   };
 }
 
@@ -513,7 +447,7 @@ export async function verifyChannelBundle(
   const channelSigAbs = resolveSafeRepoFile(repoRoot, channelSigRel, "channel signature");
 
   const { bytes: channelBytes, parsed: rawChannel } = readJsonBytesAndParse(channelAbs, "channel pointer");
-  const { parsed: channelSig } = readJsonBytesAndParse(channelSigAbs, "channel signature");
+  const { bytes: channelSigBytes, parsed: channelSig } = readJsonBytesAndParse(channelSigAbs, "channel signature");
 
   const chanSigResult = await verifyDetachedSignature(channelBytes, channelSig, {
     expectedArtifactType: "channel",
@@ -549,7 +483,11 @@ export async function verifyChannelBundle(
     );
   }
 
-  const relPaths = [...new Set([channelRelPath, channelSigRel, ...verifiedManifest.relPaths])].sort();
+  const files = new Map([
+    [channelRelPath, channelBytes],
+    [channelSigRel, channelSigBytes],
+    ...verifiedManifest.files,
+  ]);
   return {
     ...verifiedManifest,
     entryType: "channel",
@@ -557,24 +495,36 @@ export async function verifyChannelBundle(
     channelRelPath,
     channelSigRel,
     verifiedChannelKeyIds: chanSigResult.verifiedKeyIds,
-    relPaths,
+    files,
+    relPaths: [...files.keys()].sort(),
+    identity: contentIdentity({
+      entryPath: channelRelPath,
+      channel,
+      channelBytes,
+      manifest: verifiedManifest.manifest,
+      manifestSha256: verifiedManifest.manifestSha256,
+      files,
+    }),
   };
+}
+
+/** The two supported entry points. The installer needs to know which one it was given. */
+export function entryTypeOf(entryRelPath) {
+  const rel = String(entryRelPath || "");
+  if (CHANNEL_ENTRY_RE.test(rel) && !rel.endsWith(".sig.json")) return "channel";
+  if (DIRECT_MANIFEST_ENTRY_RE.test(rel)) return "manifest";
+  throw new Error(
+    `UNSAFE_ENTRY_PATH: Entry path must match 'channels/<name>.json' or 'releases/<id>/manifest.json', got '${rel}'.`,
+  );
 }
 
 /**
  * Unified dispatcher accepting either `channels/<name>.json` or direct `releases/<id>/manifest.json`.
  */
 export async function verifyV2BundleForPackaging(contentRepoDir, entryRelPath, options = {}) {
-  const rel = String(entryRelPath || "");
-  if (CHANNEL_ENTRY_RE.test(rel) && !rel.endsWith(".sig.json")) {
-    return verifyChannelBundle(contentRepoDir, rel, options);
-  }
-  if (DIRECT_MANIFEST_ENTRY_RE.test(rel)) {
-    return verifyDirectManifestBundle(contentRepoDir, rel, options);
-  }
-  throw new Error(
-    `UNSAFE_ENTRY_PATH: Entry path must match 'channels/<name>.json' or 'releases/<id>/manifest.json', got '${rel}'.`,
-  );
+  return entryTypeOf(entryRelPath) === "channel"
+    ? verifyChannelBundle(contentRepoDir, entryRelPath, options)
+    : verifyDirectManifestBundle(contentRepoDir, entryRelPath, options);
 }
 
 /**
@@ -634,6 +584,24 @@ export async function verifyStagedContentDirectory(
   });
 }
 
+/** `CODE: message`, including for errors from the shared runtime modules, which carry `code` separately. */
+export function rejectionText(err) {
+  const message = err instanceof Error ? err.message : String(err);
+  return err?.code && !message.startsWith(err.code) ? `${err.code}: ${message}` : message;
+}
+
+/** Ephemeral trust roots exist only inside explicit synthetic packaging tests. */
+export function syntheticTrustOptionsFromEnv(env = process.env) {
+  const syntheticPackagingTest = env.FATHAKER_SYNTHETIC_PACKAGING_TEST === "1";
+  return {
+    syntheticPackagingTest,
+    overrideTrustRoots:
+      syntheticPackagingTest && env.FATHAKER_SYNTHETIC_TEST_TRUST_ROOTS_JSON
+        ? JSON.parse(env.FATHAKER_SYNTHETIC_TEST_TRUST_ROOTS_JSON)
+        : undefined,
+  };
+}
+
 // CLI entrypoint for shell build scripts (e.g., Android packaging guard and packaging tests)
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {
   const repoDir = process.argv[2];
@@ -645,36 +613,30 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.met
     );
     process.exit(1);
   }
-  const mode = normalizeClientMode(modeArg);
-  const syntheticPackagingTest = process.env.FATHAKER_SYNTHETIC_PACKAGING_TEST === "1";
-  const overrideTrustRoots =
-    syntheticPackagingTest && process.env.FATHAKER_SYNTHETIC_TEST_TRUST_ROOTS_JSON
-      ? JSON.parse(process.env.FATHAKER_SYNTHETIC_TEST_TRUST_ROOTS_JSON)
-      : undefined;
+  try {
+    const mode = normalizeClientMode(modeArg);
+    const options = { clientMode: mode, ...syntheticTrustOptionsFromEnv() };
+    const result =
+      entryArg === "--staged-dir"
+        ? await verifyStagedContentDirectory(repoDir, options)
+        : await verifyV2BundleForPackaging(repoDir, entryArg, options);
 
-  const result =
-    entryArg === "--staged-dir"
-      ? await verifyStagedContentDirectory(repoDir, {
-          clientMode: mode,
-          overrideTrustRoots,
-          syntheticPackagingTest,
-        })
-      : await verifyV2BundleForPackaging(repoDir, entryArg, {
-          clientMode: mode,
-          overrideTrustRoots,
-          syntheticPackagingTest,
-        });
-
-  console.log(
-    JSON.stringify({
-      status: "PASS",
-      entryType: result.entryType,
-      releaseId: result.manifest.releaseId,
-      clientMode: mode,
-      publicationMode: result.manifest.publicationMode,
-      verifiedPacks: result.verifiedPackIds.length,
-      fileCount: result.relPaths.length,
-      verifiedManifestKeyIds: result.verifiedManifestKeyIds,
-    }),
-  );
+    console.log(
+      JSON.stringify({
+        status: "PASS",
+        entryType: result.entryType,
+        releaseId: result.manifest.releaseId,
+        channelSequence: result.identity.channel?.sequence ?? null,
+        manifestSha256: result.manifestSha256,
+        clientMode: mode,
+        publicationMode: result.manifest.publicationMode,
+        verifiedPacks: result.verifiedPackIds.length,
+        fileCount: result.relPaths.length,
+        verifiedManifestKeyIds: result.verifiedManifestKeyIds,
+      }),
+    );
+  } catch (err) {
+    console.error(rejectionText(err));
+    process.exit(1);
+  }
 }

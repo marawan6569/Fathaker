@@ -785,7 +785,9 @@ export class V2OfflineInstaller {
     channelTrustUpdate?: ChannelTrustState;
   }> {
     const fetcher = this.getFetcher();
-    let manifestRelPath = overrideManifestPath ?? this.cfg.manifestPath;
+    // A per-call channel override wins over a configured direct manifest.
+    let manifestRelPath =
+      overrideManifestPath ?? (overrideChannelPath ? undefined : this.cfg.manifestPath);
     let manifestSigRelPath: string | null = null;
     let expectedManifestSha: string | null = null;
     let expectedReleaseId: string | undefined = undefined;
@@ -892,6 +894,10 @@ export class V2OfflineInstaller {
       expectedSubject: manifestRelPath,
       trustRoots: this.cfg.trustRoots,
       channelSequence: verifiedChannel?.channelSequence,
+      // Repairing the active release re-fetches a manifest that was already accepted.
+      requireSequenceForKeyWindow:
+        !verifiedChannel &&
+        !(expectedReleaseId && options.allowRepairActiveReleaseId === expectedReleaseId),
       engine: this.cfg.cryptoEngine,
     });
 

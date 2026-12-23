@@ -1,5 +1,13 @@
 #!/usr/bin/env bash
 # Build a private debug APK from a completed static site and dedicated tool caches.
+#
+# The site is copied first and only that copy is verified and packaged, so later changes to the
+# source directory have no effect. The finished APK is then compared with the verified inventory.
+#
+# The client mode comes from the site's own fathaker-build.json. FATHAKER_CLIENT_MODE is optional and
+# must agree with it. It is required for a V2 site built before that file existed, and then only
+# private_development is accepted. FATHAKER_ALLOW_REMOTE_CONTENT=1 permits a site with no bundled
+# library. The verifier needs `npm ci` in frontend/ and generates everything else itself.
 set -euo pipefail
 umask 077
 site=$(realpath "${1:?Pass the private static site directory}")
@@ -11,40 +19,33 @@ frontend_dir=$(dirname "$tools_dir")
 : "${FATHAKER_GRADLE:?Provide the verified Gradle 8.14.3 directory}"
 : "${FATHAKER_NODE:?Provide the Node 24 binary}"
 : "${FATHAKER_NPM:?Provide the npm package directory}"
-test -f "$site/index.html"
-if [ "${FATHAKER_ALLOW_REMOTE_CONTENT:-0}" != "1" ]; then
-  if [ ! -f "$site/content/manifest.json" ] && [ ! -d "$site/content-v2/channels" ] && [ ! -d "$site/content-v2/releases" ]; then
-    echo "Site must contain either schema-v2 bundled content (content-v2/channels/ or content-v2/releases/) or legacy content/manifest.json (set FATHAKER_ALLOW_REMOTE_CONTENT=1 for remote-download benchmark builds)." >&2
-    exit 1
-  fi
-fi
 
-# Determine effective clientMode fail-closed before touching builder staging or invoking Docker
-effective_client_mode="${FATHAKER_CLIENT_MODE:-}"
-if [ -z "$effective_client_mode" ]; then
-  if [ -d "$site/_app" ] && grep -rnq "fathaker-product-pub-v2" "$site/_app"; then
-    effective_client_mode="production"
+stage=$(mktemp -d "$builder/project.XXXXXXXX")
+stage_identity=$(stat -c %d:%i -- "$stage")
+# Kept outside the directory the containers can write to.
+inventory=$(mktemp "$builder/inventory.XXXXXXXX")
+# A failed build deletes its own staging directory, and only while that is still the one created above:
+# a real directory at the same canonical path in the builder, owned by this user, same device and inode.
+remove_stage() {
+  if [ -n "$stage" ] && [ -d "$stage" ] && [ ! -L "$stage" ] && [ -O "$stage" ] &&
+    [ "$(realpath -e -- "$stage")" = "$stage" ] && [ "$(dirname -- "$stage")" = "$builder" ] &&
+    [ "$(stat -c %d:%i -- "$stage")" = "$stage_identity" ]; then
+    rm -rf --one-file-system -- "${stage:?}"
   else
-    effective_client_mode="private_development"
+    echo "UNSAFE_CLEANUP: '$stage' is not the directory this build created, so nothing was deleted." >&2
   fi
-fi
-if [ "$effective_client_mode" != "production" ] && [ "$effective_client_mode" != "private_development" ]; then
-  echo "Invalid effective client mode: $effective_client_mode" >&2
-  exit 1
-fi
-
-if [ "$effective_client_mode" = "production" ] && [ -d "$site/_app" ]; then
-  for marker in "fathaker-dev-2026-k1" "fathaker-dev-2026-k2" "BEGIN PRIVATE KEY" "BEGIN RSA PRIVATE KEY" "quran-morphology"; do
-    if grep -rnFq "$marker" "$site/_app"; then
-      echo "PRODUCTION_BUNDLE_LEAK: Refusing Android packaging with forbidden marker '$marker' in _app." >&2
-      exit 1
-    fi
-  done
-fi
-
-if [ -d "$site/content-v2" ]; then
-  "$FATHAKER_NODE" "$frontend_dir/scripts/verify-v2-bundle.mjs" "$site/content-v2" --staged-dir "$effective_client_mode"
-fi
+}
+cleanup() {
+  local rc=$?
+  rm -f -- "$inventory"
+  if [ "$rc" -ne 0 ]; then
+    remove_stage
+  fi
+}
+trap cleanup EXIT
+mkdir "$stage/build"
+cp -R "$site/." "$stage/build/"
+"$FATHAKER_NODE" "$frontend_dir/scripts/v2-product-site.mjs" site "$stage/build" "$inventory"
 
 mkdir -p "$builder/home/.android" "$builder/gradle"
 chmod 700 "$builder/home/.android"
@@ -59,21 +60,11 @@ fi
 if [ "${FATHAKER_PRIME_GRADLE_CACHE:-0}" != "1" ]; then
   test -d "$builder/gradle/caches/modules-2"
 fi
-stage=$(mktemp -d "$builder/project.XXXXXXXX")
-cleanup_failed_stage() {
-  local rc=$?
-  if [ "$rc" -ne 0 ] && [ -d "$stage" ]; then
-    rm -rf "$stage"
-  fi
-}
-trap cleanup_failed_stage EXIT
 # Mount only this copy and dedicated caches. Omit Git, local configuration and signing material.
 cp "$tools_dir"/package{,-lock}.json "$frontend_dir/capacitor.config.json" "$stage/"
 rsync -a --exclude=build --exclude=.gradle --exclude=.idea --exclude=local.properties \
   --exclude=assets --exclude='*.keystore' --exclude='*.jks' --exclude=google-services.json \
   "$frontend_dir/android/" "$stage/android/"
-mkdir "$stage/build"
-cp -R "$site/." "$stage/build/"
 container=(docker run --rm --cap-drop ALL --security-opt=no-new-privileges
   --user "$(id -u):$(id -g)" -e HOME=/builder -e LANG=C.UTF-8
   -e PATH=/runtime:/jdk/bin:/gradle/bin:/usr/bin:/bin
@@ -94,6 +85,7 @@ fi
     cd android
     gradle ${gradle_flags[*]}"
 apk="$stage/android/app/build/outputs/apk/debug/app-debug.apk"
+"$FATHAKER_NODE" "$frontend_dir/scripts/v2-product-site.mjs" apk "$apk" "$inventory"
 apksigner_bin=$(find "$FATHAKER_SDK/build-tools" -maxdepth 2 -name apksigner | sort -V | tail -n 1 || true)
 if [ -n "$apksigner_bin" ] && [ -x "$apksigner_bin" ]; then
   cert_info=$(JAVA_HOME="$FATHAKER_JDK" "$apksigner_bin" verify --print-certs "$apk")
@@ -106,5 +98,9 @@ if [ -n "$apksigner_bin" ] && [ -x "$apksigner_bin" ]; then
       exit 1
     fi
   fi
+elif [ -n "${FATHAKER_EXPECTED_SIGNING_SHA256:-}" ]; then
+  echo "Cannot check the expected signing certificate: no apksigner in $FATHAKER_SDK/build-tools." >&2
+  exit 1
 fi
+cp "$inventory" "$stage/site-inventory.json"
 sha256sum "$apk"
