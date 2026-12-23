@@ -17,6 +17,7 @@ import { CONTEXT, EVENTS, offlineBucket, resultsBucket, routeLabel, ROUTES, turn
 import { ListeningMeter } from "../src/lib/analytics/listening.ts";
 import { ReadingMeter } from "../src/lib/analytics/reading.ts";
 import { searchTerm } from "../src/lib/analytics/search-term.ts";
+import { webAdapter } from "../src/lib/analytics/web.ts";
 import { assertBuilt, buildSite, cleanCheckout, packageAndroid, syntheticEnv } from "./support/disposable-build.mjs";
 import { createDisposableDir, removeDisposableDir } from "./support/disposable-dir.mjs";
 import { buildSyntheticRepo, makeEd25519Key, rejects } from "./support/synthetic-release.mjs";
@@ -198,6 +199,25 @@ describe("the text of a search", () => {
     assert.equal(searchTerm(long, 1).search_term, long);
     assert.equal(status(long + " ثم", 1), "too_long");
   });
+});
+
+test("a refusal removes the two cookies of this environment and no other; without an answer none is touched", () => {
+  const removed = [];
+  const addEventListener = () => {};
+  globalThis.window = { addEventListener };
+  globalThis.document = { addEventListener, hasFocus: () => true, visibilityState: "visible", set cookie(text) { removed.push(text); } };
+  const removedBy = (config) => {
+    const adapter = webAdapter(config);
+    adapter.setConsent(null, false);
+    assert.deepEqual(removed, []);
+    adapter.setConsent("denied", true);
+    return removed.splice(0);
+  };
+  const live = analyticsConfig({ FATHAKER_ANALYTICS: "production", FATHAKER_ANALYTICS_TARGET: "web" }, "production");
+  assert.deepEqual(removedBy(live), ["", ";domain=fathaker.com"].map((at) => `_ga=;path=/;max-age=0${at}`).concat(["", ";domain=fathaker.com"].map((at) => `_ga_${PRODUCTION_WEB_ID.slice(2)}=;path=/;max-age=0${at}`)));
+  assert.deepEqual(removedBy({ id: "G-TEST1", cookies: { prefix: "fathaker_staging", domain: "none" } }), ["fathaker_staging_ga=;path=/;max-age=0", "fathaker_staging_ga_TEST1=;path=/;max-age=0"]);
+  delete globalThis.window;
+  delete globalThis.document;
 });
 
 describe("the stored choice", () => {

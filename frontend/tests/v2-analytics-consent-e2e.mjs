@@ -105,16 +105,34 @@ describe("consent and attribution", { concurrency: 6 }, () => {
     });
   }
 
+  const breakEverything = () => {
+    const { setItem, removeItem } = Storage.prototype;
+    Storage.prototype.setItem = Storage.prototype.removeItem = () => { throw new DOMException("full", "QuotaExceededError"); };
+    Object.defineProperty(document, "cookie", { configurable: true, get: () => "", set: () => {} });
+    window.repair = () => { Object.assign(Storage.prototype, { setItem, removeItem }); delete document.cookie; };
+  };
+
+  test("a tab that heard of an unstored withdrawal does not undo a later grant", async (t) => {
+    const app = await visit(t, "staging", { choice: "granted" });
+    await hit(app, "page_view");
+    const other = await app.open("/radio/");
+    await app.settings();
+    await app.page.evaluate(breakEverything);
+    await app.choose("غير مسموح");
+    await problem(other).waitFor();
+    await app.page.evaluate(() => window.repair());
+    await app.choose("مسموح");
+    await problem(other).waitFor({ state: "detached" });
+    await other.locator("a.station-title").first().click();
+    await hit(app, "radio_open");
+    assert.equal(await app.page.evaluate((key) => localStorage.getItem(key), KEY), "granted");
+  });
+
   test("a withdrawal that nothing can store holds, warns, and is stored as soon as that works", async (t) => {
     const app = await visit(t, "staging", { choice: "granted" });
     await hit(app, "page_view");
     await app.settings();
-    await app.page.evaluate(() => {
-      const { setItem, removeItem } = Storage.prototype;
-      Storage.prototype.setItem = Storage.prototype.removeItem = () => { throw new DOMException("full", "QuotaExceededError"); };
-      Object.defineProperty(document, "cookie", { configurable: true, get: () => "", set: () => {} });
-      window.repair = () => { Object.assign(Storage.prototype, { setItem, removeItem }); delete document.cookie; };
-    });
+    await app.page.evaluate(breakEverything);
     await app.choose("غير مسموح");
     await problem(app.page).waitFor();
     assert.match(await problem(app.page).innerText(), /أوقفنا الإحصائيات الآن/);

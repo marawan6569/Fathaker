@@ -43,7 +43,7 @@ export function webAdapter({ id, cookies }: { id: string; cookies: CookieScope }
     const opened = document.createElement("iframe");
     // Not `hidden`: without a layout the tag takes the page for scrolled to its end and reports that.
     opened.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;border:0;visibility:hidden";
-    opened.title = "إحصاءات الاستخدام";
+    opened.title = "إحصائيات الاستخدام";
     opened.setAttribute("aria-hidden", "true");
     opened.tabIndex = -1;
     opened.referrerPolicy = "no-referrer";

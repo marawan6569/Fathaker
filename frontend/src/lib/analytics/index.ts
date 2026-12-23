@@ -158,7 +158,14 @@ export function startAnalytics(): boolean {
     // Reaches the other tabs even if nothing could be stored.
     if (typeof BroadcastChannel === "function") {
       tabs = new BroadcastChannel("fathaker-analytics");
-      tabs.onmessage = ({ data }) => safely(() => (data?.denied ? withdraw(data.saved === true) : void sync()));
+      tabs.onmessage = ({ data }) =>
+        safely(() => {
+          if (data?.denied) return withdraw(data.saved === true);
+          // A later grant ends a refusal that is still waiting here to be stored.
+          unsaved = false;
+          consentProblem.set(null);
+          sync();
+        });
     }
     // A page that was frozen has heard neither.
     window.addEventListener("pageshow", () => safely(sync));
@@ -203,7 +210,6 @@ export function whenConsentChanges(run: () => void): () => void {
 export function enterPage(routeId: string | null | undefined): RouteLabel {
   return (route = routeLabel(routeId));
 }
-export const currentRoute = (): RouteLabel => route;
 
 /** Where the app runs: the same page can be a tab, an installed web app or the Android app. */
 function appMode(): EventContext["app_mode"] {
