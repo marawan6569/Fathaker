@@ -9,6 +9,7 @@
  */
 
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -31,6 +32,8 @@ before(() => {
 after(() => removeDisposableDir(tmp));
 
 describe("H6.2 every file belongs to the one selected release", () => {
+  const verifyStaged = (fx, dir = fx.repoDir) =>
+    verifyStagedContentDirectory(dir, { clientMode: "production", overrideTrustRoots: fx.trustRoots, syntheticPackagingTest: true });
   const extraAsset = (rel = "assets/extra.bin") => ({
     extraOptionalPack: { id: "extra", kind: "cache-assets", mediaType: "application/octet-stream", path: rel, distributionEligible: true },
   });
@@ -61,11 +64,7 @@ describe("H6.2 every file belongs to the one selected release", () => {
   test("a staged directory holds one channel, or one release without a channel", async () => {
     const staged = (change = () => {}) => {
       const fx = buildSyntheticRepo(tmp);
-      return verifyStagedContentDirectory(change(fx.repoDir) ?? fx.repoDir, {
-        clientMode: "production",
-        overrideTrustRoots: fx.trustRoots,
-        syntheticPackagingTest: true,
-      });
+      return verifyStaged(fx, change(fx.repoDir) ?? fx.repoDir);
     };
     const without = (...names) => (dir) => {
       for (const name of names) fs.renameSync(path.join(dir, name), path.join(tmp, `${path.basename(dir)}-${name}`));
@@ -76,6 +75,29 @@ describe("H6.2 every file belongs to the one selected release", () => {
     await rejects(staged((dir) => { without("channels")(dir); fs.mkdirSync(path.join(dir, "releases/other")); }), "AMBIGUOUS_RELEASE_INVENTORY", /found 2/);
     await rejects(staged(without("channels", "releases")), "MISSING_ENTRY_POINT", /neither channels\/ nor releases\//);
     await rejects(staged((dir) => path.join(dir, "absent")), "MISSING_STAGED_DIR", /\/absent'/);
+  });
+
+  test("links and special files are refused, even if they lead to the right content", async () => {
+    const replaceByLink = (dir, rel) => {
+      const original = path.join(tmp, `${path.basename(dir)}-original`);
+      fs.renameSync(path.join(dir, rel), original);
+      fs.symlinkSync(original, path.join(dir, rel));
+    };
+    const corePack = (dir) => `packs/${fs.readdirSync(path.join(dir, "packs")).find((name) => name.startsWith("quran-core."))}`;
+    const extra = (dir) => path.join(dir, "packs/extra.json");
+    for (const [change, detail, checks] of [
+      [(dir) => replaceByLink(dir, corePack(dir)), /must be a regular non-symlink file: 'packs\/quran-core\./, [verifySynthetic, verifyStaged]],
+      [(dir) => replaceByLink(dir, "packs"), /realpath escapes content repository root: 'packs\//, [verifySynthetic, verifyStaged]],
+      [(dir) => fs.symlinkSync("elsewhere.json", extra(dir)), /Symbolic link forbidden .*'packs\/extra\.json'/, [verifyStaged]],
+      [(dir) => execFileSync("mkfifo", [extra(dir)]), /Non-regular file forbidden .*'packs\/extra\.json'/, [verifyStaged]],
+    ]) {
+      for (const verify of checks) {
+        const fx = buildSyntheticRepo(tmp);
+        await verify(fx);
+        change(fx.repoDir);
+        await rejects(verify(fx), "UNSAFE_PATH", detail);
+      }
+    }
   });
 });
 

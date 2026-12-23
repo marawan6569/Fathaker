@@ -85,6 +85,11 @@ describe("H6.2 and H6.6: finished sites and Android packaging", { concurrency: 4
     fs.writeFileSync(file, JSON.stringify(meta));
   };
   const dropMetadata = (site) => fs.rmSync(path.join(site, BUILD_METADATA_FILE));
+  // The site path policy has to allow this name, because every station page has such a file.
+  const addPackAsPageData = (site) => {
+    fs.mkdirSync(path.join(site, "radio/x"), { recursive: true });
+    fs.writeFileSync(path.join(site, "radio/x/__data.json"), '{"packId":"radio-catalog"}');
+  };
   const check = (site, options = {}) =>
     verifyProductSite(site, { overrideTrustRoots: roots, syntheticPackagingTest: true, ...options });
 
@@ -109,8 +114,20 @@ describe("H6.2 and H6.6: finished sites and Android packaging", { concurrency: 4
     await rejects(check(copyOf(shellSite, editMetadata((m) => { m.clientMode = "private_development"; })), { allowRemoteContent: true }), "SHELL_MODE_MISMATCH", /private_development/);
     await rejects(check(copyOf(productionSite, editMetadata((m) => { m.clientMode = "private_development"; }))), "BUILD_METADATA_CONFLICT", /production\/public_eligible/);
     await rejects(check(copyOf(productionSite, editMetadata((m) => { m.clientMode = "staging"; }))), "BUILD_METADATA_INVALID", /does not describe/);
+    await rejects(check(copyOf(productionSite, editMetadata((m) => { m.shellFiles = null; }))), "BUILD_METADATA_INVALID", /does not describe/);
     await rejects(check(productionSite, { syntheticPackagingTest: false, overrideTrustRoots: undefined }), "SYNTHETIC_BUILD_REFUSED", /synthetic test trust roots/);
     await rejects(check(shellSite), "NO_BUNDLED_CONTENT", /FATHAKER_ALLOW_REMOTE_CONTENT=1/);
+  });
+
+  test("a site is refused if any file was changed, removed or added after the build", async () => {
+    await check(copyOf(privateSite));
+    for (const [change, detail] of [
+      [(site) => fs.appendFileSync(path.join(site, "tone.wav"), "x"), /'tone\.wav' is not as it was built/],
+      [(site) => fs.rmSync(path.join(site, "brand/icons.css")), /'brand\/icons\.css' is not as it was built/],
+      [addPackAsPageData, /'radio\/x\/__data\.json' is not as it was built/],
+    ]) {
+      await rejects(check(copyOf(privateSite, change)), "SITE_CHANGED_SINCE_BUILD", detail);
+    }
   });
 
   test("another valid release in place of the bundled one is detected", async () => {
@@ -177,6 +194,7 @@ describe("H6.2 and H6.6: finished sites and Android packaging", { concurrency: 4
       ["UNEXPECTED_UNLISTED_FILE", /packs\/sentinel\.json/, copyOf(privateSite, (dir) => fs.writeFileSync(path.join(dir, "content-v2/packs/sentinel.json"), "{}")), synthetic()],
       ["LENGTH_MISMATCH", /Artifact 'packs\/.+' byte length mismatch/, copyOf(privateSite, corruptPack), synthetic()],
       ["MISSING_SITE", /index\.html/, copyOf(privateSite, (dir) => fs.rmSync(path.join(dir, "index.html"))), synthetic()],
+      ["SITE_CHANGED_SINCE_BUILD", /'radio\/x\/__data\.json'/, copyOf(shellSite, addPackAsPageData), { FATHAKER_ALLOW_REMOTE_CONTENT: "1" }],
     ]) {
       const result = await packageAndroid(frontend, tmp, site, env);
       assert.equal(result.status, 1, code);

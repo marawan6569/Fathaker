@@ -13,6 +13,7 @@ import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { pathToFileURL } from "node:url";
 
+import { assertStaticSources } from "../scripts/static-sources.mjs";
 import { BUILD_METADATA_FILE } from "../scripts/v2-product-site.mjs";
 import { verifyStagedContentDirectory } from "../scripts/verify-v2-bundle.mjs";
 import {
@@ -28,6 +29,7 @@ import { createDisposableDir, removeDisposableDir } from "./support/disposable-d
 import {
   buildSyntheticRepo,
   makeEd25519Key,
+  rejects,
   snapshotTree,
   verifySynthetic,
 } from "./support/synthetic-release.mjs";
@@ -85,6 +87,7 @@ describe("H6.1, H6.2 and H6.5: real builds", { concurrency: 5 }, () => {
     ["content-v2/ in a shell-only build", false, "content-v2/packs/sentinel.json", "UNEXPECTED_CONTENT_IN_SHELL", /content-v2/],
     ["an unlisted pack in a content build", true, "content-v2/packs/sentinel.json", "UNEXPECTED_UNLISTED_FILE", /packs\/sentinel\.json/],
     ["an unknown file in a shell-only build", false, "library/sentinel.json", "UNEXPECTED_SITE_FILE", /library\/sentinel\.json/],
+    ["data under the name of a generated file", false, "radio/x/__data.json", "UNEXPECTED_STATIC_FILE", /'static\/radio\/x\/__data\.json' is not one of/],
   ]) {
     test(`planted static file: ${label}`, async () => {
       const frontend = cleanCheckout(tmp);
@@ -100,6 +103,30 @@ describe("H6.1, H6.2 and H6.5: real builds", { concurrency: 5 }, () => {
       assertBuildRejected(await build(), code, detail, out, before);
     });
   }
+
+  test("static/ holds only the app's own assets, by name and by content", async () => {
+    const dir = path.join(cleanCheckout(tmp), "static");
+    const check = async () => assertStaticSources(dir);
+    const pack = '{"packId":"radio-catalog"}';
+    await check();
+    for (const [rel, detail] of [
+      ["_app/immutable/pack.js", /'static\/_app\/immutable\/pack\.js' is not one of/],
+      ["local-media/1-artwork.webp", /'static\/local-media\/1-artwork\.webp' is not one of/],
+      ["content/pack.json", /'static\/content\/pack\.json' is not one of/],
+      ["sw.js", /'static\/sw\.js' is not one of/],
+      ["brand/notes.txt", /'static\/brand\/notes\.txt' holds JSON data/],
+    ]) {
+      const file = path.join(dir, rel);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, pack);
+      await rejects(check(), "UNEXPECTED_STATIC_FILE", detail, rel);
+      fs.rmSync(file);
+    }
+    fs.writeFileSync(path.join(dir, "brand/notes.txt"), "a licence text");
+    await check();
+    fs.symlinkSync("notes.txt", path.join(dir, "brand/link.txt"));
+    await rejects(check(), "UNEXPECTED_STATIC_FILE", /'static\/brand\/link\.txt' is not one of/);
+  });
 
   test("the schema-v1 build refuses release content from static/", async () => {
     const frontend = cleanCheckout(tmp);
@@ -126,7 +153,7 @@ if (process.env.PLANT_DURING_BUILD) {
     assert.equal(fs.existsSync(path.join(out, "sw.js")), false, "the refused site must stay unfinished");
 
     // The file is still in static/, so the next build stops before it touches the output.
-    assertBuildRejected(await build(), "UNEXPECTED_CONTENT_IN_SHELL", /'static\/content-v2' does not belong/, out, snapshotTree(out));
+    assertBuildRejected(await build(), "UNEXPECTED_STATIC_FILE", /'static\/content-v2\/packs\/sentinel\.json' is not one of/, out, snapshotTree(out));
   });
 
   test("a failed replacement restores the previous site, and a failed cleanup keeps the new one", async () => {
