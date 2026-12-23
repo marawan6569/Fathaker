@@ -134,6 +134,7 @@ The previous page is not sent, so GA4 shows visits to V2 as "Direct". The live p
 
 - `firebase-analytics:24.0.0` is only linked in staging and production builds. **The default APK has no new dependency.** The Google Services Gradle plugin is not used: Gradle reads the four values it needs.
 - Firebase does not start by itself. It starts after consent, with everything denied by default in the manifest.
+- **Added by the SDK itself:** the permission `com.google.android.finsky.permission.BIND_GET_INSTALL_REFERRER_SERVICE`, with which Google Play can tell it where an installation came from, and the components `AppMeasurementReceiver`, `AppMeasurementService` and `AppMeasurementJobService`. Seen in the merged manifest of the trial build. The store disclosures have to cover the install source.
 - **Licences:** Firebase's own repository is Apache-2.0 but excludes Analytics from it. The Analytics SDK is under the Android Software Development Kit licence and Google's terms. That is acceptable for a linked SDK, but belongs in the notices of a release. Google's tag is loaded from Google and not part of the site.
 - iOS will need a third adapter with the same two functions, `consent` and `log`. Nothing else depends on the platform.
 
@@ -152,7 +153,7 @@ For the staging property first, then for the live one.
 1. **Enhanced measurement:** off for the V2 web stream. While V1 is still live on the same stream, switching it off also changes the V1 reports. That is the owner's decision.
 2. **User-provided data collection, Google Signals, ads personalization:** off.
 3. **Data retention:** 2 or 14 months, to be chosen by the owner and named in the privacy policy.
-4. **Custom dimensions, scope event (24):** `route`, `startup_time`, `network`, `library`, `offline_time`, `station_id`, `change`, `wait_time`, `error_type`, `listen_end`, `reading_mode`, `immersive`, `page_turns`, `match_mode`, `match_style`, `search_scope`, `results`, `open_source`, `install_kind`, `install_result`, `library_action`, `action_result`. A free property allows 50.
+4. **Custom dimensions, scope event (22):** `route`, `startup_time`, `network`, `library`, `offline_time`, `station_id`, `change`, `wait_time`, `error_type`, `listen_end`, `reading_mode`, `immersive`, `page_turns`, `match_mode`, `match_style`, `search_scope`, `results`, `open_source`, `install_kind`, `install_result`, `library_action`, `action_result`. A free property allows 50.
 5. **Custom metrics, unit seconds (2):** `listen_seconds`, `reading_seconds`.
 6. **Internal traffic and debug:** staging sends `debug_mode`, so DebugView shows it at once.
 
@@ -223,3 +224,9 @@ The stand-in tag is greedy on purpose: it reports the address, title and links i
 - Safari, Firefox, screen readers.
 - Firebase Hosting with the header for the frame.
 - The hosted GitHub workflows for these commits, because they are not pushed. The backend is unchanged, so its suites were not repeated.
+
+## 14. Google's documentation used
+
+- Website: [page views and enhanced measurement](https://developers.google.com/analytics/devguides/collection/ga4/views), [enhanced measurement settings](https://support.google.com/analytics/answer/9216061), [content security policy](https://developers.google.com/tag-platform/security/guides/csp), [switching the tag off](https://developers.google.com/tag-platform/security/guides/privacy), [consent mode](https://developers.google.com/tag-platform/security/concepts/consent-mode)
+- Data: [reserved names](https://support.google.com/analytics/answer/13316687), [personal information](https://support.google.com/analytics/answer/6366371)
+- Android: [apps with a WebView](https://firebase.google.com/docs/analytics/webview), [late events](https://support.google.com/analytics/answer/11198161), [data collected automatically](https://support.google.com/analytics/answer/11582702), [advertising ID](https://support.google.com/googleplay/android-developer/answer/6048248)
