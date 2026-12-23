@@ -137,7 +137,7 @@ ANDROID_SERIAL=emulator-5594 \
 `build-debug.sh` copies the site into the builder first, then verifies and packages only that copy.
 
 - **Mode.** `fathaker-build.json`, written by the site builder, decides whether the APK is `private_development` or `production`. `FATHAKER_CLIENT_MODE` is optional and must agree with it (`CLIENT_MODE_CONFLICT`). A V2 site from before that file existed needs `FATHAKER_CLIENT_MODE=private_development`, and a production site without the file is refused (`BUILD_METADATA_REQUIRED`).
-- **Content.** `SITE_VERIFIED …` is printed before the first container starts. It means that the signatures, publication policy, hashes and exact file list were checked on the private copy. A site without a bundled library also needs `FATHAKER_ALLOW_REMOTE_CONTENT=1`.
+- **Content.** `SITE_VERIFIED …` is printed before the first container starts. It means that the signatures, publication policy, hashes and exact file list were checked on the private copy. The site must be exactly as it was built, so add or edit nothing in it afterwards (`SITE_CHANGED_SINCE_BUILD`). A site without a bundled library also needs `FATHAKER_ALLOW_REMOTE_CONTENT=1`.
 - **Finished APK.** `APK_ASSETS_VERIFIED …` is printed at the end. Every web file inside the APK is then identical to the verified copy, and nothing was added or lost.
 - **Failure.** The script removes only the staging directory it created. If that directory was replaced in the meantime, it prints `UNSAFE_CLEANUP` and deletes nothing.
 
