@@ -38,11 +38,12 @@ import {
   syntheticTrustOptionsFromEnv,
   verifyV2BundleForPackaging,
 } from "./verify-v2-bundle.mjs";
+import { assertStaticSources } from "./static-sources.mjs";
 import {
-  BUILD_METADATA_FILE,
   isPrecachedSitePath,
   PRODUCT_DB_NAMES,
   verifyProductSite,
+  writeBuildMetadata,
 } from "./v2-product-site.mjs";
 
 const outDirArg = process.argv[2];
@@ -241,17 +242,6 @@ try {
       verifiedPacks: verifiedBundle.verifiedPackIds.length,
     };
   }
-  fs.writeFileSync(
-    path.join(stageDir, BUILD_METADATA_FILE),
-    JSON.stringify({
-      schema: 1,
-      product: "fathaker-v2",
-      clientMode,
-      syntheticTrustRoots: syntheticPackagingTest,
-      appVersion: env.FATHAKER_APP_VERSION,
-      bundledContent: bundleV2Content ? verifiedBundle.identity : null,
-    }) + "\n",
-  );
 
   // 6. Generate verified Product Service Worker (`sw.js`) covering full SvelteKit shell
   const files = fs
@@ -488,9 +478,17 @@ for (const f of files) {
     "utf8",
   );
 
-  // 7. Verify the finished tree, whatever produced it: exact paths, compiled mode, production leak
-  // scan, and bundled content identical to what was authenticated in step 1.
+  // 7. Record the finished tree and verify it, whatever produced it: exact paths, compiled mode,
+  // production leak scan, and bundled content identical to what was authenticated in step 1. A path
+  // does not show where a file came from, so also check what Vite copied from static/.
+  writeBuildMetadata(stageDir, {
+    clientMode,
+    syntheticTrustRoots: syntheticPackagingTest,
+    appVersion: env.FATHAKER_APP_VERSION,
+    bundledContent: bundleV2Content ? verifiedBundle.identity : null,
+  });
   await verifyProductSite(stageDir, { requestedMode: clientMode, allowRemoteContent: true, ...trustOptions });
+  assertStaticSources(path.join(frontendRoot, "static"));
 
   // 8. Replace the previous output. An ordinary failure restores it (see the header about crashes).
   if (hasReplaceableOutput()) {

@@ -29,15 +29,19 @@ function reject(code, message) {
   throw new Error(`${code}: ${message}`);
 }
 
+/** True for a JSON object or array, whatever the file is called. */
+export function isJsonDocument(bytes) {
+  try {
+    const parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+    return parsed !== null && typeof parsed === "object";
+  } catch {
+    return false;
+  }
+}
+
 /** A cached binary asset is never schema-checked by a client, so JSON must not travel as one. */
 export function assertBinaryAsset(packId, artifact, bytes) {
-  let parsed;
-  try {
-    parsed = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-  } catch {
-    return;
-  }
-  if (parsed !== null && typeof parsed === "object") {
+  if (isJsonDocument(bytes)) {
     reject("CACHE_ASSET_CONTAINS_JSON", `Artifact '${artifact.path}' in cache-assets pack '${packId}' is JSON.`);
   }
 }

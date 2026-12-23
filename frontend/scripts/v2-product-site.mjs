@@ -2,10 +2,11 @@
 /**
  * What a built Fathaker V2 site may contain, and proof that a site or APK still contains it.
  *
- * `build-v2-product.mjs` writes `fathaker-build.json`: the client mode and the exact identity of any
- * bundled content. `verifyProductSite` checks a finished tree against it, whichever way the tree was
- * produced. The builder runs it before activating its output, and `build-debug.sh` runs it on its
- * private copy and then compares the finished APK with the verified inventory.
+ * `build-v2-product.mjs` writes `fathaker-build.json`: the client mode, the exact identity of any
+ * bundled content and the hash of every other file. `verifyProductSite` checks a finished tree
+ * against it, whichever way the tree was produced. The builder runs it before activating its output,
+ * and `build-debug.sh` runs it on its private copy and then compares the finished APK with the
+ * verified inventory. The record is not signed: it catches mix-ups, not someone who rewrites it.
  *
  * CLI usage (reads FATHAKER_CLIENT_MODE and FATHAKER_ALLOW_REMOTE_CONTENT):
  *   node scripts/v2-product-site.mjs site <siteDir> <inventoryOut.json>
@@ -16,6 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";
 import { inflateRawSync } from "node:zlib";
+import { STATIC_ASSET_PATHS } from "./static-sources.mjs";
 import {
   assertSameContentIdentity,
   collectRelativeFilesRecursive,
@@ -34,13 +36,13 @@ export const PRODUCT_DB_NAMES = Object.freeze({
 });
 const PUBLICATION_MODES = { production: "public_eligible", private_development: "private_development" };
 
-// The only paths allowed outside content-v2/. Adding a new kind of static file means adding it here.
+// Together with OTHER_PATHS, the only paths allowed outside content-v2/.
 const PRECACHED_PATHS = [
-  /^(?:index\.html|__data\.json|manifest\.webmanifest|tone\.wav)$/,
+  ...STATIC_ASSET_PATHS,
+  /^(?:index\.html|__data\.json)$/,
   /^(?:المكتبة|المصادر|radio|verses\/(?:mushaf|search|mutashabihat))\/index\.html$/,
   /^radio\/[-\p{L}\p{M}\p{N}_]+\/(?:index\.html|__data\.json)$/u,
   /^_app\/(?:version\.json|immutable\/[\w./-]+\.(?:js|css|woff2|svg|png|webp))$/,
-  /^brand\/[\w./-]+\.(?:css|svg|png|webp|woff2|ttf|txt)$/,
   /^local-media\/(?:catalog\.json|\d+-thumb\.webp)$/,
 ];
 const OTHER_PATHS = [/^(?:sw\.js|fathaker-build\.json)$/, /^local-media\/\d+-artwork\.webp$/];
@@ -62,6 +64,23 @@ function reject(code, message) {
 
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const isContent = (rel) => rel.startsWith("content-v2/");
+const readTree = (root) =>
+  new Map(collectRelativeFilesRecursive(root).map((rel) => [rel, fs.readFileSync(path.join(root, rel))]));
+
+/** The hash of every file outside the release, which has its own record. */
+const shellHashes = (files) =>
+  Object.fromEntries(
+    [...files]
+      .filter(([rel]) => !isContent(rel) && rel !== BUILD_METADATA_FILE)
+      .map(([rel, bytes]) => [rel, sha256(bytes)]),
+  );
+
+/** Call this last, because it records every other file of the site. */
+export function writeBuildMetadata(siteDir, { clientMode, syntheticTrustRoots, appVersion, bundledContent }) {
+  const shellFiles = shellHashes(readTree(siteDir));
+  const meta = { schema: 1, product: "fathaker-v2", clientMode, syntheticTrustRoots, appVersion, bundledContent, shellFiles };
+  fs.writeFileSync(path.join(siteDir, BUILD_METADATA_FILE), JSON.stringify(meta) + "\n");
+}
 
 function readBuildMetadata(files) {
   const raw = files.get(BUILD_METADATA_FILE);
@@ -77,7 +96,9 @@ function readBuildMetadata(files) {
     meta.product !== "fathaker-v2" ||
     !Object.hasOwn(PRODUCT_DB_NAMES, meta.clientMode) ||
     typeof meta.syntheticTrustRoots !== "boolean" ||
-    typeof meta.bundledContent !== "object"
+    typeof meta.bundledContent !== "object" ||
+    typeof meta.shellFiles !== "object" ||
+    meta.shellFiles === null
   ) {
     reject("BUILD_METADATA_INVALID", `${BUILD_METADATA_FILE} does not describe a Fathaker V2 build.`);
   }
@@ -118,9 +139,7 @@ export async function verifyProductSite(
   if (!fs.existsSync(path.join(root, "index.html"))) reject("MISSING_SITE", `No index.html in '${root}'.`);
   if (requestedMode !== undefined) normalizeClientMode(requestedMode);
 
-  const files = new Map(
-    collectRelativeFilesRecursive(root).map((rel) => [rel, fs.readFileSync(path.join(root, rel))]),
-  );
+  const files = readTree(root);
   const hasContentDir = fs.existsSync(path.join(root, "content-v2"));
   const meta = readBuildMetadata(files);
   const isV2 = Boolean(meta) || hasContentDir || Boolean(files.get("sw.js")?.includes("v2DbName="));
@@ -184,6 +203,11 @@ export async function verifyProductSite(
         }
       }
     }
+  }
+  if (meta) {
+    const found = shellHashes(files);
+    const changed = Object.keys({ ...meta.shellFiles, ...found }).find((rel) => meta.shellFiles[rel] !== found[rel]);
+    if (changed) reject("SITE_CHANGED_SINCE_BUILD", `'${changed}' is not as it was built. Build the site again.`);
   }
   if (!allowRemoteContent && !(isV2 ? content : files.has("content/manifest.json"))) {
     reject(
