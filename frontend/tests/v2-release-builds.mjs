@@ -83,11 +83,12 @@ describe("H6.1, H6.2 and H6.5: real builds", { concurrency: 5 }, () => {
   });
 
   // A file under static/ is copied into the output by Vite itself, whatever the builder bundles.
-  for (const [label, bundle, planted, code, detail] of [
-    ["content-v2/ in a shell-only build", false, "content-v2/packs/sentinel.json", "UNEXPECTED_CONTENT_IN_SHELL", /content-v2/],
-    ["an unlisted pack in a content build", true, "content-v2/packs/sentinel.json", "UNEXPECTED_UNLISTED_FILE", /packs\/sentinel\.json/],
-    ["an unknown file in a shell-only build", false, "library/sentinel.json", "UNEXPECTED_SITE_FILE", /library\/sentinel\.json/],
-    ["data under the name of a generated file", false, "_app/immutable/x.js", "UNEXPECTED_STATIC_FILE", /'static\/_app\/immutable\/x\.js' is not one of/],
+  for (const [label, bundle, planted, data, code, detail] of [
+    ["content-v2/ in a shell-only build", false, "content-v2/packs/sentinel.json", "{}", "UNEXPECTED_CONTENT_IN_SHELL", /content-v2/],
+    ["an unlisted pack in a content build", true, "content-v2/packs/sentinel.json", "{}", "UNEXPECTED_UNLISTED_FILE", /packs\/sentinel\.json/],
+    ["an unknown file in a shell-only build", false, "library/sentinel.json", "{}", "UNEXPECTED_SITE_FILE", /'library\/sentinel\.json' is not part of/],
+    // Neither the name nor the content gives this one away in the finished site. Only its origin does.
+    ["a file under the name of a generated one", false, "_app/immutable/x.js", "export {};", "UNEXPECTED_STATIC_FILE", /'static\/_app\/immutable\/x\.js' is not one of/],
   ]) {
     test(`planted static file: ${label}`, async () => {
       const frontend = cleanCheckout(tmp);
@@ -99,20 +100,49 @@ describe("H6.1, H6.2 and H6.5: real builds", { concurrency: 5 }, () => {
       const before = snapshotTree(out);
       const file = path.join(frontend, "static", planted);
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, "{}");
+      fs.writeFileSync(file, data);
       assertBuildRejected(await build(), code, detail, out, before);
     });
   }
 
+  // The media directory is the other place that files are copied from.
+  test("a media directory ships only images and its own catalog", async () => {
+    const frontend = cleanCheckout(tmp);
+    const media = scratch("media");
+    const out = path.join(scratch("with-media"), "site");
+    const build = () => buildSite(frontend, { out, repo: scratch("empty"), bundle: false, media });
+    const pack = '{"packId":"radio-catalog"}';
+    const good = {
+      "catalog.json": JSON.stringify({ revision: "a".repeat(64), navigation: {}, stations: { 1: { url: null } }, audio: {} }),
+      "1-artwork.webp": "RIFF\0\0\0\0WEBP",
+    };
+    const write = (files) => Object.entries(files).forEach(([name, data]) => fs.writeFileSync(path.join(media, name), data));
+    write({ ...good, "pack.json": pack });
+    assertBuilt(await build());
+    const before = snapshotTree(out);
+    assert.deepEqual(fs.readdirSync(path.join(out, "local-media")).sort(), ["1-artwork.webp", "catalog.json"]);
+    assert.equal(fs.readFileSync(path.join(out, "local-media/catalog.json"), "utf8"), good["catalog.json"]);
+
+    write({ "1-artwork.webp": pack });
+    assertBuildRejected(await build(), "UNEXPECTED_SITE_FILE", /'local-media\/1-artwork\.webp' holds JSON data/, out, before);
+    write({ ...good, "catalog.json": pack });
+    assertBuildRejected(await build(), "UNEXPECTED_SITE_FILE", /'local-media\/catalog\.json' is not a media catalog/, out, before);
+  });
+
   test("static/ holds only the app's own assets, by name and by content", async () => {
-    const dir = path.join(cleanCheckout(tmp), "static");
+    const frontend = cleanCheckout(tmp);
+    const dir = path.join(frontend, "static");
     const check = async () => assertStaticSources(dir);
     const pack = '{"packId":"radio-catalog"}';
+    await check();
+    assert.equal((await run(process.execPath, ["scripts/prepare.mjs"], { cwd: frontend })).status, 0);
+    assert.equal(fs.readdirSync(path.join(dir, "content")).length, 2, "the neutral library and its manifest");
     await check();
     for (const [rel, detail] of [
       ["_app/immutable/pack.js", /'static\/_app\/immutable\/pack\.js' is not one of/],
       ["local-media/1-artwork.webp", /'static\/local-media\/1-artwork\.webp' is not one of/],
       ["content/pack.json", /'static\/content\/pack\.json' is not one of/],
+      [`content/${"a".repeat(64)}.json`, /'static\/content\/a{64}\.json' is not one of/],
       ["sw.js", /'static\/sw\.js' is not one of/],
       ["brand/notes.txt", /'static\/brand\/notes\.txt' holds JSON data/],
     ]) {
@@ -146,6 +176,12 @@ if (process.env.PLANT_DURING_BUILD) {
     const site = snapshotTree(out);
     assert.ok(site["sw.js"] && site["content/manifest.json"]);
     assert.deepEqual(Object.keys(site).filter((rel) => rel.startsWith("content-v2")), []);
+
+    // A library that an earlier version left behind has a valid name, but it is not the neutral one.
+    const leftover = path.join(frontend, "static/content", `${"a".repeat(64)}.json`);
+    fs.writeFileSync(leftover, "{}");
+    assertBuildRejected(await build(), "UNEXPECTED_STATIC_FILE", /'static\/content\/a{64}\.json' is not one of/, out, site);
+    fs.rmSync(leftover);
 
     const during = await build({ PLANT_DURING_BUILD: "1" });
     assert.notEqual(during.status, 0);

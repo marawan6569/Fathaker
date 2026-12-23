@@ -131,6 +131,11 @@ describe("H6.2 and H6.6: finished sites and Android packaging", { concurrency: 4
     ]) {
       await rejects(check(copyOf(privateSite, change)), code, detail);
     }
+    // A site from before the metadata existed has no record to compare with. Its data still shows.
+    const oldSite = (change) => check(copyOf(privateSite, (site) => { dropMetadata(site); change(site); }), { requestedMode: "private_development" });
+    await oldSite(() => {});
+    await rejects(oldSite(addPackAsScript), "UNEXPECTED_SITE_FILE", /'_app\/immutable\/x\.js' holds JSON data/);
+    await rejects(oldSite(addPackAs("local-media/catalog.json")), "UNEXPECTED_SITE_FILE", /'local-media\/catalog\.json' is not a media catalog/);
   });
 
   test("another valid release in place of the bundled one is detected", async () => {
@@ -212,6 +217,8 @@ describe("H6.2 and H6.6: finished sites and Android packaging", { concurrency: 4
       ["change", "APK_ASSET_CHANGED", /'index\.html'/],
       ["extra", "APK_ASSET_UNEXPECTED", /'content-v2\/packs\/extra\.json'/],
       ["missing", "APK_ASSET_MISSING", /'tone\.wav'/],
+      // The stand-in adds the same file empty, as Capacitor does. Only that is accepted.
+      ["cordova", "APK_ASSET_UNEXPECTED", /'cordova\.js' was not in the verified site/],
       ["truncate", "APK_UNREADABLE", /app-debug\.apk' has no ZIP directory/],
       ["damage", "APK_UNREADABLE", /Damaged ZIP directory/],
     ]) {

@@ -63,10 +63,10 @@ export const syntheticEnv = (roots) => ({
   FATHAKER_V2_TRUST_ROOTS_JSON: "",
 });
 
-export function buildSite(frontend, { out, repo, mode = "production", entry = "", bundle = true, roots, env = {} }) {
+export function buildSite(frontend, { out, repo, media = "", mode = "production", entry = "", bundle = true, roots, env = {} }) {
   return run(
     process.execPath,
-    [path.join(frontend, "scripts/build-v2-product.mjs"), out, repo, "", mode, ...(entry ? [entry] : [])],
+    [path.join(frontend, "scripts/build-v2-product.mjs"), out, repo, media, mode, ...(entry ? [entry] : [])],
     { cwd: frontend, env: { FATHAKER_BUNDLE_V2_CONTENT: bundle ? "1" : "0", ...syntheticEnv(roots), ...env } },
   );
 }
@@ -118,6 +118,7 @@ const tamper = process.env.STUB_TAMPER;
 if (tamper === "change") entries.set("assets/public/index.html", Buffer.from("changed"));
 if (tamper === "extra") entries.set("assets/public/content-v2/packs/extra.json", Buffer.from("{}"));
 if (tamper === "missing") entries.delete("assets/public/tone.wav");
+if (tamper === "cordova") entries.set("assets/public/cordova.js", Buffer.from("{}"));
 
 const locals = [];
 const directory = [];
