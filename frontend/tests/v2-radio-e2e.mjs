@@ -15,7 +15,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -27,7 +26,6 @@ import { buildSyntheticRepo, makeEd25519Key } from "./support/synthetic-release.
 const PYTHON = process.env.FATHAKER_PYTHON;
 assert.ok(PYTHON, "Set FATHAKER_PYTHON to a Python with backend/requirements.txt installed.");
 const BACKEND = path.resolve(import.meta.dirname, "../../backend");
-const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".webp": "image/webp", ".webmanifest": "application/manifest+json" };
 const TONE = fs.readFileSync(path.resolve(import.meta.dirname, "../static/tone.wav"));
 const SHOTS = process.env.SCREENSHOT_DIR;
 
@@ -72,7 +70,7 @@ async function startDjango(dir, port, origins) {
   return { port, api, shell, start, stop, counters };
 }
 
-let tmp;
+let tmp, repoDir;
 const sites = {};
 const ports = {};
 const stoppers = [];
@@ -91,6 +89,7 @@ before(async () => {
       ];
     },
   });
+  repoDir = repo.repoDir;
   for (const name of ["same-origin", "cross-origin"]) ports[name] = { site: await freePort(), api: await freePort() };
   ports.off = { site: await freePort() };
   await Promise.all(
@@ -115,24 +114,14 @@ after(async () => {
 });
 
 /** The static host of the website. With one origin it forwards /radio/api/ to Django, as Hosting would. */
-function serveSite(root, port, apiPort) {
-  const server = http.createServer((req, res) => {
-    const pathname = decodeURIComponent(new URL(req.url, "http://localhost").pathname);
-    if (apiPort && pathname.startsWith("/radio/api/")) {
-      const forward = http.request({ host: "127.0.0.1", port: apiPort, path: req.url, method: req.method, headers: req.headers }, (answer) => {
-        res.writeHead(answer.statusCode, answer.headers);
-        answer.pipe(res);
-      });
-      forward.on("error", () => res.destroy());
-      return void req.pipe(forward);
-    }
-    let file = path.join(root, path.normalize(pathname));
-    if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, "index.html");
-    if (!fs.existsSync(file) && /^\/radio\/[^/]+\/?$/.test(pathname)) file = path.join(root, "station-shell.html");
-    if (!fs.existsSync(file)) return void res.writeHead(404).end();
-    res.writeHead(200, { "Content-Type": TYPES[path.extname(file)] ?? "application/octet-stream", "Cache-Control": "no-cache" }).end(fs.readFileSync(file));
-  });
-  return new Promise((resolve) => server.listen(port, "127.0.0.1", () => resolve(server)));
+async function serveSite(name) {
+  const { site, api } = ports[name];
+  const script = path.resolve(import.meta.dirname, "../scripts/serve-v2-product.mjs");
+  const child = spawn(process.execPath, [script, sites[name], repoDir, String(site), ...(name === "same-origin" ? [`http://127.0.0.1:${api}`] : [])], { stdio: ["ignore", "ignore", "inherit"] });
+  for (const end = Date.now() + 10_000; !(await fetch(`http://127.0.0.1:${site}/`).then((r) => r.ok, () => false)); await new Promise((r) => setTimeout(r, 50))) {
+    assert.ok(Date.now() < end, "the site did not start");
+  }
+  return () => child.kill();
 }
 
 /** A browser that can be closed and started again with the same storage. */
@@ -185,19 +174,18 @@ Radio.objects.create(id=2, name='إذاعة ثانية', slug='إذاعة-ثان
 describe("live radio", { concurrency: !process.env.DATABASE_URL }, () => {
 for (const name of ["same-origin", "cross-origin"]) {
   describe(`${name} API`, { concurrency: 1 }, () => {
-    let server, app, django, batch;
+    let stopSite, app, django, batch;
     before(async () => {
       django = djangos[name];
       if (process.env.DATABASE_URL) await django.shell("from radio.models import *; Radio.objects.all().delete(); RadioViewReceipt.objects.all().delete()");
       await django.shell(SEED);
       await django.start();
-      server = await serveSite(sites[name], ports[name].site, name === "same-origin" ? ports[name].api : 0);
+      stopSite = await serveSite(name);
       app = await openApp(name, "first");
     });
     after(async () => {
       await app?.close();
-      server?.closeAllConnections();
-      await new Promise((resolve) => (server ? server.close(resolve) : resolve()));
+      stopSite?.();
     });
 
     test("five offline openings and a changed mind become exactly +5 views and +1 like", async () => {
@@ -348,7 +336,7 @@ Radio.objects.filter(id=2).update(is_active=False)`);
   });
 }
 test("a build without live radio works as before: nothing is recorded or requested", async () => {
-  const server = await serveSite(sites.off, ports.off.site, 0);
+  const stopSite = await serveSite("off");
   const app = await openApp("off", "first");
   try {
     const requests = [];
@@ -362,8 +350,7 @@ test("a build without live radio works as before: nothing is recorded or request
     assert.deepEqual([requests, app.errors], [[], []]);
   } finally {
     await app.close();
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
+    stopSite();
   }
 });
 });

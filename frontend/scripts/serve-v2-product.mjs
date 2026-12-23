@@ -7,6 +7,8 @@
  * - Built SvelteKit product application (`siteDir`, including `sw.js`, `/brand/*`, `/local-media/*`)
  * - Published schema-v2 content repository (`/content-v2/*` -> `contentRepoDir`)
  *   with transparent precompressed `.br` / `.gz` negotiation.
+ * - With a loopback API origin such as http://127.0.0.1:8000: forwards `/radio/api/*` to that Django, so
+ *   that a build with FATHAKER_RADIO_API=same-origin has its live radio
  * - Hard HTTP 403 block on `QCF_SurahHeader_COLOR`.
  */
 
@@ -17,9 +19,14 @@ import path from "node:path";
 const siteDir = path.resolve(process.argv[2] || "");
 const contentRepoDir = path.resolve(process.argv[3] || "");
 const port = Number(process.argv[4] || 4200);
+const apiOrigin = process.argv[5] ? new URL(process.argv[5]) : null;
+if (apiOrigin && !(apiOrigin.protocol === "http:" && ["127.0.0.1", "localhost"].includes(apiOrigin.hostname))) {
+  console.error("The API origin must be an http loopback address.");
+  process.exit(1);
+}
 
 if (!siteDir || !contentRepoDir) {
-  console.error("Usage: serve-v2-product.mjs <siteDir> <contentRepoDir> [port]");
+  console.error("Usage: serve-v2-product.mjs <siteDir> <contentRepoDir> [port] [apiOrigin]");
   process.exit(1);
 }
 
@@ -58,6 +65,20 @@ const server = http.createServer((req, res) => {
   if (rawPath.includes("QCF_SurahHeader_COLOR")) {
     res.writeHead(403, { "Content-Type": "text/plain; charset=utf-8" });
     res.end("Forbidden: QCF_SurahHeader_COLOR-Regular is permanently excluded.");
+    return;
+  }
+
+  if (apiOrigin && rawPath.startsWith("/radio/api/")) {
+    const { hostname, port: apiPort } = apiOrigin;
+    const forward = http.request(
+      { hostname, port: apiPort, path: req.url, method: req.method, headers: req.headers },
+      (answer) => {
+        res.writeHead(answer.statusCode, answer.headers);
+        answer.pipe(res);
+      },
+    );
+    forward.on("error", () => res.destroy());
+    req.pipe(forward);
     return;
   }
 
