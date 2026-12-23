@@ -5,6 +5,8 @@ on:
     paths:
       - 'backend/**'
       - 'shared/contracts/**'
+      - 'frontend/scripts/**'
+      - 'frontend/src/lib/v2/**'
       - 'deployment/**'
       - 'compose.yaml'
       - '.github/workflows/**'
@@ -12,6 +14,8 @@ on:
     paths:
       - 'backend/**'
       - 'shared/contracts/**'
+      - 'frontend/scripts/**'
+      - 'frontend/src/lib/v2/**'
       - 'deployment/**'
       - 'compose.yaml'
       - '.github/workflows/**'
@@ -62,6 +66,15 @@ jobs:
         run: |
           pip install -r requirements.txt
           pip check
+      # The publisher agreement test runs the build-time verifier on releases from the real publisher.
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install the build-time verifier
+        working-directory: frontend
+        run: npm ci
       - name: Check settings, migration state, and static collection
         run: |
           python manage.py check

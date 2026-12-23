@@ -20,7 +20,8 @@
  *
  * Failure behaviour: an ordinary error leaves the previous output in place. Replacement takes two
  * renames, so it is not atomic across a crash or power loss. After one, look for the previous
- * output in the sibling `.<name>.bak-*` directory and rename it back.
+ * output in the sibling `.<name>.bak-*` directory and rename it back. If only deleting that copy
+ * fails, the new output is already in place: the build succeeds and warns where the copy is.
  *
  * Replacing an output deletes it, so an existing <privateOutDir> must be empty or an earlier
  * Fathaker V2 site. Anything else is refused and left alone.
@@ -90,10 +91,9 @@ const bundleV2Content = process.env.FATHAKER_BUNDLE_V2_CONTENT === "1";
 const trustOptions = syntheticTrustOptionsFromEnv();
 const { syntheticPackagingTest, overrideTrustRoots: rawSyntheticRoots } = trustOptions;
 
-if (clientMode === "production" && !syntheticPackagingTest && process.env.FATHAKER_V2_TRUST_ROOTS_JSON) {
-  throw new Error(
-    "PRODUCTION_TRUST_ROOT_OVERRIDE_FORBIDDEN: FATHAKER_V2_TRUST_ROOTS_JSON is prohibited on real production builds.",
-  );
+// Vite compiles this variable into the shell, which must trust exactly the keys that verification used.
+if (process.env.FATHAKER_V2_TRUST_ROOTS_JSON) {
+  throw new Error("TRUST_ROOT_OVERRIDE_FORBIDDEN: Only this script may set FATHAKER_V2_TRUST_ROOTS_JSON. Unset it.");
 }
 
 // 1. Cryptographically authenticate channel/direct-manifest BEFORE reading metadata or emitting any files
@@ -501,7 +501,11 @@ for (const f of files) {
       fs.renameSync(backupDir, outDir);
       throw swapErr;
     }
-    fs.rmSync(backupDir, { recursive: true, force: true });
+    try {
+      fs.rmSync(backupDir, { recursive: true, force: true });
+    } catch (cleanupErr) {
+      console.warn(`The replaced output could not be deleted. It remains in '${backupDir}': ${cleanupErr.message}`);
+    }
   } else {
     fs.renameSync(stageDir, outDir);
   }

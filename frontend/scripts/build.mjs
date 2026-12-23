@@ -56,10 +56,18 @@ for (const root of ["src", "scripts", "static", "../shared/contracts/v1"]) {
 for (const file of ["vite.config.js", "package-lock.json", "tsconfig.json"])
   identity.update(fs.readFileSync(file));
 env.FATHAKER_APP_VERSION = identity.digest("hex");
+// Schema-v2 releases ship only through build-v2-product.mjs, which verifies them. Vite copies all of
+// static/, so look there first, which leaves an earlier output alone, and then at the result.
+function refuseReleaseContent(dir) {
+  if (fs.existsSync(path.join(dir, "content-v2")))
+    throw Error(`UNEXPECTED_CONTENT_IN_SHELL: '${dir}/content-v2' does not belong in a schema-v1 site.`);
+}
+refuseReleaseContent("static");
 execFileSync(process.execPath, ["node_modules/vite/bin/vite.js", "build"], {
   env,
   stdio: "inherit",
 });
+refuseReleaseContent(env.FATHAKER_BUILD_DIR);
 if (info) {
   const dest = path.join(env.FATHAKER_BUILD_DIR, "content");
   fs.writeFileSync(path.join(dest, info.sha256 + ".json"), data, {
