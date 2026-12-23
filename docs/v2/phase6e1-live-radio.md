@@ -203,4 +203,3 @@ The first version counted exactly once: every event had a UUID, every device an 
 | F7 A build with live radio off still showed stored live stations | **Corrected.** Such a build reads none of it. |
 | F8 The page of a station named `api` was taken for the API | **Corrected** in the service worker and the preview server. Hosting must follow the rule in §7. |
 | F9 The PostgreSQL browser test checked its database in one process and connected from others | **Corrected.** Every process checks and pins its own target before it connects. |
-
