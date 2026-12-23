@@ -2,9 +2,47 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
-## Priority 14 · Phase 6E.0B — Focused Release Integrity Hardening (`H6`, `M6`, `L2`) (IMPLEMENTED — PENDING OWNER REVIEW)
+## Priority 15 · Phase 6E.0B-R1 — Independent Audit Remediation & Release Integrity Qualification (IMPLEMENTED — PENDING INDEPENDENT RE-AUDIT)
 
-**Status:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED** (pushed to `origin/v2` @ `3dec490c394d42c0783bf2462061057c86fc1c92`) · **PHASE 6E.0B — IMPLEMENTED — PENDING OWNER REVIEW** *(local-only commits on `v2` above `origin/v2@3dec490c394d42c0783bf2462061057c86fc1c92`; **NOT pushed**; `main` & `origin/main` untouched @ `fc5c3b3aba3b5133faa396701731f66426c08c0b`; `experimental/quran-morphology` isolated & unpushed @ `3d15f5ffd86ebf7d11f632ce36a0a35dbcdb975c`; NO deployment, NO cloud provisioning, NO live Neon access, NO production signing keys, NO APK publication; **Phase 6E.1 — NOT STARTED**).*
+**Status:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.0B-R1 — IMPLEMENTED — PENDING INDEPENDENT RE-AUDIT** · **PHASE 6E.1 — NOT STARTED**. The commits are local on `v2`. Nothing was pushed, merged, deployed or published, and no production database, signing key or analytics property was used.
+
+The independent audit of Phase 6E.0B returned `H6` **BLOCKED** (six findings), `L2` **BLOCKED** (two findings) and `M6` **PASS** (two follow-ups). This phase addresses all of them.
+
+- **Commits above `46bbefa`:**
+  - `9a93c32f94938013f98be8db935cc8e2450527ca` — `H6`: verified packaging, publication policy, direct manifests, Android mode.
+  - `52229a8b7a195f7a5b3d73929911036d98241f27` — `L2` and `M6`: declared disposable PostgreSQL targets, CI port, literal name prefixes.
+  - `a6409201438323fbec1713c89da0a1e97028c4b4` — regression tests.
+  - `3efc8a1b24e112cc22ddb2fdb128783d41314cff` — corrections from a final review: release content in the schema-v1 build, trust roots supplied by the caller, a misleading build failure, and Node in the Django workflow.
+  - `904035b920241765f9710699d85f5cd71967a4e7` — their tests, and tests for the remaining refusal codes. **This is the last executable commit, and the one that was qualified** (tree `fd2cd758bd979331a9dad72ddd1b93d2df35240d`).
+  - A documentation-only commit follows. `git diff 904035b HEAD -- backend frontend shared .github` prints nothing.
+- **Guarantees, supported PostgreSQL configurations, limits and open gaps:** [security document, §11](docs/v2/quran-core-phase6c-security.md).
+- **Commands that changed:** PostgreSQL tests and the migration rehearsal need `FATHAKER_DISPOSABLE_PG_TARGET` ([foundation](docs/v2/foundation.md)). The Android build takes its mode from the site ([rebuild steps](docs/v2/android-acceptance.md)). `npm test` prepares generated files itself, and `npm run test:first-install` is new.
+
+Qualification of `904035b` from a clean clone. Every log carries the commit, the tree and its own hash:
+
+| Area | Result |
+|---|---|
+| Backend on SQLite | 171 tests: 163 passed, 8 PostgreSQL-only skipped. Project check, migration drift and export tests pass. |
+| Backend on PostgreSQL 17.12 | 171/171 with none skipped, on each of loopback TCP, a private socket in `HOST` and a private socket in `OPTIONS`. |
+| Runtime preflight | After the published runbook SQL it passes from the owner and from the runtime role (32/32 triggers, 21 + 9 functions). Each control fails with its expected code. |
+| CI-equivalent run | Both legs of `django.yml`, each from a bare clone that installs its own dependencies: PostgreSQL 171/171 and the rehearsal; SQLite 172 tests (8 skipped), container build and smoke test. The workflow has not run on GitHub. |
+| Frontend | `npm run check` clean. `npm test` 102/102 with the corpus fixtures: 296 text oracles, 604 page oracles, 83,668 tokens. `npm run build` passes. |
+| Clean checkouts | Preparation, verifier, production shell, private bundled, direct bundled and Android site verification, each in its own clone. |
+| Chromium | First install 9/9. PWA plain, with Web Locks and with a slow install. Production fail-closed. 6A 9/9 gates over all 604 pages, 6B 14/14, 6C 13/13. 6B failed on its first attempt, when five Chromium suites shared the processor: it reads the page state 250 ms after a navigation. It passed when run after the others. |
+| Android packaging | A private scratch APK was built with the pinned toolchain and debug key. Its 585 web files equal the verified site, 17 of them release content, and its certificate matches `vc5`. 27/27 gate cases give their own reason. |
+| Before and after | The audited defects still reproduce on `46bbefa` and no longer occur on `904035b` (35/35 checks). |
+
+No emulator or physical device was used. The scratch APK is not for distribution, and `versionCode` is still 5. All protected archives, databases, keys, the accepted `vc5` APK and every protected Git reference are unchanged. Evidence and the review archive are listed in the gitignored `HANDOFF.local.md`.
+
+**Deletion rule from the owner (2026-12-23):** never delete recursively through a variable that could be empty, least of all in an `EXIT` trap. Delete only the exact temporary directory you created, after checking its canonical path and owner, and delete nothing if a check fails.
+
+**Next Action:** Stop for the second independent audit of `904035b`. Do NOT push Phase 6E.0B or 6E.0B-R1, and do NOT start **Phase 6E.1 — Live Radio Services**, until the owner accepts this phase.
+
+## Priority 14 · Phase 6E.0B — Focused Release Integrity Hardening (`H6`, `M6`, `L2`) (NOT ACCEPTED — SUPERSEDED BY PRIORITY 15)
+
+> **Read this section as history.** The independent audit returned `H6` BLOCKED, `M6` PASS and `L2` BLOCKED. The logs cited below predate the last executable commit and do not record which revision they tested. The "atomic" output swap covers ordinary failures only, not a crash.
+
+**Status when written:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED** (pushed to `origin/v2` @ `3dec490c394d42c0783bf2462061057c86fc1c92`) · **PHASE 6E.0B — IMPLEMENTED — PENDING OWNER REVIEW** *(local-only commits on `v2` above `origin/v2@3dec490c394d42c0783bf2462061057c86fc1c92`; **NOT pushed**; `main` & `origin/main` untouched @ `fc5c3b3aba3b5133faa396701731f66426c08c0b`; `experimental/quran-morphology` isolated & unpushed @ `3d15f5ffd86ebf7d11f632ce36a0a35dbcdb975c`; NO deployment, NO cloud provisioning, NO live Neon access, NO production signing keys, NO APK publication; **Phase 6E.1 — NOT STARTED**).*
 - **Commits on local `v2` (above `origin/v2@3dec490c394d42c0783bf2462061057c86fc1c92`):**
   - `20f2da54b7f6db78d83bc8034ae288999fc32eed` — `H6`, `M6`, and `L2` implementation (`7` files, zero morphology dependencies, zero new packages, zero new migrations; `PRODUCTION_TRUST_ROOTS = []` preserved).
   - `cffd7e3fe4cabf76c5d8ca097720a3e0c93fb36c` — `backend/quran_core/test_phase6e0b_hardening.py` + `frontend/tests/v2-packaging-hardening.mjs` + `frontend/package.json`.
@@ -27,7 +65,7 @@ Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fa
   - **Protected Checksums Unchanged:** `qul-bundle.zip` (`1693551e...`), `qul-bundle-2.zip` (`2ba1e4a1...`), `db.sqlite3` (`2e2eb2d1...`), `Fathaker-v2-phase6d-vc5-debug.apk` (`80d2be54...`), `fathaker-experimental-quran-morphology.bundle` (`3d813b57...`).
   - **Private Evidence & Portable Review Archive:** See gitignored `HANDOFF.local.md` (`phase6e0b_hardening/`, `#p6e0b` report, `Fathaker-V2-Phase6E0B-Release-Integrity-Hardening-Review.zip`).
 
-**Next Action:** Stop for owner review and approval of **Phase 6E.0B**. Do NOT push Phase 6E.0B or start **Phase 6E.1 — Live Radio Services** until explicitly authorized.
+**Next Action:** Superseded by Priority 15.
 
 ## Priority 13 · Phase 6E.0 — Project Separation, Licence Reassessment & Release Roadmap Reset (OWNER ACCEPTED — CLOSED)
 

@@ -31,7 +31,7 @@ Fathaker V2 has not yet been publicly released and has zero existing SPA users. 
 | **Malicious content substitution** (CDN/MITM alters Quran text and recomputes SHA-256 hashes) | Attacker modifies `quran-script-*.json`, updates `manifest.json` hashes, serves unsigned or self-signed manifest | Fail-closed detached Ed25519 signature check on both channel and manifest against pinned trust roots; rejects recomputed unsigned or rogue-key manifests | Blocked unless production private key OR app shell is compromised |
 | **Replay / unauthorized downgrade** | CDN replays an older validly signed `channels/public.json` (e.g. `seq=1` after `seq=2`) or substitutes a different manifest at the same sequence | Signed monotonic `channelSequence` + `releaseSequence` persisted atomically in IndexedDB `ChannelTrustState`; same-sequence digest substitution rejected; local offline rollback does NOT lower `highWaterChannelSequence` | First-install and cleared-storage clients lack prior local state (documented honestly in §4.4) |
 | **Compromised static hosting / CDN** | Attacker controls `/content-v2/*` responses | Cannot forge Quran text, cannot introduce a new key, cannot downgrade existing clients, cannot serve path-traversal or unlisted assets | Can cause DoS (withholding updates / returning 404/500) or freeze a brand-new client at the oldest still-trusted release signed by a non-revoked key |
-| **Compromised signing key** | Production Ed25519 private key leaked | Key rotation & explicit key revocation list (`revokedKeyIds` + `minChannelSequence` / `retiredAfterChannelSequence`) shipped via an app-shell update, followed by publisher-authorized emergency rollback if needed | Clients remain exposed until they receive the updated app shell containing the revoked key ID |
+| **Compromised signing key** | Production Ed25519 private key leaked | Key rotation & explicit revocation in the pinned trust roots (`status: "revoked"` or `revokedAtSequence`, plus the `minChannelSequence` / `maxChannelSequence` window) shipped via an app-shell update, followed by publisher-authorized emergency rollback if needed | Clients remain exposed until they receive the updated app shell containing the revoked key ID |
 | **Privileged database access** | Direct SQL `UPDATE`/`DELETE`/bulk/M2M/cascade on published/frozen Quran tables using the application DB role | 32 PostgreSQL triggers (21 trigger functions + 9 helper functions = 30 functions in isolated schema `quran_core_guard`, migrations `0007` + `0008`) + canonical `FOR NO KEY UPDATE` / `FOR UPDATE` / `FOR SHARE` lock hierarchy + `check_pg_runtime_security` preflight | PostgreSQL superuser / table owner can disable triggers or alter schema (explicitly documented in §5.3 & `deployment/MIGRATION.md` / `deployment/PROVISIONING.md`) |
 | **Local IndexedDB / Cache Storage tampering** | Malicious script or local manipulation edits stored Quran pack AND updates stored `releases` manifest SHA-256 in IndexedDB | `verifyPersistedRelease`, `MushafProvider`, and `search.worker.ts` re-verify stored `manifestSignature` against pinned Ed25519 roots AND re-hash authoritative Quran packs canonically before presenting data as verified | Blocked against non-app-shell local tampering; cannot stop an attacker who already owns arbitrary code execution inside the origin |
 
@@ -90,7 +90,7 @@ Every verification call (`verify_detached_signature` in Python and `verifyDetach
 - Malformed JSON, schema violation, or non-canonical payload bytes (`canonicalBytes !== rawBytes`).
 - Unsupported `sigContractVersion` or unsupported `algorithm` (e.g., `RS256`, `none`, `Ed448`).
 - Malformed Base64 or wrong decoded byte length (`!== 64` bytes for signature, `!== 32` bytes for Ed25519 public key).
-- Unknown `keyId`, wrong `trustDomain`, revoked `keyId`, or retired `keyId` used at `channelSequence > retiredAfterChannelSequence`.
+- Unknown `keyId`, wrong `trustDomain`, revoked `keyId`, or `keyId` used outside its `minChannelSequence` / `maxChannelSequence` window. A manifest accepted without a channel pointer has no sequence, so a key with such a window cannot authenticate it (`CHANNEL_SEQUENCE_REQUIRED`).
 - Mismatched `artifactType`, `subject`, or `payloadSha256`.
 - Cryptographic Ed25519 verification failure on any pinned key matching `keyId`.
 - Query-string or runtime config bypasses (`?preview=1`, `?mode=private_development`, `?skipSig=1`) are strictly ignored; client mode and trust roots are compile-time constants (`__FATHAKER_CLIENT_MODE__`).
@@ -116,7 +116,7 @@ When the owner authorizes production launch:
 
 1. **Introduce standby/next public key (`k2`)** into `PRODUCTION_TRUST_ROOTS` with `status: "active"` in an app-shell release *before* switching primary signing.
 2. **Dual-sign transition window:** Publish new releases and channel pointers signed by **both** `k1` and `k2` (`--signing-key k1:path1 --signing-key k2:path2`). Old app shells verify `k1`; new app shells verify both `k1` and `k2`.
-3. **Retire `k1`:** Once old app shells have updated, publish with `k2` only and set `k1` in `trustRoots.ts` to `status: "retired"` with `retiredAfterChannelSequence: <last-k1-seq>`. Historical releases at `<= retiredAfterChannelSequence` remain verifiable for local offline rollback, while any attempt to sign a new update with `k1` at `> retiredAfterChannelSequence` is rejected.
+3. **Retire `k1`:** Once old app shells have updated, publish with `k2` only and set `k1` in `trustRoots.ts` to `status: "retiring"` with `maxChannelSequence: <last-k1-seq>`. The window is what retires the key; `status` alone does not. Historical releases at `<= maxChannelSequence` remain verifiable for local offline rollback, while any attempt to sign a new update with `k1` above it is rejected. From then on `k1` can no longer authenticate a direct manifest, so direct-manifest builds must be signed by a key without a window.
 
 ### 3.4 Key Compromise Recovery Procedure
 
@@ -305,12 +305,61 @@ Phase 6C implementation and defensive/operational verification are **OWNER ACCEP
 
 ---
 
-## 11. Phase 6E.0B — Focused Release Integrity Hardening (`H6`, `M6`, `L2`)
+## 11. Phases 6E.0B and 6E.0B-R1 — Release Integrity Hardening (`H6`, `M6`, `L2`)
 
-Status: **IMPLEMENTED — PENDING OWNER REVIEW** *(local-only on `v2` above `origin/v2@3dec490c394d42c0783bf2462061057c86fc1c92`; zero morphology dependencies, zero new packages, zero new migrations; `PRODUCTION_TRUST_ROOTS = []` unchanged)*.
+Status: **PHASE 6E.0B-R1 — IMPLEMENTED — PENDING INDEPENDENT RE-AUDIT** *(local commits on `v2` above `origin/v2@3dec490c394d42c0783bf2462061057c86fc1c92`; no new dependency, no new migration, `PRODUCTION_TRUST_ROOTS = []` unchanged)*.
 
-| ID | Hardening Area | Key Invariants Implemented & Verified |
+The independent audit of Phase 6E.0B returned `H6` **BLOCKED**, `M6` **PASS** and `L2` **BLOCKED**. This section describes the code after the remediation.
+
+### 11.1 `H6` — What a packaged build guarantees
+
+| Guarantee | How it is enforced | Main rejection codes |
 |---|---|---|
-| **`H6`** | **Authenticated Production Content Packaging (`verify-v2-bundle.mjs`, `build-v2-product.mjs`, `build-debug.sh`, `integrity.ts`)** | Reuses `frontend/src/lib/v2/{integrity,signing,trustRoots}.ts` directly in Node 24 with zero duplicate crypto. Authenticates detached Ed25519 signatures for both channel pointers (`channels/*.json`) and direct manifests (`releases/<id>/manifest.json`); enforces trust domain, `publicationMode`, `signingKeyIds`, revocation/sequence policy, schema/reader contracts, required **and** optional pack/artifact `distributionEligible === true`, `.gz`/`.br` sidecar length/SHA-256 checks, `mutashabihat` public invariants, complete `source-attribution` rights closure, recursive unlisted-file directory checks (`--staged-dir`), compiled production `_app` leak scanning, and atomic `stageDir` swap with prior-output rollback preservation. Synthetic packaging test overrides are blocked unless explicitly enabled and restricted to non-QUL/KFGQPC synthetic providers. |
-| **`M6`** | **Exact PostgreSQL Security Preflight Inventory (`backend/quran_core/services/pg_preflight.py`)** | Upgrades `check_pg_runtime_security` from aggregate counts to exact catalog equality against migration `0008_phase6c_pg_immutability_hardening`: **32 triggers** (table, trigger name, `quran_core_guard` function name/signature, timing, sorted event set, `FOR EACH ROW`, enabled `O`/`A`, `tgqual IS NULL`, `cardinality(tgattr) = 0`, zero unexpected `trg_qc_guard_*`) and **30 `SECURITY DEFINER` functions** (**21 trigger** + **9 helper** — exact identity args, return type, `search_path=pg_catalog, pg_temp`, non-runtime owner, zero `PUBLIC`/runtime `EXECUTE`, zero unexpected functions in `quran_core_guard`, zero legacy `public.quran_core_*` functions). |
-| **`L2`** | **Safe PostgreSQL Test Connection Resolution (`backend/quran_core/safety.py`, `test_phase6c_security.py`)** | Adds `resolve_effective_pg_connection_params()`, `_is_local_pg_socket_dir()`, `build_disposable_psycopg_connect_kwargs()`, and `open_verified_secondary_pg_connection()`. Detects hidden remote `OPTIONS['host']`/`OPTIONS['hostaddr']`, conflicting `HOST`/`PORT` vs `OPTIONS`, Unix socket + TCP `hostaddr` combinations, redirect options (`service`, etc.), and implicit `:5432` / default socket fallbacks. Secondary runtime-role test connections prove live cluster & DB identity using `(current_database(), pg_postmaster_start_time())` plus shared-memory `pg_try_advisory_lock` contention (works identically inside transactions and autocommit without writes or elevated privileges). |
+| A build without bundled content contains none, wherever a stray file came from. | `frontend/scripts/v2-product-site.mjs` checks the finished tree of every V2 build, and Android's private copy, against one path policy. The schema-v1 `npm run build` refuses any `content-v2/`. | `UNEXPECTED_CONTENT_IN_SHELL`, `UNEXPECTED_SITE_FILE`, `UNEXPECTED_UNLISTED_FILE` |
+| A build ships exactly the release that was verified. | `verify-v2-bundle.mjs` reads each file once and returns those bytes. The builder writes them, records their identity in `fathaker-build.json` and verifies the result. Android verifies its own copy, then compares the finished APK with that inventory. | `CONTENT_IDENTITY_MISMATCH`, `LENGTH_MISMATCH`, `HASH_MISMATCH`, `APK_ASSET_CHANGED`, `APK_ASSET_MISSING`, `APK_ASSET_UNEXPECTED` |
+| A production release meets the publication policy in its own records. | `v2-publication-policy.mjs` reads rights, review status, provenance, pack kinds and totals from the records. The accepted states are in `shared/contracts/v2/publication-policy.json`. Backend tests compare that file with the models and run the verifier on real publisher output. | `CONTRADICTORY_RIGHTS_METADATA`, `INELIGIBLE_RIGHTS_SOURCE`, `UNAPPROVED_MUTASHABIHAT_PHRASE`, `UNAPPROVED_MUTASHABIHAT_OCCURRENCE`, `MUTASHABIHAT_TOTALS_MISMATCH`, `PACK_KIND_MISMATCH` |
+| A build given a direct manifest can start. | The build passes the path to the installer's `manifestPath`. Before, it was treated as a channel. | `CHANNEL_SEQUENCE_REQUIRED` |
+| A clean checkout can build and verify. | `prepare.mjs` generates the validators before anything imports them. | |
+| Android packages the mode the site was built for. | `fathaker-build.json` is the only source. The compiled shell and the content must agree with it. | `CLIENT_MODE_CONFLICT`, `CLIENT_MODE_UNSPECIFIED`, `SHELL_MODE_MISMATCH`, `BUILD_METADATA_CONFLICT`, `BUILD_METADATA_REQUIRED` |
+
+**Direct manifests.** A direct manifest has no channel sequence, and the release sequence is never used in its place. A key limited by `minChannelSequence` or `maxChannelSequence` therefore cannot authenticate one, in packaging or on first install. Revoked keys are always refused. A direct build receives no channel updates and records no high-water mark, so nothing stops an older direct build from replacing a newer one.
+
+**Trust roots.** Vite compiles `FATHAKER_V2_TRUST_ROOTS_JSON` into the shell, and only the builder may set it (`TRUST_ROOT_OVERRIDE_FORBIDDEN`). A shell therefore trusts the same keys that verified its content.
+
+**Failures.** An ordinary error leaves the previous output in place. If only deleting that old output fails, the build succeeds and warns where it still is. Replacement takes two renames, so it is **not** atomic across a crash or power loss: the previous output may then be in `.<name>.bak-*` beside the target. The builder replaces only an empty directory or an earlier V2 site (`OUTPUT_NOT_REPLACEABLE`). `build-debug.sh` deletes only the staging directory it created (`UNSAFE_CLEANUP`).
+
+### 11.2 `M6` — What the PostgreSQL preflight checks
+
+`check_pg_runtime_security` compares the live catalog with migration `0008`: **32 triggers** and **30 `SECURITY DEFINER` functions** (**21 trigger** + **9 helper**). It covers names, tables, timing, events, row level, enabled state, the absence of `WHEN` and column filters, signatures, return types, `search_path`, ownership and grants. Names are matched by literal prefix (`starts_with`), because `_` is a wildcard in `LIKE`.
+
+It does **not** attest function bodies: a function with the expected name, signature and settings but another body would pass. It requires that the runtime role is not the owner, not that a particular role is.
+
+### 11.3 `L2` — Disposable PostgreSQL targets
+
+Creating or dropping databases and roles needs a target that is complete, unambiguous and declared disposable. This is checked before the first connection by the Django test runner (`fathaker/disposable_test_runner.py`), the role tests, `open_verified_secondary_pg_connection()` and `deployment/rehearse_migration.py`.
+
+| Setting | Accepted |
+|---|---|
+| TCP endpoint | `127.0.0.1` or `::1` with an explicit port other than `5432`. `localhost` only with a numeric `OPTIONS['hostaddr']`. |
+| Unix socket | A directory in `HOST` or `OPTIONS['host']`. It is resolved to its real path and must belong to the current user, not be writable by group or others, and not be a system socket directory. Without a port, `5432` is passed explicitly. |
+| Role | Named explicitly. |
+| `OPTIONS` | `connect_timeout`, `application_name`, `options`, `client_encoding`, `sslmode`, and `host`, `hostaddr`, `port` when they agree with the main settings. |
+| Declaration | `FATHAKER_DISPOSABLE_PG_TARGET` names the same endpoint: `127.0.0.1:<port>`, `[::1]:<port>` or `<real socket directory>:<port>`. |
+
+Everything else is refused with its own code, including lists of hosts, `service`, and the environment variables `PGDATABASE`, `PGHOST`, `PGHOSTADDR`, `PGLOADBALANCEHOSTS`, `PGOPTIONS`, `PGPORT`, `PGSERVICE`, `PGSERVICEFILE`, `PGTARGETSESSIONATTRS` and `PGUSER`, which libpq applies to whatever a connection leaves unset. A secondary connection must also prove that it reached the same server.
+
+In CI, `.github/workflows/django.yml` maps its service container to `127.0.0.1:55432`. The value appears three times, because GitHub offers no `env` context for service ports or job variables. `test_phase6e0b_r1.py` fails if the three stop agreeing. The workflow also installs the pinned Node version and the frontend dependencies, because one of those tests runs the packaging verifier on releases from the real publisher. Without them the test is skipped, except in CI, where it fails.
+
+Limits:
+- The declaration is a statement by whoever created the server. It is not proof that the server is disposable.
+- A loopback address can be a tunnel or proxy to a remote server. The guard cannot tell, so never declare such an endpoint.
+- `manage.py testserver` and an explicit `--testrunner` do not use this runner. `~/.pgpass` can still supply a password.
+- Management commands keep the looser local-only guard, because they may work on a developer's own database. They refuse the same environment variables.
+
+### 11.4 Known gaps for a later decision
+
+- The publisher replaces a blank licence name with `Unspecified on QUL (licence: null)`, even for a cleared source, and neither the publisher nor the packaging check rejects that text.
+- Packaging requires `officialUrl` and `licenseUrl` for every third-party source. The publisher does not.
+- The manifest contract allows packs beyond the ten core ones. They must be signed, eligible, attributed and of a matching kind, but no rule lists which ones to expect.
+- `FathakerDevice.library()` recognises only channel or schema-v1 content, so it would report `bundled: false` for a direct build. V2 does not call it, and the accepted native code was not changed.
+- `local-media/` is unsigned. The site and APK inventories cover it, the content signature does not.

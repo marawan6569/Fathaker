@@ -103,9 +103,11 @@ PRIV="$HOME/fathaker-quran-core-discovery-private"
 P6D="$PRIV/phase6d_scratch"
 BUILDER="$PRIV/phase6d_builder"
 
-# 1. Build integrated schema-v2 site with bundled signed core release (Strategy A)
+# 1. Build integrated schema-v2 site with bundled signed core release (Strategy A).
+#    Needs `npm ci` in frontend/. The output must be new, empty or an earlier V2 site.
+SITE="$(mktemp -d "$P6D/site.XXXXXXXX")"
 FATHAKER_BUNDLE_V2_CONTENT=1 node frontend/scripts/build-v2-product.mjs \
-  "$P6D/android_site_bundled" \
+  "$SITE" \
   "$PRIV/phase6c_scratch/published_repo" \
   "$HOME/fathaker-parity-local.EJvz6Ewz/media" \
   private_development \
@@ -119,7 +121,7 @@ export FATHAKER_NODE="$HOME/fathaker-phase0-FO0IJBtD/B/runtime/bin/node"
 export FATHAKER_NPM="/usr/local/lib/node_modules/npm"
 export FATHAKER_DEBUG_KEYSTORE="$PRIV/phase6d_keystore/fathaker-private-debug.keystore"
 export FATHAKER_EXPECTED_SIGNING_SHA256="1d8a24ea72b30faabb0da0bf750d51be52dc2b991d7f70c97740ebd40064e5ec"
-frontend/android-toolchain/build-debug.sh "$P6D/site_strategy_a" "$BUILDER"
+frontend/android-toolchain/build-debug.sh "$SITE" "$BUILDER"
 
 # 3. Run Android qualification suite on disposable API 31 emulator (including vc4 -> vc5 upgrade & Gate A12 Back hierarchy)
 ANDROID_SERIAL=emulator-5594 \
@@ -129,3 +131,14 @@ ANDROID_SERIAL=emulator-5594 \
   OUT_DIR="$P6D/emulator_evidence_vc5" \
   node frontend/tests/v2-phase6d-android.mjs
 ```
+
+### Client mode and content checks
+
+`build-debug.sh` copies the site into the builder first, then verifies and packages only that copy.
+
+- **Mode.** `fathaker-build.json`, written by the site builder, decides whether the APK is `private_development` or `production`. `FATHAKER_CLIENT_MODE` is optional and must agree with it (`CLIENT_MODE_CONFLICT`). A V2 site from before that file existed needs `FATHAKER_CLIENT_MODE=private_development`, and a production site without the file is refused (`BUILD_METADATA_REQUIRED`).
+- **Content.** `SITE_VERIFIED …` is printed before the first container starts. It means that the signatures, publication policy, hashes and exact file list were checked on the private copy. A site without a bundled library also needs `FATHAKER_ALLOW_REMOTE_CONTENT=1`.
+- **Finished APK.** `APK_ASSETS_VERIFIED …` is printed at the end. Every web file inside the APK is then identical to the verified copy, and nothing was added or lost.
+- **Failure.** The script removes only the staging directory it created. If that directory was replaced in the meantime, it prints `UNSAFE_CLEANUP` and deletes nothing.
+
+`PRODUCTION_TRUST_ROOTS` is empty, so a production site with bundled content is always refused for now.

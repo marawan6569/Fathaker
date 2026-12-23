@@ -110,13 +110,14 @@ BUILD_DIR="$preview" ORACLE_FILE="$evidence/oracle.json" WEB_LOCKS=1 npm run tes
 python3 -m http.server 4173 --bind 127.0.0.1 --directory "$preview"
 ```
 
-For a disposable PostgreSQL rehearsal, from `backend/` in that virtual environment, use the following. The rehearsal requires an empty loopback database. Use a fresh container for each run.
+For a disposable PostgreSQL rehearsal, from `backend/` in that virtual environment, use the following. The rehearsal requires an empty loopback database. Use a fresh container for each run. The rehearsal and the test runner refuse a server that is not declared disposable, so set `FATHAKER_DISPOSABLE_PG_TARGET` only to a server you just created for this. The accepted configurations are in [the security document, §11.3](quran-core-phase6c-security.md).
 
 ```bash
 pg=$(docker run -d --rm -p 127.0.0.1::5432 -e POSTGRES_PASSWORD=fixture -e POSTGRES_DB=fathaker_rehearsal postgres:17)
-until docker exec "$pg" pg_isready -U postgres >/dev/null; do sleep 1; done
+until docker exec "$pg" pg_isready -h 127.0.0.1 -U postgres >/dev/null; do sleep 1; done
 port=$(docker port "$pg" 5432/tcp | cut -d: -f2)
 export DATABASE_URL="postgresql://postgres:fixture@127.0.0.1:$port/fathaker_rehearsal"
+export FATHAKER_DISPOSABLE_PG_TARGET="127.0.0.1:$port"
 REHEARSAL_DATABASE_URL="$DATABASE_URL" python deployment/rehearse_migration.py
 python manage.py test --noinput
 docker stop "$pg"

@@ -526,6 +526,14 @@ execute the following provisioning upgrades (full SQL and commands in
        arguments, return type, `search_path=pg_catalog, pg_temp`, non-runtime ownership, zero
        `EXECUTE` grants to `PUBLIC` or the runtime role, zero unexpected extra functions in
        `quran_core_guard`, and zero legacy `public.quran_core_*` functions.
+   - A pass covers those catalog properties only. It does **not** attest function bodies, and it
+     checks that the runtime role is not the owner rather than which role is. Prefixes are matched
+     literally, so an unrelated name such as `trgXqcXguardX…` is ignored.
+   - Rehearse only on a disposable local server. Creating databases or roles there needs
+     `FATHAKER_DISPOSABLE_PG_TARGET` and a port other than `5432`; see
+     [the security document, §11.3](../docs/v2/quran-core-phase6c-security.md). That variable
+     must never name a shared, staging or Neon server. The guard refuses remote addresses, but
+     it cannot recognise a remote server behind a local tunnel or proxy.
 5. **Safe rollback discipline:**
    - Create a Neon branch/snapshot before applying `0007`/`0008`.
    - Reversing `0008 → 0007` preserves all database/schema privilege restrictions (never
