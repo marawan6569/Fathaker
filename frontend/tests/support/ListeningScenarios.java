@@ -23,6 +23,8 @@ public final class ListeningScenarios {
                         break;
                     case "tick": meter.tick(at); break;
                     case "close": meter.close(at); break;
+                    case "hide": meter.hide(at); break;
+                    case "show": meter.show(at); break;
                     case "forget": meter.forget(at); break;
                     default: throw new IllegalArgumentException(part[1]);
                 }

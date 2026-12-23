@@ -11,8 +11,10 @@ import { runInNewContext } from "node:vm";
 import { analyticsConfig, PRODUCTION_ORIGINS, PRODUCTION_WEB_ID } from "../scripts/analytics-config.mjs";
 import { FRAME_PATHS, frameFiles } from "../scripts/analytics-frame.mjs";
 import { verifyProductSite } from "../scripts/v2-product-site.mjs";
-import { EVENTS, offlineBucket, resultsBucket, routeLabel, ROUTES, turnsBucket, waitBucket, wireParams } from "../src/lib/analytics/events.ts";
+import { EVENTS, lengthBucket, offlineBucket, resultsBucket, routeLabel, ROUTES, turnsBucket, waitBucket, wireParams } from "../src/lib/analytics/events.ts";
 import { ListeningMeter } from "../src/lib/analytics/listening.ts";
+import { SEARCH_TERMS, searchTerm } from "../src/lib/analytics/search-terms.ts";
+import { normalizeUthmaniFolded as normalize } from "../src/lib/v2/search.ts";
 import { assertBuilt, buildSite, cleanCheckout, packageAndroid, syntheticEnv } from "./support/disposable-build.mjs";
 import { createDisposableDir, removeDisposableDir } from "./support/disposable-dir.mjs";
 import { buildSyntheticRepo, makeEd25519Key, rejects } from "./support/synthetic-release.mjs";
@@ -41,13 +43,13 @@ describe("event catalog", () => {
       assert.ok(!["currency", "session_id", "user_id", "uid", "sid", "cid", "customer_id"].includes(name), name);
     }
     for (const [, params] of entries) assert.ok(Object.keys(params).length <= 5);
-    assert.ok(new Set(entries.flatMap(([, params]) => Object.keys(params))).size <= 30, "custom dimensions and metrics");
+    assert.ok(new Set(entries.flatMap(([, params]) => Object.keys(params))).size <= 35, "custom dimensions and metrics");
   });
 
-  test("a value is on a short list, a bounded number or a station, and never text", () => {
+  test("a value is on a short list, a bounded number or the label of one, and never text", () => {
     for (const [name, params] of entries) {
       for (const [key, spec] of Object.entries(params)) {
-        assert.ok(["choice", "number", "station"].includes(spec.kind), `${name}.${key}`);
+        assert.ok(["choice", "number", "label"].includes(spec.kind), `${name}.${key}`);
         for (const value of spec.values ?? []) assert.match(value, /^[a-z0-9_/]{1,40}$/, `${name}.${key}`);
       }
     }
@@ -55,16 +57,23 @@ describe("event catalog", () => {
   });
 
   test("anything else is dropped as a whole", () => {
-    const good = { match_mode: "contains", match_style: "default", search_scope: "text", results: "0" };
+    const good = { match_mode: "contains", match_style: "default", search_scope: "text", results: "1", quran_term: "unlisted" };
     assert.deepEqual(wireParams("quran_search", good), good);
     for (const bad of [
       { ...good, search_term: "الرحمن" }, { ...good, results: "الرحمن" }, { ...good, results: 0 }, { match_mode: "contains" }, { ...good, match_mode: ["contains"] },
+      { ...good, quran_term: "الرحمن" }, { ...good, quran_term: "ahmad" }, { ...good, quran_term: "a@example.org" }, { ...good, results: "0" },
     ]) assert.equal(wireParams("quran_search", bad), null);
     assert.equal(wireParams("no_such_event", {}), null);
     assert.equal(wireParams("constructor", {}), null);
     assert.deepEqual(wireParams("radio_open", { station_id: 30 }), { station_id: "station_30" });
     for (const id of ["30", -1, 1.5, NaN, 2 ** 40, null, undefined]) assert.equal(wireParams("radio_open", { station_id: id }), null);
-    assert.equal(wireParams("radio_listen", { station_id: 1, listen_seconds: 3601, listen_end: "paused" }), null);
+    const opened = { surah_id: 2, ayah_number: 286, selection: "first" };
+    assert.deepEqual(wireParams("search_result_open", opened), { surah_id: "surah_002", ayah_number: "ayah_286", selection: "first" });
+    for (const bad of [{ surah_id: 0 }, { surah_id: 115 }, { ayah_number: 0 }, { ayah_number: 287 }, { ayah_number: "2:255" }, { page: 42 }]) {
+      assert.equal(wireParams("search_result_open", { ...opened, ...bad }), null);
+    }
+    assert.equal(wireParams("quran_search_empty", { match_mode: "contains", query_length: "6_15", quran_term: "unlisted" }), null, "a failed search says no more");
+    assert.equal(wireParams("radio_listen", { station_id: 1, listen_seconds: 3601, background_seconds: 0, listen_end: "paused" }), null);
   });
 
   test("addresses become fixed names", () => {
@@ -79,7 +88,8 @@ describe("event catalog", () => {
     assert.deepEqual([999, 1000, 2999, 3000, 9999, 10000].map(waitBucket), ["under_1s", "1_3s", "1_3s", "3_10s", "3_10s", "over_10s"]);
     assert.deepEqual([59_999, 60_000, 3_600_000].map(offlineBucket), ["under_1m", "1_10m", "over_60m"]);
     assert.deepEqual([0, 1, 2, 5, 6, 20, 21].map(turnsBucket), ["0", "1", "2_5", "2_5", "6_20", "6_20", "over_20"]);
-    assert.deepEqual([0, 1, 2, 10, 11, 50, 51, 200, 201].map(resultsBucket), ["0", "1", "2_10", "2_10", "11_50", "11_50", "51_200", "51_200", "over_200"]);
+    assert.deepEqual([1, 2, 10, 11, 50, 51, 200, 201].map(resultsBucket), ["1", "2_10", "2_10", "11_50", "11_50", "51_200", "51_200", "over_200"]);
+    assert.deepEqual([0, 1, 5, 6, 15, 16, 40, 41].map(lengthBucket), ["0", "1_5", "1_5", "6_15", "6_15", "16_40", "16_40", "over_40"]);
   });
 
   test("the documentation describes exactly these events and values", () => {
@@ -90,8 +100,54 @@ describe("event catalog", () => {
       const cell = row.split("|")[1];
       const documented = [...cell.matchAll(/`([a-z_]+)`(?:: ([^;]+))?/g)].map(([, key, values]) => [key, values?.trim()]);
       const expected = Object.entries(EVENTS[name]).map(([key, spec]) => [key,
-        spec.kind === "station" ? undefined : spec.kind === "number" ? `0–${spec.max}` : name === "page_view" ? "a fixed page name" : spec.values.join(", ")]);
+        spec.kind === "label" ? undefined : spec.kind === "number" ? `0–${spec.max}` : key === "route" ? "a fixed page name" : key === "quran_term" ? "a name of the list in §6, unlisted, no_text" : spec.values.join(", ")]);
       assert.deepEqual(documented, expected, name);
+    }
+    const terms = [...doc.matchAll(/^\| `([a-z_]+)` \| ([\u0600-\u06ff ،]+) \|$/gm)].map(([, name, forms]) => [name, forms.split("، ")]);
+    assert.deepEqual(Object.fromEntries(terms), SEARCH_TERMS, "the list of search terms");
+    const blueprint = read("../../docs/v2/phase6e2-ga4-blueprint.md");
+    const kinds = (wanted) => [...new Set(entries.flatMap(([, params]) => Object.entries(params)).filter(([key, spec]) => key !== "route" && (spec.kind === "number") === wanted).map(([key]) => key))].sort();
+    const listed = (heading) => [...blueprint.split(heading)[1].split("\n## ")[0].matchAll(/^\| `([a-z_]+)` \|/gm)].map(([, key]) => key).sort();
+    assert.deepEqual(listed("## B. "), kinds(false), "custom dimensions");
+    assert.deepEqual(listed("## C. "), kinds(true), "custom metrics");
+  });
+});
+
+describe("search terms", () => {
+  const term = (typed) => searchTerm(typed, normalize);
+
+  test("a listed search is known in every spelling of the search, and only as a whole", () => {
+    for (const typed of ["الصبر", " الصَّبْرِ ", "الصـــبر"]) assert.equal(term(typed), "patience", typed);
+    for (const typed of ["قرآن", "قران", "القُرْءَان".replace("ءَا", "آ")]) assert.equal(term(typed), "quran", typed);
+    for (const typed of ["إن الله مع الصابرين", "ان  الله مع الصابرين", "إِنَّ ٱللَّهَ مَعَ ٱلصَّابِرِينَ"]) assert.equal(term(typed), "phrase_with_the_patient", typed);
+    assert.equal(term("صلاه"), "prayer");
+    assert.equal(term("ٱلْهُدَىٰ"), "guidance");
+    for (const typed of ["", "   "]) assert.equal(term(typed), "no_text");
+  });
+
+  test("everything else is unlisted, above all names and personal details", () => {
+    for (const typed of [
+      "محمد", "مريم", "يوسف", "إبراهيم", "نور", "هدى", "إيمان", "آية", "رحمة", "رمضان", "دعاء", "الصبر محمد", "الصبر 01001234567",
+      "أحمد محمد علي", "01001234567", "٠١٠٠١٢٣٤٥٦٧", "someone@example.org", "https://example.org/?q=الصبر", "patience", "unlisted ", "constructor", "__proto__",
+      "طلاق", "مرض", "الموت", "ص", "الصب",
+    ]) assert.equal(term(typed), "unlisted", typed);
+  });
+
+  test("names of the list are few, short and distinct, and no text stands for two", () => {
+    const names = Object.keys(SEARCH_TERMS);
+    assert.ok(names.length <= 100);
+    for (const name of names) assert.match(name, /^[a-z][a-z_]{0,39}$/);
+    const forms = Object.values(SEARCH_TERMS).flat().map(normalize);
+    assert.equal(new Set(forms).size, forms.length);
+  });
+
+  test("every listed text stands in the verified Quran text", { skip: !process.env.P5_PUBLISHED_REPO && "needs the private release" }, () => {
+    const packs = path.join(process.env.P5_PUBLISHED_REPO, "packs");
+    const pack = JSON.parse(fs.readFileSync(path.join(packs, fs.readdirSync(packs).find((f) => /^quran-search\.\w+\.json$/.test(f))), "utf8"));
+    const verses = [...pack.legacyCompat.plain, ...pack.uthmaniNoTashkeel].map(normalize);
+    assert.equal(verses.length, 2 * 6236);
+    for (const [name, forms] of Object.entries(SEARCH_TERMS)) {
+      for (const form of forms) assert.ok(verses.some((verse) => verse.includes(normalize(form))), `${name}: ${form}`);
     }
   });
 });
@@ -132,7 +188,7 @@ describe("listening time", () => {
     meter.tick(15_000, 15);
     meter.tick(3_600_000, 16); // the computer slept for an hour
     meter.update({ station: 1, phase: "paused" }, 3_620_000, 0); // the source was released before the pause was reported
-    assert.equal(seen.at(-1), "radio_listen listen_end=paused listen_seconds=36 station_id=1");
+    assert.equal(seen.at(-1), "radio_listen background_seconds=0 listen_end=paused listen_seconds=36 station_id=1");
   });
 });
 
