@@ -124,6 +124,19 @@ function readBuildMetadata(files) {
   return meta;
 }
 
+/** Every file that the build of this site recorded, with its hash. Null without a record. */
+export function recordedSiteFiles(siteDir) {
+  const file = path.join(siteDir, BUILD_METADATA_FILE);
+  if (!fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) return null;
+  const raw = fs.readFileSync(file);
+  const meta = readBuildMetadata(new Map([[BUILD_METADATA_FILE, raw]]));
+  return new Map([
+    [BUILD_METADATA_FILE, sha256(raw)],
+    ...Object.entries(meta.shellFiles),
+    ...(meta.bundledContent?.files ?? []).map((entry) => [`content-v2/${entry.path}`, entry.sha256]),
+  ]);
+}
+
 /** Library data is JSON. It must not travel outside the release under a path that the policy allows. */
 function assertNoDisguisedData(files) {
   for (const [rel, bytes] of files) {

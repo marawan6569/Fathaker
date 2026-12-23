@@ -18,13 +18,10 @@
  * `fathaker-build.json` all come from the bytes that were verified in that read, and the finished
  * tree is verified again before it replaces the previous output.
  *
- * Failure behaviour: an ordinary error leaves the previous output in place. Replacement takes two
- * renames, so it is not atomic across a crash or power loss. After one, look for the previous
- * output in the sibling `.<name>.bak-*` directory and rename it back. If only deleting that copy
- * fails, the new output is already in place: the build succeeds and warns where the copy is.
- *
- * Replacing an output deletes it, so an existing <privateOutDir> must be empty or an earlier
- * Fathaker V2 site. Anything else is refused and left alone.
+ * Output: an existing <privateOutDir> must be empty, or an earlier output of this script in which
+ * nothing was added or changed. Anything else is refused and left alone. An ordinary error leaves the
+ * previous output in place. A crash may not: `output-dir.mjs` says where the previous output is then.
+ * If only deleting the previous output fails, the build succeeds and warns where the rest of it is.
  */
 
 import fs from "node:fs";
@@ -38,6 +35,7 @@ import {
   syntheticTrustOptionsFromEnv,
   verifyV2BundleForPackaging,
 } from "./verify-v2-bundle.mjs";
+import { inspectOutput, openStage, resolveOutputDir } from "./output-dir.mjs";
 import { assertStaticSources } from "./static-sources.mjs";
 import {
   isPrecachedSitePath,
@@ -61,32 +59,10 @@ if (!outDirArg || !contentRepoArg) {
   process.exit(1);
 }
 
-const outDir = path.resolve(outDirArg);
 const contentRepoDir = path.resolve(contentRepoArg);
 const frontendRoot = path.resolve(import.meta.dirname, "..");
-const repoRoot = path.resolve(frontendRoot, "..");
-
-if (outDir === repoRoot || outDir.startsWith(repoRoot + path.sep)) {
-  throw new Error(`Refusing to build private V2 product inside Git repository: ${outDir}`);
-}
-
-/** True if an output exists that may be replaced, false if there is none. */
-function hasReplaceableOutput() {
-  const current = fs.lstatSync(outDir, { throwIfNoEntry: false });
-  if (!current) return false;
-  const worker = path.join(outDir, "sw.js");
-  const owned = !process.getuid || current.uid === process.getuid();
-  const isEmptyOrSite = () =>
-    fs.readdirSync(outDir).length === 0 ||
-    (fs.existsSync(worker) && fs.readFileSync(worker).includes("v2DbName="));
-  if (!current.isDirectory() || !owned || !isEmptyOrSite()) {
-    throw new Error(
-      `OUTPUT_NOT_REPLACEABLE: '${outDir}' exists and is not an earlier Fathaker V2 site. Choose another directory.`,
-    );
-  }
-  return true;
-}
-hasReplaceableOutput(); // before the build, and again just before the replacement
+const outDir = resolveOutputDir(outDirArg, path.resolve(frontendRoot, ".."));
+inspectOutput(outDir); // before the build, and again just before the replacement
 
 const bundleV2Content = process.env.FATHAKER_BUNDLE_V2_CONTENT === "1";
 const trustOptions = syntheticTrustOptionsFromEnv();
@@ -132,17 +108,6 @@ const dbName = PRODUCT_DB_NAMES[clientMode];
 const assetCacheName = `${dbName}-assets`;
 const v2ContentBase = process.env.FATHAKER_V2_CONTENT_BASE || "/content-v2";
 
-// Isolate build into a fresh sibling staging directory so failures NEVER leave partial or stale output
-fs.mkdirSync(path.dirname(outDir), { recursive: true });
-const stageDir = path.join(
-  path.dirname(outDir),
-  `.${path.basename(outDir)}.stage-${process.pid}-${Date.now()}`,
-);
-const backupDir = path.join(
-  path.dirname(outDir),
-  `.${path.basename(outDir)}.bak-${process.pid}-${Date.now()}`,
-);
-
 const env = {
   ...process.env,
   FATHAKER_CONTENT_SCHEMA: "v2",
@@ -155,7 +120,6 @@ const env = {
   FATHAKER_V2_ASSET_CACHE: assetCacheName,
   FATHAKER_STATION_ENTRIES: JSON.stringify(stationEntries),
   FATHAKER_NAVIGATION: JSON.stringify(navEntries),
-  FATHAKER_BUILD_DIR: stageDir,
 };
 if (syntheticPackagingTest && rawSyntheticRoots !== undefined) {
   env.FATHAKER_V2_TRUST_ROOTS_JSON = JSON.stringify(rawSyntheticRoots);
@@ -189,6 +153,11 @@ let stationRoutes = stationEntries.length;
 let shellAssetCount = 0;
 let shellTotalBytes = 0;
 let cacheName = "";
+
+// A failure at any point leaves the previous output alone.
+const stage = openStage(outDir);
+const stageDir = stage.siteDir;
+env.FATHAKER_BUILD_DIR = stageDir;
 
 try {
   // 3. Build the actual SvelteKit product with adapter-static into isolated stageDir
@@ -486,28 +455,12 @@ for (const f of files) {
   await verifyProductSite(stageDir, { requestedMode: clientMode, allowRemoteContent: true, ...trustOptions });
   assertStaticSources(path.join(frontendRoot, "static"));
 
-  // 8. Replace the previous output. An ordinary failure restores it (see the header about crashes).
-  if (hasReplaceableOutput()) {
-    fs.renameSync(outDir, backupDir);
-    try {
-      fs.renameSync(stageDir, outDir);
-    } catch (swapErr) {
-      fs.renameSync(backupDir, outDir);
-      throw swapErr;
-    }
-    try {
-      fs.rmSync(backupDir, { recursive: true, force: true });
-    } catch (cleanupErr) {
-      console.warn(`The replaced output could not be deleted. It remains in '${backupDir}': ${cleanupErr.message}`);
-    }
-  } else {
-    fs.renameSync(stageDir, outDir);
-  }
+  // 8. Replace the previous output.
+  const leftover = stage.activate();
+  if (leftover) console.warn(leftover);
 } catch (err) {
-  fs.rmSync(stageDir, { recursive: true, force: true });
-  if (fs.existsSync(backupDir) && !fs.existsSync(outDir)) {
-    fs.renameSync(backupDir, outDir);
-  }
+  const leftover = stage.discard();
+  if (leftover) console.warn(leftover);
   throw err;
 }
 
