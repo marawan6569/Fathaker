@@ -22,6 +22,9 @@ import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
+    /** An activity that is closed may stop after its successor has started. Only the newest speaks for the app. */
+    private static int newest;
+    private final int instance = ++newest;
     private static final int REQ_POST_NOTIFICATIONS = 4101;
     private boolean darkBars;
     private boolean immersiveMode;
@@ -189,17 +192,17 @@ public class MainActivity extends BridgeActivity {
     }
 
     @Override public void onStop() {
-        Analytics.setVisible(false);
+        if (instance == newest) Analytics.setVisible(false);
         super.onStop();
     }
 
     @Override public void onDestroy() {
-        Analytics.pageClosed();
+        if (instance == newest) Analytics.pageClosed();
         super.onDestroy();
     }
 
     @Override public void onPause() {
-        Analytics.setInFront(false);
+        if (instance == newest) Analytics.setInFront(false);
         super.onPause();
     }
 
