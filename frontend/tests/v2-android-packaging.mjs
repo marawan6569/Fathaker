@@ -85,11 +85,12 @@ describe("H6.2 and H6.6: finished sites and Android packaging", { concurrency: 4
     fs.writeFileSync(file, JSON.stringify(meta));
   };
   const dropMetadata = (site) => fs.rmSync(path.join(site, BUILD_METADATA_FILE));
-  // The site path policy has to allow this name, because every station page has such a file.
-  const addPackAsPageData = (site) => {
-    fs.mkdirSync(path.join(site, "radio/x"), { recursive: true });
-    fs.writeFileSync(path.join(site, "radio/x/__data.json"), '{"packId":"radio-catalog"}');
+  const addPackAs = (rel) => (site) => {
+    fs.mkdirSync(path.dirname(path.join(site, rel)), { recursive: true });
+    fs.writeFileSync(path.join(site, rel), '{"packId":"radio-catalog"}');
   };
+  // The path policy has to allow this name, because Vite chooses the names of its scripts.
+  const addPackAsScript = addPackAs("_app/immutable/x.js");
   const check = (site, options = {}) =>
     verifyProductSite(site, { overrideTrustRoots: roots, syntheticPackagingTest: true, ...options });
 
@@ -121,12 +122,14 @@ describe("H6.2 and H6.6: finished sites and Android packaging", { concurrency: 4
 
   test("a site is refused if any file was changed, removed or added after the build", async () => {
     await check(copyOf(privateSite));
-    for (const [change, detail] of [
-      [(site) => fs.appendFileSync(path.join(site, "tone.wav"), "x"), /'tone\.wav' is not as it was built/],
-      [(site) => fs.rmSync(path.join(site, "brand/icons.css")), /'brand\/icons\.css' is not as it was built/],
-      [addPackAsPageData, /'radio\/x\/__data\.json' is not as it was built/],
+    for (const [change, code, detail] of [
+      [(site) => fs.appendFileSync(path.join(site, "tone.wav"), "x"), "SITE_CHANGED_SINCE_BUILD", /'tone\.wav' is not as it was built/],
+      [(site) => fs.rmSync(path.join(site, "brand/icons.css")), "SITE_CHANGED_SINCE_BUILD", /'brand\/icons\.css' is not as it was built/],
+      [addPackAsScript, "SITE_CHANGED_SINCE_BUILD", /'_app\/immutable\/x\.js' is not as it was built/],
+      // Station pages have no data file of their own, so the path policy refuses the name itself.
+      [addPackAs("radio/x/__data.json"), "UNEXPECTED_SITE_FILE", /'radio\/x\/__data\.json'/],
     ]) {
-      await rejects(check(copyOf(privateSite, change)), "SITE_CHANGED_SINCE_BUILD", detail);
+      await rejects(check(copyOf(privateSite, change)), code, detail);
     }
   });
 
@@ -194,7 +197,7 @@ describe("H6.2 and H6.6: finished sites and Android packaging", { concurrency: 4
       ["UNEXPECTED_UNLISTED_FILE", /packs\/sentinel\.json/, copyOf(privateSite, (dir) => fs.writeFileSync(path.join(dir, "content-v2/packs/sentinel.json"), "{}")), synthetic()],
       ["LENGTH_MISMATCH", /Artifact 'packs\/.+' byte length mismatch/, copyOf(privateSite, corruptPack), synthetic()],
       ["MISSING_SITE", /index\.html/, copyOf(privateSite, (dir) => fs.rmSync(path.join(dir, "index.html"))), synthetic()],
-      ["SITE_CHANGED_SINCE_BUILD", /'radio\/x\/__data\.json'/, copyOf(shellSite, addPackAsPageData), { FATHAKER_ALLOW_REMOTE_CONTENT: "1" }],
+      ["SITE_CHANGED_SINCE_BUILD", /'_app\/immutable\/x\.js'/, copyOf(shellSite, addPackAsScript), { FATHAKER_ALLOW_REMOTE_CONTENT: "1" }],
     ]) {
       const result = await packageAndroid(frontend, tmp, site, env);
       assert.equal(result.status, 1, code);

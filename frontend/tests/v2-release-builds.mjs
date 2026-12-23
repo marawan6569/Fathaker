@@ -87,7 +87,7 @@ describe("H6.1, H6.2 and H6.5: real builds", { concurrency: 5 }, () => {
     ["content-v2/ in a shell-only build", false, "content-v2/packs/sentinel.json", "UNEXPECTED_CONTENT_IN_SHELL", /content-v2/],
     ["an unlisted pack in a content build", true, "content-v2/packs/sentinel.json", "UNEXPECTED_UNLISTED_FILE", /packs\/sentinel\.json/],
     ["an unknown file in a shell-only build", false, "library/sentinel.json", "UNEXPECTED_SITE_FILE", /library\/sentinel\.json/],
-    ["data under the name of a generated file", false, "radio/x/__data.json", "UNEXPECTED_STATIC_FILE", /'static\/radio\/x\/__data\.json' is not one of/],
+    ["data under the name of a generated file", false, "_app/immutable/x.js", "UNEXPECTED_STATIC_FILE", /'static\/_app\/immutable\/x\.js' is not one of/],
   ]) {
     test(`planted static file: ${label}`, async () => {
       const frontend = cleanCheckout(tmp);

@@ -1,7 +1,7 @@
 /**
  * What `static/` may hold. Vite copies all of it into every site, so without this check a stray file
- * could ship under the name of a generated one, such as `radio/x/__data.json`, which the path policy
- * for finished sites has to allow.
+ * could ship under a name like that of a generated one, such as `_app/immutable/x.js`, which the path
+ * policy for finished sites has to allow.
  */
 
 import fs from "node:fs";

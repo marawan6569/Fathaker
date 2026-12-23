@@ -41,7 +41,7 @@ const PRECACHED_PATHS = [
   ...STATIC_ASSET_PATHS,
   /^(?:index\.html|__data\.json)$/,
   /^(?:المكتبة|المصادر|radio|verses\/(?:mushaf|search|mutashabihat))\/index\.html$/,
-  /^radio\/[-\p{L}\p{M}\p{N}_]+\/(?:index\.html|__data\.json)$/u,
+  /^radio\/[-\p{L}\p{M}\p{N}_]+\/index\.html$/u,
   /^_app\/(?:version\.json|immutable\/[\w./-]+\.(?:js|css|woff2|svg|png|webp))$/,
   /^local-media\/(?:catalog\.json|\d+-thumb\.webp)$/,
 ];
