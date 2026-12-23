@@ -97,7 +97,7 @@ class RadiosList(TemplateView):
 
     def get_context_data(self, **kwargs):
         data = super().get_context_data()
-        data['radios'] = Radio.objects.all().prefetch_related("tags")
+        data['radios'] = Radio.objects.filter(is_active=True).prefetch_related("tags")
         data['current_page_link'] = get_object_or_404(NavLink, name="radios_list")
         return data
 
@@ -107,7 +107,7 @@ class RadioDetail(TemplateView):
 
     def get_context_data(self, **kwargs):
         data = super().get_context_data(**kwargs)
-        radio = get_object_or_404(Radio, slug=self.kwargs['slug'])
+        radio = get_object_or_404(Radio, slug=self.kwargs['slug'], is_active=True)
         Radio.objects.filter(pk=radio.pk).update(views_count=F('views_count') + 1)
         radio.refresh_from_db()
         data['radio'] = radio
@@ -134,7 +134,7 @@ class RadioLike(APIView):
         ),
     )
     def post(self, request, slug):
-        radio = get_object_or_404(Radio, slug=slug)
+        radio = get_object_or_404(Radio, slug=slug, is_active=True)
         Radio.objects.filter(pk=radio.pk).update(likes_count=F('likes_count') + 1)
         radio.refresh_from_db()
         return Response({'likes_count': radio.likes_count}, status=status.HTTP_200_OK)

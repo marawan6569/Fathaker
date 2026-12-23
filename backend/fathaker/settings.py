@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 from django.core.exceptions import ImproperlyConfigured
 import dj_database_url
 import os
+import re
 
 load_dotenv(override=False)
 
@@ -209,9 +210,41 @@ if PRODUCTION:
 
 TAGGIT_CASE_INSENSITIVE = True
 
+# How many proxies append to X-Forwarded-For in front of this process. The rate limits below need it
+# to find the client address. Unset, a client can evade them by sending its own X-Forwarded-For.
+TRUSTED_PROXY_COUNT = os.getenv('TRUSTED_PROXY_COUNT', '').strip()
+
 REST_FRAMEWORK = {
     'DEFAULT_SCHEMA_CLASS': 'drf_spectacular.openapi.AutoSchema',
+    'NUM_PROXIES': int(TRUSTED_PROXY_COUNT) if TRUSTED_PROXY_COUNT else None,
 }
+
+CACHES = {
+    'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'},
+    # Request times per client address, in this process's memory only.
+    'radio-throttle': {
+        'BACKEND': 'django.core.cache.backends.locmem.LocMemCache',
+        'LOCATION': 'radio-throttle',
+        'OPTIONS': {'MAX_ENTRIES': 20000},
+    },
+}
+
+# Live radio API: requests per client address and minute, and the web origins that may call it from
+# another origin. `https://localhost` is the origin of the packaged Android app. The API uses no
+# cookies, so this grants no access to a signed-in session.
+RADIO_API_RATES = {
+    'catalog': os.getenv('RADIO_CATALOG_RATE', '120/min'),
+    'events': os.getenv('RADIO_EVENTS_RATE', '60/min'),
+}
+RADIO_API_ALLOWED_ORIGINS = frozenset(origin.strip() for origin in os.getenv(
+    'RADIO_API_ALLOWED_ORIGINS', 'https://localhost'
+).split(';') if origin.strip())
+for origin in RADIO_API_ALLOWED_ORIGINS:
+    if not re.fullmatch(
+        r'https://[a-z0-9.-]+(:[0-9]+)?' + ('' if PRODUCTION else r'|http://(localhost|127\.0\.0\.1)(:[0-9]+)?'),
+        origin,
+    ):
+        raise ImproperlyConfigured(f'RADIO_API_ALLOWED_ORIGINS holds exact https origins only, not {origin!r}.')
 
 SPECTACULAR_SETTINGS = {
     'TITLE': 'Fathaker API',

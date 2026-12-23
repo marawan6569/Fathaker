@@ -1,0 +1,141 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fathaker.local/contracts/live/radio-catalog.schema.json",
+  "title": "Fathaker Live Radio Catalog",
+  "description": "GET /radio/api/catalog/. Unsigned display data, validated apart from the signed library. Readers ignore unknown fields, so fields can be added without a new schema number.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "revision",
+    "stations",
+    "tags"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "stations": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 5000,
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "description",
+          "streamUrl",
+          "image",
+          "thumbUrl",
+          "artworkUrl",
+          "rank",
+          "viewsCount",
+          "likesCount",
+          "tagIds"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "slug": {
+            "type": "string",
+            "pattern": "^[-\\p{L}\\p{M}\\p{N}_]{1,150}$"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 10000
+          },
+          "streamUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2048,
+            "pattern": "^https://[^\\s\"'<>\\\\@]+$"
+          },
+          "image": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 300
+          },
+          "thumbUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2048,
+            "pattern": "^https://[^\\s\"'<>\\\\@]+$"
+          },
+          "artworkUrl": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 2048,
+            "pattern": "^https://[^\\s\"'<>\\\\@]+$"
+          },
+          "rank": {
+            "type": "integer"
+          },
+          "viewsCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "likesCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tagIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
+    "tags": {
+      "type": "array",
+      "maxItems": 5000,
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "id",
+          "name",
+          "slug"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  }
+}

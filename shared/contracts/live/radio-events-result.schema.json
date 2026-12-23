@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://fathaker.local/contracts/live/radio-events-result.schema.json",
+  "title": "Fathaker Radio Event Result",
+  "description": "The 200 answer to a batch: one final result per event in the order sent, and the counters of every known station it named.",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schema",
+    "results",
+    "stations"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "results": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "eventId",
+          "status"
+        ],
+        "properties": {
+          "eventId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "enum": [
+              "accepted",
+              "duplicate",
+              "rejected"
+            ]
+          },
+          "code": {
+            "enum": [
+              "invalid_event",
+              "unsupported_type",
+              "unknown_station"
+            ]
+          }
+        }
+      }
+    },
+    "stations": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "id",
+          "viewsCount",
+          "likesCount"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "viewsCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "likesCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}

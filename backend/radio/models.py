@@ -16,6 +16,12 @@ class Radio(models.Model):
     views_count = models.IntegerField(default=0, verbose_name=_("Views Count"))
     slug = models.SlugField(max_length=150, unique=True, allow_unicode=True, blank=True, verbose_name=_("Slug"))
 
+    # `db_default` lets a rolled-back release keep inserting rows after the column exists.
+    is_active = models.BooleanField(
+        default=True, db_default=True, verbose_name=_("Active"),
+        help_text=_("Inactive stations are hidden from visitors. Their counters and history are kept."),
+    )
+
     tags = TaggableManager(blank=True)
 
     class Meta:
@@ -40,3 +46,35 @@ class Radio(models.Model):
     def __str__(self):
         return self.name
 
+
+
+class RadioInstallationLike(models.Model):
+    """The one cumulative like that an anonymous installation can add to a station.
+
+    Kept permanently: it is not the current favorite, so removing a favorite never deletes it.
+    `installation_id` is a random UUID made by the client. It identifies no person or device.
+    """
+    installation_id = models.UUIDField(verbose_name=_("Installation"))
+    radio = models.ForeignKey(Radio, on_delete=models.CASCADE, related_name="installation_likes")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["installation_id", "radio"], name="radio_one_like_per_installation"),
+        ]
+
+    def __str__(self):
+        return f"{self.radio_id}: {self.installation_id}"
+
+
+class RadioViewReceipt(models.Model):
+    """Proof that a view event was counted, so that a repeated delivery is not counted again.
+
+    Deliberately holds neither the station nor the installation: it cannot be read as a history.
+    `prune_radio_receipts` removes old rows without touching any counter.
+    """
+    event_id = models.UUIDField(primary_key=True, editable=False)
+    received_at = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return str(self.event_id)
