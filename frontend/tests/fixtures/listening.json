@@ -1,0 +1,81 @@
+[
+  {
+    "name": "connecting, buffering and pausing are not listening",
+    "steps": [
+      [0, "update", 7, "loading"], [2000, "update", 7, "playing"], [62000, "update", 7, "loading"],
+      [92000, "update", 7, "playing"], [122000, "update", 7, "paused"], [900000, "update", 7, "loading"],
+      [901000, "update", 7, "playing"], [911000, "update", null, "paused"]
+    ],
+    "events": [
+      "radio_request station_id=7", "radio_play station_id=7 wait_time=1_3s",
+      "radio_listen listen_end=paused listen_seconds=90 station_id=7", "radio_resume station_id=7",
+      "radio_listen listen_end=stopped listen_seconds=10 station_id=7"
+    ]
+  },
+  {
+    "name": "a new station ends the old one",
+    "steps": [
+      [0, "update", 1, "loading"], [500, "update", 1, "playing"], [30500, "update", 2, "loading"],
+      [42500, "update", 2, "playing"], [47500, "close"]
+    ],
+    "events": [
+      "radio_request station_id=1", "radio_play station_id=1 wait_time=under_1s",
+      "radio_listen listen_end=switched listen_seconds=30 station_id=1", "radio_request station_id=2",
+      "radio_play station_id=2 wait_time=over_10s", "radio_listen listen_end=page_closed listen_seconds=5 station_id=2"
+    ]
+  },
+  {
+    "name": "a request that never plays is an error and no listening, and a retry is a new request",
+    "steps": [
+      [0, "update", 3, "loading"], [25000, "update", 3, "error", "interrupted"], [25100, "update", 3, "error", "interrupted"],
+      [30000, "update", 3, "loading"], [34000, "update", 3, "playing"], [40000, "update", 3, "error", "offline"], [90000, "close"]
+    ],
+    "events": [
+      "radio_request station_id=3", "radio_error error_type=interrupted station_id=3", "radio_request station_id=3",
+      "radio_play station_id=3 wait_time=3_10s", "radio_listen listen_end=error listen_seconds=6 station_id=3",
+      "radio_error error_type=offline station_id=3"
+    ]
+  },
+  {
+    "name": "stopping before any sound reports only the request",
+    "steps": [[0, "update", 4, "loading"], [3000, "update", null, "paused"], [9000, "close"]],
+    "events": ["radio_request station_id=4"]
+  },
+  {
+    "name": "pausing before any sound is no resumption later",
+    "steps": [[0, "update", 4, "loading"], [1000, "update", 4, "paused"], [5000, "update", 4, "loading"], [6000, "update", 4, "playing"], [7500, "close"]],
+    "events": [
+      "radio_request station_id=4", "radio_play station_id=4 wait_time=3_10s",
+      "radio_listen listen_end=page_closed listen_seconds=1 station_id=4"
+    ]
+  },
+  {
+    "name": "listening is reported after 1, 2, 4 and 8 minutes and then every 10, and adds up",
+    "steps": [
+      [0, "update", 5, "playing"], [45000, "tick"], [60400, "tick"], [75000, "tick"], [180000, "tick"], [420000, "tick"], [900000, "tick"],
+      [1485000, "tick"], [1500000, "tick"], [2100000, "tick"], [2130500, "update", 5, "ended"], [2131000, "update", 5, "playing"], [2191000, "tick"],
+      [2192000, "update", 8, "playing"], [2252000, "tick"]
+    ],
+    "events": [
+      "radio_request station_id=5", "radio_play station_id=5 wait_time=under_1s",
+      "radio_listen listen_end=interval listen_seconds=60 station_id=5", "radio_listen listen_end=interval listen_seconds=120 station_id=5",
+      "radio_listen listen_end=interval listen_seconds=240 station_id=5", "radio_listen listen_end=interval listen_seconds=480 station_id=5",
+      "radio_listen listen_end=interval listen_seconds=600 station_id=5", "radio_listen listen_end=interval listen_seconds=600 station_id=5",
+      "radio_listen listen_end=ended listen_seconds=30 station_id=5", "radio_request station_id=5", "radio_play station_id=5 wait_time=under_1s",
+      "radio_listen listen_end=switched listen_seconds=61 station_id=5", "radio_request station_id=8", "radio_play station_id=8 wait_time=under_1s",
+      "radio_listen listen_end=interval listen_seconds=60 station_id=8"
+    ]
+  },
+  {
+    "name": "nothing from before the consent is reported",
+    "steps": [[0, "update", 6, "playing"], [500000, "forget"], [512000, "update", 6, "paused"]],
+    "events": [
+      "radio_request station_id=6", "radio_play station_id=6 wait_time=under_1s", "radio_listen listen_end=paused listen_seconds=12 station_id=6"
+    ]
+  },
+  {
+    "name": "selecting something else than a station reports nothing",
+    "steps": [[0, "update", null, "playing"], [90000, "tick"], [100000, "close"]],
+    "events": []
+  }
+]
