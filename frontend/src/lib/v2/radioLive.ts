@@ -37,8 +37,8 @@ export function mergeRadio(
   const live = state.catalog?.data;
   const counted = <T extends { id: number; viewsCount: number; likesCount: number }>(s: T) => {
     const known = state.counters[s.id] ?? { views: s.viewsCount, likes: s.likesCount };
-    const pending = state.pending[s.id];
-    return { viewsCount: known.views + (pending?.views ?? 0), likesCount: known.likes + (pending?.likes ?? 0) };
+    const { views, likes } = state.pending;
+    return { viewsCount: known.views + (views[s.id] ?? 0), likesCount: known.likes + (likes.includes(s.id) ? 1 : 0) };
   };
   if (!live) {
     return { radio: { ...signed, stations: signed.stations.map((s) => ({ ...s, ...counted(s) })) }, media };
@@ -58,18 +58,14 @@ export function mergeRadio(
   return {
     radio: {
       ...signed,
-      stations: live.stations.map((s) => {
-        // Used only when the server's counters are being held back (see saveCatalog).
-        const base = signedById.get(s.id) ?? s;
-        return {
-          id: s.id,
-          name: s.name,
-          slug: s.slug,
-          image: s.image,
-          rank: s.rank,
-          ...counted({ id: s.id, viewsCount: base.viewsCount, likesCount: base.likesCount }),
-        };
-      }),
+      stations: live.stations.map((s) => ({
+        id: s.id,
+        name: s.name,
+        slug: s.slug,
+        image: s.image,
+        rank: s.rank,
+        ...counted(s),
+      })),
       stationCategories: signed.stationCategories.filter((c) => stations[c.radioId]),
       tags: live.tags.map(({ id, name, slug }) => ({ id, name, slug })),
       stationTags: live.stations.flatMap((s) => s.tagIds.map((tagId) => ({ radioId: s.id, tagId }))),

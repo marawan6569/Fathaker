@@ -10,12 +10,11 @@ import {
 } from "./v2/runtime";
 export const favorites = writable<number[]>([]);
 export async function loadFavorites(stations: Station[]) {
-  if (!stations.length) return;
   if (IS_V2_PRODUCT) {
-    const ids = await loadV2FavoriteStations(stations);
-    favorites.set(ids);
+    favorites.set(await loadV2FavoriteStations(stations));
     return;
   }
+  if (!stations.length) return;
   let old: unknown;
   try {
     old = JSON.parse(localStorage.getItem("fathaker_liked_radios") ?? "[]");
@@ -39,10 +38,9 @@ export async function loadFavorites(stations: Station[]) {
     db.close();
   }
 }
-export async function favorite({ id, slug }: Station) {
+export async function favorite({ id }: Station) {
   if (IS_V2_PRODUCT) {
-    const ids = await toggleV2FavoriteStation(id, slug);
-    favorites.set(ids);
+    favorites.set(await toggleV2FavoriteStation(id));
     return;
   }
   const db = await openLibrary();

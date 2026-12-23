@@ -146,7 +146,7 @@ export const catalog = IS_V2_PRODUCT
   ? derived<[typeof v2RadioCatalog, typeof v2Media, typeof v2RadioState], Catalog | undefined>(
       [v2RadioCatalog, v2Media, v2RadioState],
       ([$radio, $media, $live]) => {
-        if (!$radio) return undefined;
+        if (!$radio || !$live) return undefined;
         const merged = mergeRadio($radio, $media, $live);
         return buildV2CompatCatalog(merged.radio, merged.media);
       },

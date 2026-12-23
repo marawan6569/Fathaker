@@ -1,29 +1,30 @@
 /**
- * Delivery of queued radio events and refresh of the live catalog.
+ * Delivery of pending radio views and likes, and refresh of the live catalog.
  *
  * One tab at a time talks to the server: under a Web Lock, or an IndexedDB lease where the browser has
- * none. The lock only avoids useless traffic. If two tabs still send the same events, the server counts
- * them once. Nothing here is awaited by navigation or playback, and nothing relies on Background Sync,
- * unload events or `navigator.onLine`: work that is due is retried by the next start, timer or visit.
+ * none. That matters, because the server counts whatever it receives. If an answer is lost after the server
+ * counted, the retry counts again. The counters are approximate, and this is accepted.
+ *
+ * Nothing here is awaited by navigation or playback, and nothing relies on Background Sync, unload events
+ * or `navigator.onLine`: work that is due is retried by the next start, timer or visit.
  */
 import type { RadioEventsResult } from "../contracts.v2.generated";
 import { validRadioEventsResult } from "../validate.v2.generated.js";
 import { acquireInstallerLock, releaseInstallerLock, renewInstallerLock } from "./db.ts";
 import { parseLiveCatalog } from "./radioLive.ts";
 import {
-  dropEvent,
   getRetry,
   loadRadioState,
-  markUntried,
-  MAX_BATCH,
-  randomId,
+  MAX_ENTRIES,
+  migrateEventRecords,
   saveCatalog,
   setRetry,
   settleBatch,
+  SYNC_LEASE,
   takeBatch,
   touchCatalog,
   type Lane,
-  type RadioEvent,
+  type Pending,
 } from "./radioQueue.ts";
 
 export const REQUEST_TIMEOUT_MS = 15_000;
@@ -33,12 +34,12 @@ const BASE_DELAY_MS = 2_000;
 const MAX_DELAY_MS = 15 * 60_000;
 const MAX_SERVER_DELAY_MS = 60 * 60_000;
 const MAX_RESPONSE_CHARS = 4 * 1024 * 1024;
-const LEASE = "radioSyncLease";
 const LEASE_MS = 3 * REQUEST_TIMEOUT_MS;
 
-/** The API refused the request itself. Its answer proves that no event was counted. */
+/** Views and likes that follow each other within this time share one request. */
+const COLLECT_MS = 3_000;
+/** The API refused the request itself, and would refuse it again. */
 const BAD_BATCH = new Set(["invalid_json", "invalid_batch", "batch_too_large", "payload_too_large"]);
-const NOT_COUNTED = new Set([...BAD_BATCH, "unsupported_schema", "rate_limited", "temporarily_unavailable"]);
 
 /** Why a run starts. `event` and `timer` respect every pause. The others end one caused by the network. */
 export type SyncReason = "start" | "online" | "visible" | "lookup" | "event" | "timer";
@@ -81,7 +82,8 @@ class Failure extends Error {
 
 export class RadioSync {
   private o: Required<RadioSyncOptions>;
-  private owner = randomId();
+  private owner = `radio-${Math.random().toString(36).slice(2, 10)}`;
+  private migrated = false;
   private running: Promise<void> | null = null;
   private next: SyncReason | null = null;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -118,10 +120,10 @@ export class RadioSync {
     return this.running;
   }
 
-  /** Collect events that follow each other closely into one request. */
+  /** Something was recorded. */
   soon(): void {
     if (this.running) void this.request("event");
-    else this.wake(1_000, "event");
+    else this.wake(COLLECT_MS, "event");
   }
 
   stop(): void {
@@ -171,17 +173,22 @@ export class RadioSync {
     try {
       await work();
     } finally {
-      await releaseInstallerLock(this.owner, dbName, LEASE).catch(() => {});
+      await releaseInstallerLock(this.owner, dbName, SYNC_LEASE).catch(() => {});
     }
   }
   private get webLocks(): boolean {
     return this.o.useWebLocks && typeof navigator !== "undefined" && typeof navigator.locks?.request === "function";
   }
   private lease(action: typeof acquireInstallerLock): Promise<boolean> {
-    return action(this.owner, { dbName: this.o.dbName, ttlMs: LEASE_MS, key: LEASE });
+    return action(this.owner, { dbName: this.o.dbName, ttlMs: LEASE_MS, key: SYNC_LEASE });
   }
 
   private async run(reason: SyncReason): Promise<void> {
+    if (!this.migrated) {
+      await migrateEventRecords(this.o.dbName);
+      this.migrated = true;
+      this.o.onChange();
+    }
     const reconnected = reason !== "event" && reason !== "timer";
     const reachable = await this.lane("events", reconnected, () => this.flush());
     if (!reachable) return;
@@ -190,7 +197,7 @@ export class RadioSync {
     const maxAge = reason === "lookup" ? 0 : reason === "start" ? START_MAX_AGE_MS : CATALOG_MAX_AGE_MS;
     // A clock that was set back makes the age negative.
     if (age >= maxAge || age < 0) {
-      await this.lane("catalog", reconnected, () => this.refresh(catalog?.revision ?? null));
+      await this.lane("catalog", reconnected, () => this.refresh(catalog?.data.revision ?? null));
     }
   }
 
@@ -218,47 +225,35 @@ export class RadioSync {
   }
 
   private async flush(): Promise<void> {
-    const { dbName } = this.o;
-    for (let limit = MAX_BATCH; ; ) {
-      const offline = typeof navigator !== "undefined" && navigator.onLine === false;
-      const batch = await takeBatch(dbName, { limit, offline, now: this.o.now() });
-      if (!batch.length) return;
-      const refused = await this.deliver(batch);
-      if (!refused) {
-        this.o.onChange();
-      } else if (batch.length > 1) {
-        limit = Math.ceil(batch.length / 2); // find the event that spoils the batch
-      } else {
-        await dropEvent(dbName, batch[0]);
-        limit = MAX_BATCH;
-        this.o.onChange();
+    const { dbName, onChange } = this.o;
+    for (let limit = MAX_ENTRIES; ; ) {
+      const { pending, queued } = await loadRadioState(dbName);
+      if (!queued) return;
+      const batch = takeBatch(pending, limit);
+      const size = Object.keys(batch.views).length + batch.likes.length;
+      const result = await this.deliver(batch);
+      if (!result && size > 1) {
+        limit = Math.ceil(size / 2); // find the entry that spoils the batch
+        continue;
       }
+      await settleBatch(dbName, batch, result, this.webLocks ? undefined : this.owner);
+      if (!result) limit = MAX_ENTRIES; // the bad entry is gone
+      onChange();
     }
   }
 
-  /** True if the server refused the batch as malformed. Throws if the batch has to be sent again later. */
-  private async deliver(batch: RadioEvent[]): Promise<boolean> {
-    const { dbName } = this.o;
-    const events = batch.map(({ eventId, type, stationId, installationId }) =>
-      type === "like" ? { eventId, type, stationId, installationId } : { eventId, type, stationId },
-    );
+  /** Null if the server refused the batch as malformed. Throws if the batch has to be sent again later. */
+  private async deliver(batch: Pending): Promise<RadioEventsResult | null> {
     const { status, text, retryAfter } = await this.call("events/", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ schema: 1, events }),
+      body: JSON.stringify(batch),
     });
     const data = json(text);
-    if (status === 200 && validRadioEventsResult(data)) {
-      const result = data as RadioEventsResult;
-      if (result.results.length === batch.length && result.results.every((r, i) => r.eventId === batch[i].eventId)) {
-        await settleBatch(dbName, batch, result);
-        return false;
-      }
-    }
+    if (status === 200 && validRadioEventsResult(data)) return data as RadioEventsResult;
     // Only our own API counts here. A proxy or a misconfigured host may answer 400 to a good batch.
     const error = status !== 200 && data?.schema === 1 ? String(data.error) : "";
-    if (NOT_COUNTED.has(error)) await markUntried(dbName, batch);
-    if (BAD_BATCH.has(error)) return true;
+    if (BAD_BATCH.has(error)) return null;
     throw new Failure(`events: ${status} ${error}`, retryAfter);
   }
 

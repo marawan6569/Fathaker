@@ -45,7 +45,7 @@ import {
   type InstallerSnapshot,
 } from "./installer.ts";
 import type { ClientMode } from "./integrity.ts";
-import { EMPTY_RADIO_STATE, loadRadioState, queueView, toggleFavorite, type RadioState } from "./radioQueue.ts";
+import { EMPTY_RADIO_STATE, loadFavorites, loadRadioState, queueView, toggleFavorite, type RadioState } from "./radioQueue.ts";
 import { RadioSync, type SyncReason } from "./radioSync.ts";
 import {
   createOfflineMushafDataProvider,
@@ -204,8 +204,11 @@ export const v2Navigation = writable<ReaderNavigation | null>(null);
 export const v2RadioCatalog = writable<RadioCatalogPackV2 | null>(null);
 export const v2Attribution = writable<SourceAttributionPackV2 | null>(null);
 export const v2Media = writable<LocalMediaCatalog>(EMPTY_MEDIA);
-/** Live catalog, server counters and events that are still to be delivered. */
-export const v2RadioState = writable<RadioState>(EMPTY_RADIO_STATE);
+/**
+ * Live catalog, server counters and what is still to be delivered. Null until it was read: before that it
+ * is not known which station an address belongs to. Always empty in a build without live radio.
+ */
+export const v2RadioState = writable<RadioState | null>(null);
 export const v2Personal = writable<V2PersonalState>({
   loaded: false,
   personalSchemaVersion: PERSONAL_SCHEMA_VERSION,
@@ -369,40 +372,36 @@ export async function getV2Theme(): Promise<string | undefined> {
   return getPersonal<string>("theme", V2_DB_NAME).catch(() => undefined);
 }
 
-export async function loadV2FavoriteStations(
-  stations: Array<{ id: number; slug: string }>,
-): Promise<number[]> {
-  if (!stations.length) return [];
-  // Atomic single-transaction initialization: imports production `fathaker_liked_radios` ONLY
-  // when `favoriteStations` is `undefined`. Once initialized (even as `[]`), deleted stations
-  // can NEVER be resurrected by localStorage!
-  const ids = await mutatePersonal<number[]>(
-    "favoriteStations",
-    (existing) => {
-      if (Array.isArray(existing)) return existing;
-      let legacySlugs: unknown = [];
-      try {
-        legacySlugs = JSON.parse(localStorage.getItem("fathaker_liked_radios") ?? "[]");
-      } catch {
-        legacySlugs = [];
-      }
-      const slugSet = new Set(Array.isArray(legacySlugs) ? legacySlugs : []);
-      return stations.filter((s) => slugSet.has(s.slug)).map((s) => s.id);
-    },
-    V2_DB_NAME,
-  ).catch(() => []);
+/** The V1 list on this origin, which holds slugs. */
+function v1FavoriteSlugs(): string[] {
+  try {
+    const slugs: unknown = JSON.parse(localStorage.getItem("fathaker_liked_radios") ?? "[]");
+    return Array.isArray(slugs) ? slugs.filter((slug) => typeof slug === "string") : [];
+  } catch {
+    return [];
+  }
+}
+/**
+ * The station a V1 slug meant. The signed catalog comes first: it also knows stations that are disabled
+ * now, and is not misled by a new station that took over an old address.
+ */
+function stationOfSlug(stations: Array<{ id: number; slug: string }>) {
+  const ids = new Map([...stations, ...(get(v2RadioCatalog)?.stations ?? [])].map((s) => [s.slug, s.id]));
+  return (slug: string) => ids.get(slug);
+}
+
+export async function loadV2FavoriteStations(stations: Array<{ id: number; slug: string }>): Promise<number[]> {
+  const ids = await loadFavorites(V2_DB_NAME, v1FavoriteSlugs(), stationOfSlug(stations)).catch(() => []);
   v2Personal.update((cur) => ({ ...cur, loaded: true, favoriteStations: ids }));
   return ids;
 }
 
-export async function toggleV2FavoriteStation(id: number, slug = ""): Promise<number[]> {
-  let likedInV1 = false;
-  try {
-    likedInV1 = JSON.parse(localStorage.getItem("fathaker_liked_radios") ?? "[]").includes(slug);
-  } catch {
-    /* No readable V1 list. */
-  }
-  const nextIds = await toggleFavorite(V2_DB_NAME, id, { recordLike: Boolean(radioApi()), likedInV1 });
+export async function toggleV2FavoriteStation(id: number): Promise<number[]> {
+  const nextIds = await toggleFavorite(V2_DB_NAME, id, {
+    recordLike: Boolean(radioApi()),
+    v1Slugs: v1FavoriteSlugs(),
+    idOf: stationOfSlug([]),
+  });
   v2Personal.update((cur) => ({ ...cur, loaded: true, favoriteStations: nextIds }));
   radioChanged();
   radioSync?.soon();
@@ -414,7 +413,8 @@ let radioLoads = 0;
 let radioShown = 0;
 
 async function loadRadio(): Promise<void> {
-  if (typeof indexedDB === "undefined") return;
+  // Off means the signed catalog. What an earlier build stored is neither shown nor touched.
+  if (!radioApi() || typeof indexedDB === "undefined") return v2RadioState.set(EMPTY_RADIO_STATE);
   const load = ++radioLoads;
   try {
     const state = await loadRadioState(V2_DB_NAME);
@@ -422,7 +422,8 @@ async function loadRadio(): Promise<void> {
     radioShown = load;
     v2RadioState.set(state);
   } catch {
-    /* Keep what is shown. The signed catalog works without any of this. */
+    // Keep what is shown. The signed catalog works without any of this.
+    v2RadioState.update((state) => state ?? EMPTY_RADIO_STATE);
   }
 }
 
@@ -438,7 +439,7 @@ export async function syncV2Radio(reason: SyncReason): Promise<void> {
 }
 
 /**
- * Record one opening of a station page. Kept in the database until the server has counted it.
+ * Count one opening of a station page. Kept in the database until the server has confirmed it.
  * Without live radio nothing is recorded, because nothing would ever deliver it.
  */
 export async function recordV2StationView(stationId: number): Promise<void> {
@@ -704,7 +705,7 @@ export function observeV2Tabs(): () => void {
       removeBookmark: (vk: string) => removeV2Bookmark(vk),
       loadFavoriteStations: (stations: Array<{ id: number; slug: string }>) => loadV2FavoriteStations(stations),
       toggleFavoriteStation: (id: number) => toggleV2FavoriteStation(id),
-      getRadioState: () => get(v2RadioState),
+      getRadioState: () => get(v2RadioState) ?? EMPTY_RADIO_STATE,
       syncRadio: (reason: SyncReason) => syncV2Radio(reason),
       setReaderPreference: (key: "showMutashabihat" | "fontScale", value: boolean | number) =>
         setV2ReaderPreference(key, value),

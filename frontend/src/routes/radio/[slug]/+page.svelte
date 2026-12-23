@@ -11,29 +11,32 @@
   } from "../../../lib/stations";
   import { connected, hasPlayIntent, playback, volume, mute } from "../../../lib/playback";
   let { data }: { data: { id: number; name: string; slug: string } } = $props();
-  // By ID as well, because a station can be renamed after its page was built.
+  // Which station this visit is about. Decided once, as soon as the local catalog is known, and kept until
+  // the visitor leaves: if a refresh gives the address to another station, a like or a view must not follow.
+  let visit = $state({ slug: "", id: 0 });
   let station = $derived(
-    $catalog?.data.stations.find((s) => s.slug === data.slug) ??
-      $catalog?.data.stations.find((s) => s.id === data.id),
+    visit.slug === data.slug ? $catalog?.data.stations.find((s) => s.id === visit.id) : undefined,
   );
   let name = $derived(station?.name ?? data.name);
   // Entering the page is one view, also by reload or Back. Nothing that happens while it stays open is.
-  let opened = $state("");
   afterNavigate(({ from, to }) => {
     const samePage = from?.route.id === to?.route.id && from?.params?.slug === to?.params?.slug;
-    if (!samePage) opened = to?.params?.slug ?? "";
+    if (!samePage) visit = { slug: to?.params?.slug ?? "", id: 0 };
   });
   $effect(() => {
-    const id = station?.id ?? ($catalog ? 0 : data.id);
-    if (!id || opened !== data.slug) return;
-    opened = "";
-    void recordV2StationView(id);
+    if (!$catalog || visit.id || visit.slug !== data.slug) return;
+    const { stations } = $catalog.data;
+    // By address first. The ID of the generated page finds a station that was renamed since.
+    const found = stations.find((s) => s.slug === data.slug) ?? stations.find((s) => s.id === data.id);
+    if (!found) return;
+    visit.id = found.id;
+    void recordV2StationView(found.id);
   });
   // Unknown here, but it may have been added since the last refresh.
   let looking = $state(false);
   let lookedFor = "";
   $effect(() => {
-    if (!$catalog || station || lookedFor === data.slug) return;
+    if (!$catalog || visit.id || visit.slug !== data.slug || lookedFor === data.slug) return;
     lookedFor = data.slug;
     looking = true;
     void syncV2Radio("lookup").finally(() => (looking = false));
