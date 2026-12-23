@@ -305,11 +305,11 @@ Phase 6C implementation and defensive/operational verification are **OWNER ACCEP
 
 ---
 
-## 11. Phases 6E.0B and 6E.0B-R1 — Release Integrity Hardening (`H6`, `M6`, `L2`)
+## 11. Phases 6E.0B, 6E.0B-R1 and 6E.0B-R2 — Release Integrity Hardening (`H6`, `M6`, `L2`)
 
-Status: **PHASE 6E.0B-R1 — IMPLEMENTED — PENDING INDEPENDENT RE-AUDIT** *(local commits on `v2` above `origin/v2@3dec490c394d42c0783bf2462061057c86fc1c92`; no new dependency, no new migration, `PRODUCTION_TRUST_ROOTS = []` unchanged)*.
+Status: **PHASE 6E.0B-R2 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION** *(local commits on `v2` above `origin/v2@3dec490c394d42c0783bf2462061057c86fc1c92`; no new dependency, no new migration, `PRODUCTION_TRUST_ROOTS = []` unchanged)*.
 
-The independent audit of Phase 6E.0B returned `H6` **BLOCKED**, `M6` **PASS** and `L2` **BLOCKED**. This section describes the code after the remediation.
+The first independent audit returned `H6` **BLOCKED**, `M6` **PASS** and `L2` **BLOCKED**. The second one, of Phase 6E.0B-R1, passed everything except `H6.3` (an approved phrase could declare a source range that ran backwards) and `L2.2` (the approved PostgreSQL endpoint could differ from the one Django used). It also questioned how the web builder replaces an earlier output. This section describes the code after Phase 6E.0B-R2, which corrects all three.
 
 ### 11.1 `H6` — What a packaged build guarantees
 
@@ -317,10 +317,12 @@ The independent audit of Phase 6E.0B returned `H6` **BLOCKED**, `M6` **PASS** an
 |---|---|---|
 | A build without bundled content contains none, wherever a stray file came from. | `frontend/scripts/v2-product-site.mjs` checks the finished tree of every V2 build, and Android's private copy, against one path policy, and refuses JSON under another name. Vite copies all of `static/` into every site, so both builders also check that directory: it may hold only the app's own assets and the neutral library that `prepare.mjs` writes (`static-sources.mjs`). The schema-v1 `npm run build` refuses any `content-v2/`. | `UNEXPECTED_CONTENT_IN_SHELL`, `UNEXPECTED_SITE_FILE`, `UNEXPECTED_STATIC_FILE`, `UNEXPECTED_UNLISTED_FILE` |
 | A build ships exactly the release that was verified, and Android exactly the site that was built. | `verify-v2-bundle.mjs` reads each file once and returns those bytes. The builder writes them, records their identity and the hash of every other file in `fathaker-build.json`, and verifies the result. Android compares its own copy with that record, then the finished APK with the verified copy. The two files that Capacitor adds must be empty. | `CONTENT_IDENTITY_MISMATCH`, `LENGTH_MISMATCH`, `HASH_MISMATCH`, `SITE_CHANGED_SINCE_BUILD`, `APK_ASSET_CHANGED`, `APK_ASSET_MISSING`, `APK_ASSET_UNEXPECTED` |
-| A production release meets the publication policy in its own records. | `v2-publication-policy.mjs` reads rights, review status, provenance, pack kinds and totals from the records. The accepted states are in `shared/contracts/v2/publication-policy.json`. Backend tests compare that file with the models and run the verifier on real publisher output. | `CONTRADICTORY_RIGHTS_METADATA`, `INELIGIBLE_RIGHTS_SOURCE`, `UNAPPROVED_MUTASHABIHAT_PHRASE`, `UNAPPROVED_MUTASHABIHAT_OCCURRENCE`, `MUTASHABIHAT_TOTALS_MISMATCH`, `PACK_KIND_MISMATCH` |
+| A production release meets the publication policy in its own records. | `v2-publication-policy.mjs` reads rights, review status, provenance, word ranges, pack kinds and totals from the records. The accepted states are in `shared/contracts/v2/publication-policy.json`. Backend tests compare that file with the models and run the verifier on real publisher output. | `CONTRADICTORY_RIGHTS_METADATA`, `INELIGIBLE_RIGHTS_SOURCE`, `UNAPPROVED_MUTASHABIHAT_PHRASE`, `UNAPPROVED_MUTASHABIHAT_OCCURRENCE`, `INVALID_MUTASHABIHAT_SOURCE_RANGE`, `INVALID_MUTASHABIHAT_OCCURRENCE`, `CONTRADICTORY_MUTASHABIHAT_SOURCE`, `INVALID_CANONICAL_TOKENS`, `MUTASHABIHAT_TOTALS_MISMATCH`, `PACK_KIND_MISMATCH` |
 | A build given a direct manifest can start. | The build passes the path to the installer's `manifestPath`. Before, it was treated as a channel. | `CHANNEL_SEQUENCE_REQUIRED` |
 | A clean checkout can build and verify. | `prepare.mjs` generates the validators before anything imports them. | |
 | Android packages the mode the site was built for. | `fathaker-build.json` is the only source. The compiled shell and the content must agree with it. | `CLIENT_MODE_CONFLICT`, `CLIENT_MODE_UNSPECIFIED`, `SHELL_MODE_MISMATCH`, `BUILD_METADATA_CONFLICT`, `BUILD_METADATA_REQUIRED` |
+
+**Mutashabihat ranges.** In a production release, the source of each phrase and each occurrence must be a range of words that exists in the release's own `quran-core` pack: in order, inside the ayah, and without its end marker. The global tokens of an occurrence must be those words, and `isSourceAyah` must follow from the ayah. These are the rules of `MutashabihatPhrase.clean()` and `MutashabihatOccurrence.clean()`, and a backend test compares both sides. Not checked, because the release alone does not decide them: `srcInOccs` and `matchKind` describe the upstream data and may stay as they were after an editorial correction, and the reviewer's evidence is not published. Private previews may contain unreviewed records, so only their totals and digest are checked. The empty public dataset is accepted as before.
 
 **Direct manifests.** A direct manifest has no channel sequence, and the release sequence is never used in its place. A key limited by `minChannelSequence` or `maxChannelSequence` therefore cannot authenticate one, in packaging or on first install. Revoked keys are always refused. A direct build receives no channel updates and records no high-water mark, so nothing stops an older direct build from replacing a newer one.
 
@@ -328,7 +330,15 @@ The independent audit of Phase 6E.0B returned `H6` **BLOCKED**, `M6` **PASS** an
 
 **Limits of the site checks.** `fathaker-build.json` is not signed. It reveals that a site was changed by mistake, not that someone changed the site and the record together. Assets below `static/brand/` and station images are judged by file name and must not be JSON. The media catalog is judged by its top-level keys. Beyond that they are trusted like the source code.
 
-**Failures.** An ordinary error leaves the previous output in place. If only deleting that old output fails, the build succeeds and warns where it still is. Replacement takes two renames, so it is **not** atomic across a crash or power loss: the previous output may then be in `.<name>.bak-*` beside the target. The builder replaces only an empty directory or an earlier V2 site (`OUTPUT_NOT_REPLACEABLE`). `build-debug.sh` deletes only the staging directory it created (`UNSAFE_CLEANUP`).
+**Output directory** (`frontend/scripts/output-dir.mjs`). Give each build a directory of its own.
+- The parent is resolved to its real path. It must belong to the user or to root, and other users must not be able to replace its entries. A path that leads into the repository through a link is refused (`UNSAFE_OUTPUT_DIRECTORY`).
+- An existing output is replaced only if it is empty, or if every file in it is recorded in its own `fathaker-build.json` with the same hash. An added, changed or linked file is named and nothing is touched (`OUTPUT_NOT_REPLACEABLE`). Sites from before Phase 6E.0B-R1 have no such record, so build beside them. The record is not signed: it protects against mistakes, not against someone who forges it.
+- Each build works in its own new `.<name>.build-XXXXXX` beside the output, created with `mkdtemp`. The builder deletes only the unfinished site in there, after checking that the directory is still the one it created, and the recorded files of the replaced output, one by one. A file that appears in the old output meanwhile is kept, and the build says where.
+- **Ordinary failures** leave the previous output in place, or put it back. If even that fails, the error says where it is (`OUTPUT_NOT_RESTORED`).
+- **A crash or power loss** is different, because replacement takes two renames. If the output is missing afterwards, rename `.<name>.build-XXXXXX/previous` back. A killed build also leaves its working directory behind. Nothing deletes it automatically.
+- `npm run build` (schema v1) does not use this. It writes the ignored `frontend/build` or, with a private library, a new temporary directory.
+
+`build-debug.sh` deletes only the staging directory it created (`UNSAFE_CLEANUP`).
 
 ### 11.2 `M6` — What the PostgreSQL preflight checks
 
@@ -338,15 +348,20 @@ It does **not** attest function bodies: a function with the expected name, signa
 
 ### 11.3 `L2` — Disposable PostgreSQL targets
 
-Creating or dropping databases and roles needs a target that is complete, unambiguous and declared disposable. This is checked before the first connection by the Django test runner (`fathaker/disposable_test_runner.py`), the role tests, `open_verified_secondary_pg_connection()` and `deployment/rehearse_migration.py`.
+Creating or dropping databases and roles needs a target that is complete, unambiguous and declared disposable. This is settled before the first connection by the Django test runner (`fathaker/disposable_test_runner.py`), the role tests, `open_verified_secondary_pg_connection()` and `deployment/rehearse_migration.py`.
+
+The endpoint that was validated is the one that is used:
+- Settings are compared exactly as Django passes them to the driver. A value with surrounding whitespace, a control character or another type is refused (`INEXACT_SETTING`), and a port must be plain digits. Nothing is trimmed, because the trimmed value can name another server.
+- `pin_disposable_pg_connection()` then replaces `HOST`, `PORT` and `OPTIONS` in Django's own settings with the validated values. Everything else is derived from that dictionary: the maintenance connection to `postgres`, the test database, the databases of parallel workers and connections in other threads.
+- Finally it compares the arguments that Django would pass to psycopg with the validated ones (`DRIVER_TARGET_MISMATCH`). Before a role is created or a secondary connection opened, the same comparison runs again, together with the endpoint of the open session (`OPEN_SESSION_MISMATCH`).
 
 | Setting | Accepted |
 |---|---|
 | TCP endpoint | `127.0.0.1` or `::1` with an explicit port other than `5432`. `localhost` only with a numeric `OPTIONS['hostaddr']`. |
-| Unix socket | A directory in `HOST` or `OPTIONS['host']`. It is resolved to its real path and must belong to the current user, not be writable by group or others, and not be a system socket directory. Without a port, `5432` is passed explicitly. |
+| Unix socket | A directory in `HOST` or `OPTIONS['host']`. It must belong to the current user, not be writable by group or others, and not be a system socket directory. A link or a path that is not normalized is allowed, but Django then connects to the real path, so moving the link later changes nothing. The real path must not contain whitespace or a comma. Without a port, `5432` is written into the settings. |
 | Role | Named explicitly. |
 | `OPTIONS` | `connect_timeout`, `application_name`, `options`, `client_encoding`, `sslmode`, and `host`, `hostaddr`, `port` when they agree with the main settings. |
-| Declaration | `FATHAKER_DISPOSABLE_PG_TARGET` names the same endpoint: `127.0.0.1:<port>`, `[::1]:<port>` or `<real socket directory>:<port>`. |
+| Declaration | `FATHAKER_DISPOSABLE_PG_TARGET` names the same endpoint: `127.0.0.1:<port>`, `[::1]:<port>` or `<real socket directory>:<port>`, without extra whitespace. |
 
 Everything else is refused with its own code, including lists of hosts, `service`, and the environment variables `PGDATABASE`, `PGHOST`, `PGHOSTADDR`, `PGLOADBALANCEHOSTS`, `PGOPTIONS`, `PGPORT`, `PGSERVICE`, `PGSERVICEFILE`, `PGTARGETSESSIONATTRS` and `PGUSER`, which libpq applies to whatever a connection leaves unset. A secondary connection must also prove that it reached the same server.
 
@@ -358,10 +373,13 @@ Limits:
 - `manage.py testserver` and an explicit `--testrunner` do not use this runner. `~/.pgpass` can still supply a password.
 - Management commands keep the looser local-only guard, because they may work on a developer's own database. They refuse the same environment variables.
 
-### 11.4 Known gaps for a later decision
+### 11.4 Known gaps and the owner's decisions
 
-- The publisher replaces a blank licence name with `Unspecified on QUL (licence: null)`, even for a cleared source, and neither the publisher nor the packaging check rejects that text.
-- Packaging requires `officialUrl` and `licenseUrl` for every third-party source. The publisher does not.
-- The manifest contract allows packs beyond the ten core ones. They must be signed, eligible, attributed and of a matching kind, but no rule lists which ones to expect.
+Decided on 2026-12-23. None of these blocks Phase 6E.0B, and the [master plan](phase6e-master-plan.md) lists when each is due.
+
+- **Licence placeholders** stay allowed during development. They are not permission to redistribute. The publisher replaces a blank licence name with `Unspecified on QUL (licence: null)`, even for a cleared source, and neither the publisher nor the packaging check rejects that text.
+- **Attribution URLs:** one policy for publisher and packager is due before staging. Packaging requires `officialUrl` and `licenseUrl` for every third-party source. The publisher does not.
+- **Additional packs:** a versioned inventory of supported packs is due before staging. The manifest contract allows packs beyond the ten core ones. They must be signed, eligible, attributed and of a matching kind, but no rule lists which ones to expect.
+- **Direct manifests** are for controlled development fixtures and fixed private snapshots. Signed channels are the way to install and update in production. How production enforces that, and its downgrade policy, is due before staging clients that update.
 - `FathakerDevice.library()` recognises only channel or schema-v1 content, so it would report `bundled: false` for a direct build. V2 does not call it, and the accepted native code was not changed.
 - `local-media/` is unsigned. The site and APK inventories cover it, the content signature does not.

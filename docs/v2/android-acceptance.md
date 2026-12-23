@@ -104,7 +104,7 @@ P6D="$PRIV/phase6d_scratch"
 BUILDER="$PRIV/phase6d_builder"
 
 # 1. Build integrated schema-v2 site with bundled signed core release (Strategy A).
-#    Needs `npm ci` in frontend/. The output must be new, empty or an earlier V2 site.
+#    Needs `npm ci` in frontend/. The output must be new, empty or an unchanged earlier build.
 SITE="$(mktemp -d "$P6D/site.XXXXXXXX")"
 FATHAKER_BUNDLE_V2_CONTENT=1 node frontend/scripts/build-v2-product.mjs \
   "$SITE" \

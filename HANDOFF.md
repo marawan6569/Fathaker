@@ -2,9 +2,48 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
-## Priority 15 · Phase 6E.0B-R1 — Independent Audit Remediation & Release Integrity Qualification (IMPLEMENTED — PENDING INDEPENDENT RE-AUDIT)
+## Priority 16 · Phase 6E.0B-R2 — Final Focused Remediation Following Independent Re-Audit (IMPLEMENTED — PENDING INDEPENDENT VERIFICATION)
 
-**Status:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.0B-R1 — IMPLEMENTED — PENDING INDEPENDENT RE-AUDIT** · **PHASE 6E.1 — NOT STARTED**. The commits are local on `v2`. Nothing was pushed, merged, deployed or published, and no production database, signing key or analytics property was used.
+**Status:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.0B-R2 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION** · **PHASE 6E.1 — NOT STARTED**. The commits are local on `v2`. Nothing was pushed, merged, deployed or published.
+
+The second independent audit passed Phase 6E.0B-R1 except for `H6.3` and `L2.2`, and raised a concern about how the web builder replaces its output. This phase corrects those three and nothing else.
+
+| | Before | Now |
+|---|---|---|
+| **`H6.3`** | A signed production release could declare a phrase source that runs backwards. | Phrase and occurrence ranges must be words of an ayah in the release's own core pack, as the backend models require. |
+| **`L2.2`** | The guard trimmed a socket path and approved it, but Django used the original one. | Values that would need cleaning up are refused. The validated endpoint replaces Django's settings before the first connection, and the driver arguments are compared with it. |
+| **Web output** | A marker in `sw.js` was enough to delete a whole directory. | An output is replaced only if a build wrote every file in it. Working directories are created exclusively, and the old output is deleted file by file. |
+
+- **Commits above `90086cc`:**
+  - `94e4c300180bc6c7e00f08fdab5ae2e29ccd589d` — `H6.3`.
+  - `452e01c3bcf9b1a5d3940f7a6df00f0098e7e4a2` — `L2.2`.
+  - `10b1acec8f00dea1d12506c3a7ceea7525d09755` — web output directory.
+  - `762f2b3156b4545aacc2e3b4ad1c8d8bad28bd51` — regression tests. **This is the last executable commit, and the one that was qualified** (tree `b825299b4733dd136b4dd1dbd6834ff007ca1a52`).
+  - A documentation-only commit follows. `git diff 762f2b3 HEAD -- backend frontend shared .github` prints nothing.
+- **Guarantees, limits and gaps:** [security document, §11](docs/v2/quran-core-phase6c-security.md). **Owner decisions of 2026-12-23** on licence placeholders, attribution URLs, additional packs and direct manifests: [master plan, §5](docs/v2/phase6e-master-plan.md).
+- **Changed for daily work:** `build-v2-product.mjs` refuses to replace a site from before Phase 6E.0B-R1, or one in which a file was added or edited. Build into a new directory. A killed build leaves `.<name>.build-*` beside its output, and after a crash the previous site may be in there.
+
+Qualification of `762f2b3` from a clean clone:
+
+| Area | Result |
+|---|---|
+| Backend | 182 unique tests, 11 of them new. SQLite: 173 passed, 9 PostgreSQL-only skipped. Project check and migration drift pass. |
+| Backend on PostgreSQL 17 | 182/182 with none skipped, on each of loopback TCP, a private socket in `HOST`, one in `OPTIONS` without a port, and a link to one with two parallel workers. |
+| Runtime preflight, CI-equivalent run | Both pass. CI: PostgreSQL 182/182 and the rehearsal, SQLite 183 tests (9 skipped) with the container build and smoke test. |
+| Frontend | `npm run check` and `npm run build` pass. `npm test` 130/130, compared with 107 in R1. Clean builds: production shell, private bundled, direct manifest. |
+| Chromium | First install 9/9 from a channel and from a manifest, including offline restart. Production fail-closed. 6A product suite with the search and 604-page oracles. |
+| Android packaging | A private scratch APK from the new builder's site: independent check and all gate cases pass. It is not for distribution. |
+| Compared with `b1088b9` | The new tests fail there in exactly the listed cases, and their positive controls pass. Built sites are the same apart from the app version, which the builder derives from its own scripts. |
+
+**Not repeated**, because everything these suites run on is unchanged since R1: the PWA suite, 6B reliability, 6C security and the export tests. **Not executed:** the GitHub workflow itself, an emulator, a physical device. `versionCode` is still 5. Evidence and the review archive are listed in the gitignored `HANDOFF.local.md`.
+
+**Next Action:** Stop for the focused independent verification of `762f2b3`. Do NOT push Phase 6E.0B, 6E.0B-R1 or 6E.0B-R2, and do NOT start **Phase 6E.1 — Live Radio Services**, until the owner accepts this phase.
+
+## Priority 15 · Phase 6E.0B-R1 — Independent Audit Remediation & Release Integrity Qualification (NOT ACCEPTED — COMPLETED BY PRIORITY 16)
+
+> **Read this section as history.** The second independent audit passed everything here except `H6.3` and `L2.2`.
+
+**Status when written:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.0B-R1 — IMPLEMENTED — PENDING INDEPENDENT RE-AUDIT** · **PHASE 6E.1 — NOT STARTED**. The commits are local on `v2`. Nothing was pushed, merged, deployed or published, and no production database, signing key or analytics property was used.
 
 The independent audit of Phase 6E.0B returned `H6` **BLOCKED** (six findings), `L2` **BLOCKED** (two findings) and `M6` **PASS** (two follow-ups). This phase addresses all of them.
 
@@ -42,8 +81,6 @@ Qualification of `b1088b9` from a clean clone. Every log carries the commit, the
 No emulator or physical device was used. The scratch APK is not for distribution, and `versionCode` is still 5. All protected archives, databases, keys, the accepted `vc5` APK and every protected Git reference are unchanged. Evidence and the review archive are listed in the gitignored `HANDOFF.local.md`.
 
 **Deletion rule from the owner (2026-12-23):** never delete recursively through a variable that could be empty, least of all in an `EXIT` trap. Delete only the exact temporary directory you created, after checking its canonical path and owner, and delete nothing if a check fails.
-
-**Next Action:** Stop for the second independent audit of `b1088b9`. Do NOT push Phase 6E.0B or 6E.0B-R1, and do NOT start **Phase 6E.1 — Live Radio Services**, until the owner accepts this phase.
 
 ## Priority 14 · Phase 6E.0B — Focused Release Integrity Hardening (`H6`, `M6`, `L2`) (NOT ACCEPTED — SUPERSEDED BY PRIORITY 15)
 
