@@ -2,6 +2,48 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
+## Priority 18 · Phase 6E.1 — Live Radio Services (IMPLEMENTED — PENDING INDEPENDENT REVIEW)
+
+**Status:** **PHASE 6E.0B — OWNER ACCEPTED — CLOSED** · **PHASE 6E.1 — IMPLEMENTED — PENDING INDEPENDENT REVIEW** · **PHASE 6E.2 — NOT STARTED**. All commits above `5f605690a12448eaae50c7d538d6ad025c21d758` (`origin/v2`) are local. Nothing was pushed, merged, deployed or published.
+
+The app shows its stations at once, refreshes them and their counters from Django in the background, and delivers views and likes that were recorded offline. [Contract, semantics and limits](docs/v2/phase6e1-live-radio.md).
+
+| Commit | Content |
+|---|---|
+| `fb9f9ff139b835966082992e93eebfc71137b795` | API, models, migration `0011`, contracts |
+| `5b87e4feb8716f12c344672f071df3aec5a0d9a4` | Client: live catalog, durable queue, delivery, page for new stations |
+| `dd6fa4298d4d4b64aeca10a94952fa7d0b91cced` | The local preview server forwards `/radio/api/` to Django |
+| `db24c1d403ed7ba8475bf1840c2ddb1351b1e559` | Example settings. **The qualified commit** (tree `608c28cbf4d0c96a07257434fe7cb16107ec98d7`) |
+| next | CI only: installs Python for the signature test |
+| last | Documentation only |
+
+- **Off by default.** `FATHAKER_RADIO_API=same-origin` or an exact `https` origin turns live radio on in a build.
+- **Run it locally:** migrate a disposable database, start Django on port 8000, build with `same-origin`, then `node scripts/serve-v2-product.mjs <site> <content> 4200 http://127.0.0.1:8000`.
+- **Tests:** `npm run test:radio` (queue and delivery in Chromium) and `FATHAKER_PYTHON=<python> npm run test:radio-e2e` (built app against real Django).
+- **Before deployment:** apply migration `0011` first, add the Hosting rewrite to `/station-shell.html`, and measure `TRUSTED_PROXY_COUNT`.
+
+Qualification of `db24c1d`, each lane in its own clean clone:
+
+| Area | Result |
+|---|---|
+| Backend, whole suite | PostgreSQL 17: 208 passed, none skipped. SQLite: 196 passed, 12 PostgreSQL-only skipped. |
+| Project check, migration drift, export | pass |
+| Type check, `npm test` | pass, 141 passed |
+| Queue and delivery in Chromium, with and without Web Locks | 20 passed |
+| Built app against real Django | 11 passed on PostgreSQL 17, the same 11 on SQLite |
+| Clean builds: V1 site, private with and without live radio, production shell | pass |
+| First installation and offline restart | 9 passed |
+| Whole product: search, Mushaf, playback, offline | pass with live radio on (163 real stations from Django, all 604 Mushaf pages) and off (9 sample pages) |
+| Production client refuses development content | pass |
+| Phase 6B reliability, 6C security, with live radio on | pass |
+| V1 PWA, slow installation and Web Locks | pass |
+
+**Found on the way: Frontend CI on GitHub was already failing**, for the closure commit `5f60569` and for every earlier `v2` push that was looked at (`d2693bf`, `e9b8658`). A signature test expected Python at a path that exists only on the owner's computer. The product was not affected, but the build and browser steps after `npm test` never ran there. The local CI commit corrects this. Locally, with a home directory that lacks that path, the signature test fails without the correction and `npm test` passes 140/140 with it (one test needs private content). It takes effect with the next authorized push.
+
+**Not executed:** the changed GitHub workflow, an APK build, an emulator, a physical device, Safari, Firefox, live Neon, Firebase Hosting.
+
+**Next Action:** independent review of Phase 6E.1. Phase 6E.2 starts only after owner acceptance.
+
 ## Priority 17 · Phase 6E.0B-R3 — Focused Filesystem Remediation (OWNER ACCEPTED — PHASE 6E.0B CLOSED)
 
 **Status:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.0B — OWNER ACCEPTED — CLOSED** (with R1, R2 and R3, on 2026-12-23) · **PHASE 6E.1 — AUTHORIZED, LOCAL ONLY**. The final independent review returned `PASS — READY FOR OWNER ACCEPTANCE` without material blockers. This closure was pushed to `origin/v2`. Nothing was merged into `main`, deployed or published.
@@ -16,8 +58,6 @@ The independent audit of 6E.0B-R2 passed `H6.3` and `L2.2`. It blocked one issue
 - **Limits:** [security document, §11](docs/v2/quran-core-phase6c-security.md).
 
 **Accepted, non-blocking limitations:** kept outputs accumulate until removed by hand, a crash between the two renames can need a manual rename, other build tools work by path in the private directory, and build records are unsigned.
-
-**Next Action:** Phase 6E.1 — Live Radio Services. Its commits stay local until an independent review.
 
 ## Priority 16 · Phase 6E.0B-R2 — Final Focused Remediation Following Independent Re-Audit (ACCEPTED WITH PRIORITY 17)
 

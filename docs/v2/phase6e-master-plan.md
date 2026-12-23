@@ -1,6 +1,6 @@
 # Fathaker V2 — Phase 6E Master Release Roadmap (Post-Separation Reset)
 
-**Status:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED · PHASE 6E.0B — OWNER ACCEPTED — CLOSED · PHASE 6E.1 — AUTHORIZED**
+**Status:** **PHASE 6E.0 — OWNER ACCEPTED — CLOSED · PHASE 6E.0B — OWNER ACCEPTED — CLOSED · PHASE 6E.1 — IMPLEMENTED — PENDING INDEPENDENT REVIEW · PHASE 6E.2 — NOT STARTED**
 **Active Release Baseline:** `v2` above pushed Phase 6E.0 closure commit `3dec490c394d42c0783bf2462061057c86fc1c92` (`origin/v2` @ `3dec490c394d42c0783bf2462061057c86fc1c92`; the accepted Phase 6E.0B commits follow it, up to the closure commit that contains this line; production `main` & `origin/main` untouched @ `fc5c3b3aba3b5133faa396701731f66426c08c0b`).
 **Archived Experiment (Separated):** `experimental/quran-morphology` @ `3d15f5ffd86ebf7d11f632ce36a0a35dbcdb975c` (offline bundle SHA-256 `3d813b577d1a7f88928347c66f087fcd8d55d70264abfb84234635fd3900449a`).
 **Companion Specifications:** [Primary-Source Licence Reassessment & Attribution Strategy](phase6e0-licence-reassessment.md) · [Phase 6 Ledger](quran-core-phase6.md) · [Phase 6C Security Architecture](quran-core-phase6c-security.md) · [Phase 6D Mobile Qualification](quran-core-phase6d-mobile.md)
@@ -44,7 +44,7 @@ Evaluated directly against the restored accepted Phase 6D baseline (`d2693bffe84
 | **6E.0B-R1** | **Independent Audit Remediation & Release Integrity Qualification** | **OWNER ACCEPTED — CLOSED** *(second independent audit: `H6.3` and `L2.2` BLOCKED, all other findings PASS)* | Corrects the audited `H6` and `L2` defects and adds the two `M6` follow-ups. |
 | **6E.0B-R2** | **Final Focused Remediation** | **OWNER ACCEPTED — CLOSED** *(independent audit: `H6.3` and `L2.2` PASS, deletion of replaced web outputs BLOCKED)* | Canonical word ranges for approved Mutashabihat (`H6.3`), one validated PostgreSQL endpoint for every Django connection (`L2.2`), and safe replacement of web build outputs. Exit criteria: focused independent verification of the exact qualified commit, then owner acceptance. Guarantees and limits are in the [security document, §11](quran-core-phase6c-security.md). |
 | **6E.0B-R3** | **Focused Filesystem Remediation** | **OWNER ACCEPTED — CLOSED** *(final independent review of `feec984`: PASS, no material blocker)* | The web builder keeps a replaced output and reports where it is, instead of deleting it. Exit criteria: focused independent verification of `feec984`, then owner acceptance. |
-| **6E.1** | **Live Radio Services** | **PLANNED** | Reuse existing `backend/radio/urls.py` cleanly; `GET /radio/api/stats/` & `POST /radio/api/events/`; offline-first IndexedDB persistent FIFO queue; idempotent `eventId` receipts; transactional PG constraints (`RadioInstallationLike`, `RadioViewEventReceipt`); cross-tab Web Locks + IDB fallback sync; strict favorite vs like separation; preserve all historical production counters; full offline usability. |
+| **6E.1** | **Live Radio Services** | **IMPLEMENTED — PENDING INDEPENDENT REVIEW** *(local commits only)* | `GET /radio/api/catalog/` and `POST /radio/api/events/`, a durable offline queue, exactly-once counting of delivered events, one like per installation and station, and stations that change without a new build. All production counters and V1 URLs are kept. Exit criteria: independent review of the qualified commit, then owner acceptance. [Contract and limits](phase6e1-live-radio.md). |
 | **6E.2** | **Unified Analytics** | **PLANNED** | Existing production GA4 `G-6NHQ4PT7XH`; Web/PWA + native Android Firebase Analytics; separate staging GA4 property; zero duplicate WebView+native events; privacy-by-design (zero Quran search queries, zero personal reading history); consent/privacy disclosure; DebugView/Realtime verification; dev/test block against `G-6NHQ4PT7XH`. |
 | **6E.3** | **Isolated Staging & End-to-End Qualification** *(MUST precede 6E.4)* | **PLANNED** | Isolated GCP/Firebase project, Cloud Run backend, Firebase Hosting frontend, separate PostgreSQL with synthetic data, zero prod credentials/DB, separate GA4 property, Android `com.fathaker.app.staging`, access restrictions + `noindex`, cost controls, cleanup runbook, Web + physical Samsung Galaxy S24 Ultra E2E acceptance (incl. offline radio sync & analytics realtime). |
 | **6E.4** | **Dedicated Fathaker Recitation System** | **PLANNED** *(after 6E.3 accepted)* | Independent recitation-source management, verified audio rights, reciter/riwayah metadata, surah/ayah/range playback, memorization & repetition, Media3 background/lock-screen controls, verse highlighting & auto page-follow, offline downloads & storage management, resume playback, CDN delivery, SHA-256 integrity, availability monitoring, cost modeling. |
@@ -60,21 +60,19 @@ Evaluated directly against the restored accepted Phase 6D baseline (`d2693bffe84
 
 ### 4.1 Phase 6E.1 — Live Radio Services
 
-- **Existing Django Routes Preserved (`backend/radio/urls.py`):**
-  - `GET /radio/`, `GET /radio/rank/up/<int:id>/`, `GET /radio/rank/down/<int:id>/`, `POST /radio/api/<uslug:slug>/like/` (legacy compatibility preserved), `GET /radio/<uslug:slug>/`.
-  - Register all new `/radio/api/...` endpoints **above** `<uslug:slug>/`.
-- **New API Endpoints:**
-  - `GET /radio/api/stats/` — fresh live catalog/counter retrieval (`likesCount`, `viewsCount`, optional bounded `?ids=`, weak `ETag` / `304`, zero DB writes, preserves existing production counters across all 163 stations).
-  - `POST /radio/api/events/` — bounded bulk ingestion (max `50` events / `32 KiB`, cookie-free, explicit narrow CORS allowlist for `https://localhost` / `capacitor://localhost` / approved domains, never `*` with credentials).
-- **Transactional Database Constraints (Additive Models):**
-  - `RadioInstallationLike`: `UNIQUE (installation_id, radio_id)` — **at most one cumulative like per installation identity and station forever**; removing a local favorite NEVER decrements server likes; re-adding a previously liked station NEVER generates a second like.
-  - `RadioViewEventReceipt`: `PRIMARY KEY (event_id)` — idempotent retry-safe view counting; retries of the same `eventId` increment by `0`; independent genuine views generate fresh UUIDv4 `eventId`s and count separately. Prune receipts > `90 days` via management command without altering `Radio.views_count`.
-- **Client Sync & View Semantics:**
-  - IndexedDB persistent FIFO queue (bounded `max 250`, likes prioritized), exponential backoff retry, Web Locks + IDB fallback cross-tab coordination.
-  - Emit views ONLY on explicit playback start or visible detail-page visit (never SSR hydration, `load()`, or link prefetching) with `30 s` per-station duplicate-tap cooldown.
-  - Documented identity limitation without mandatory user accounts: an `installationId` persists locally per browser profile / app install; clearing browser storage, reinstalling the app, or using a second device creates a new installation identity.
-  - Full offline usability when server is unreachable.
-- **Validation & Abuse Prevention:** UUIDv4 validation, `occurredAt` skew window (`[-30 d, +5 min]`), rate limits per IP and per `(installation_id, radio_id)`, unknown `radioId` rejection without failing valid batch items.
+Implemented. [The contract](phase6e1-live-radio.md) replaces the design that stood here. It differs from that design in these points:
+
+| Planned | Built | Why |
+|---|---|---|
+| `GET /radio/api/stats/` | `GET /radio/api/catalog/` | One request refreshes stations and counters. |
+| A view is a visit or a playback start, with a 30-second pause per station | Every opening of a station page is one view | Owner's definition: five openings are five views. |
+| At most 250 waiting events | No limit | A limit would lose valid events. |
+| Events carry `occurredAt`, accepted for 30 days | No time is sent | Counters are totals. A device may be offline for longer, and its clock may be wrong. |
+| Receipts kept for 90 days | At least 180 days; the client gives up an unconfirmed view after 150 | The receipt must outlive every possible repetition. |
+| 32 KiB per batch | 16 KiB | 50 events need less than 10 KiB. |
+| `capacitor://localhost` allowed | Only `https://localhost` | That is the origin of the Android app. There is no iOS app yet. |
+
+**For 6E.3 (staging):** measure `TRUSTED_PROXY_COUNT`, add the Hosting rewrite for new stations, and test the Android app against an `https` API.
 
 ### 4.2 Phase 6E.2 — Unified Analytics
 
