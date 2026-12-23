@@ -1,0 +1,233 @@
+/**
+ * The built website in real Chromium with its service worker, for the tests of what it sends to Google Analytics.
+ *
+ * Nothing leaves this machine. Each browser resolves every other host to a server in this file, which records
+ * what it gets. Playwright's own interception does not see what a closing page sends. In place of Google's tag
+ * there is a greedy one: it adds the address, title and referrer of its page to every event and reports every
+ * change of the history, as the real one does. GTAG_JS=/path/to/a/saved/gtag.js uses the real one instead, still
+ * without any request leaving.
+ */
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import https from "node:https";
+import net from "node:net";
+import path from "node:path";
+import { chromium } from "playwright";
+import { PRODUCTION_WEB_ID } from "../../scripts/analytics-config.mjs";
+import { CONSENT_KEY } from "../../src/lib/analytics/consent.ts";
+import { CONTEXT, EVENTS } from "../../src/lib/analytics/events.ts";
+import { assertBuilt, buildSite, cleanCheckout } from "./disposable-build.mjs";
+import { createDisposableDir, removeDisposableDir } from "./disposable-dir.mjs";
+import { approvedMutashabihat, buildSyntheticRepo, makeEd25519Key } from "./synthetic-release.mjs";
+
+const ID = "G-STAGING01";
+export const KEY = CONSENT_KEY;
+export const REAL_TAG = Boolean(process.env.GTAG_JS);
+/** Names a website below another one, to see what cookies of the parent domain do. */
+const PREVIEW = "preview.example.test";
+export const COOKIES = ["fathaker_staging_ga", "fathaker_staging_ga_STAGING01"];
+
+/** Runs in the page that loads it. */
+function greedyTag(id) {
+  let client = "";
+  const send = (name, params) => {
+    if (window[`ga-disable-${id}`]) return;
+    const url = new URL("https://www.google-analytics.com/g/collect");
+    const seen = { v: 2, tid: id, en: name, cid: client, dl: location.href, dt: document.title, dr: document.referrer, parent: document.querySelector("a")?.href ?? "" };
+    const { allow_google_signals, allow_ad_personalization_signals, ...given } = { ...page, ...params };
+    for (const [key, value] of Object.entries(seen)) url.searchParams.set(key, value);
+    for (const [key, value] of Object.entries(given)) url.searchParams.set(`ep.${key}`, value);
+    navigator.sendBeacon(url);
+  };
+  let page = {};
+  const read = ([command, a, b]) => {
+    if (command === "set") page = { ...page, ...a };
+    if (command === "config") {
+      const name = `${b.cookie_prefix ?? ""}_ga`;
+      const scope = `;path=/;max-age=1000${b.cookie_domain === "none" ? "" : `;domain=${b.cookie_domain}`}`;
+      client = document.cookie.split("; ").find((part) => part.startsWith(`${name}=`))?.split("=")[1].slice(6) ?? `${Math.floor(Math.random() * 1e9)}.1`;
+      document.cookie = `${name}=GA1.1.${client}${scope}`;
+      document.cookie = `${name}_${id.slice(2)}=GS2.1${scope}`;
+    }
+    if (command === "event") send(a, b);
+  };
+  window.dataLayer.forEach(read);
+  window.dataLayer.push = (...items) => (items.forEach(read), 0);
+  for (const name of ["pushState", "replaceState"]) {
+    const original = history[name];
+    history[name] = function (...args) { original.apply(this, args); send("page_view", {}); };
+  }
+}
+const TAG = process.env.GTAG_JS
+  ? fs.readFileSync(process.env.GTAG_JS, "utf8").replaceAll(PRODUCTION_WEB_ID, ID)
+  : `(${greedyTag})(${JSON.stringify(ID)})`;
+
+/** A minute of silence. */
+const AUDIO = (() => {
+  const bytes = Buffer.alloc(44 + 8000 * 60, 128);
+  bytes.write("RIFF"); bytes.writeUInt32LE(bytes.length - 8, 4); bytes.write("WAVEfmt ", 8);
+  bytes.writeUInt32LE(16, 16); bytes.writeUInt16LE(1, 20); bytes.writeUInt16LE(1, 22);
+  bytes.writeUInt32LE(8000, 24); bytes.writeUInt32LE(8000, 28); bytes.writeUInt16LE(1, 32); bytes.writeUInt16LE(8, 34);
+  bytes.write("data", 36); bytes.writeUInt32LE(8000 * 60, 40);
+  return bytes;
+})();
+
+const freePort = () => new Promise((resolve) => {
+  const probe = net.createServer().listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => resolve(port)); });
+});
+export const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+export async function eventually(read, check, label, timeout = 20_000) {
+  let value;
+  for (const end = Date.now() + timeout; Date.now() < end; await wait(50)) if (check((value = await read()))) return value;
+  assert.fail(`${label}: ${JSON.stringify(value)}`);
+}
+
+let tmp, tls;
+const sites = {};
+export const ports = {};
+const servers = [];
+
+/** Builds and serves the named sites. */
+export async function start(...wanted) {
+  tmp = createDisposableDir("fathaker-analytics-e2e-");
+  const key = makeEd25519Key("syn-private-k1", "private_development");
+  const station = (id, name) => ({ id, name, slug: name.replaceAll(" ", "-"), image: null, rank: id, likesCount: 0, viewsCount: 0 });
+  const { repoDir } = buildSyntheticRepo(tmp, {
+    trustDomain: "private_development", publicationMode: "private_development", channelName: "private-dev", signingKeys: [key], mutashabihatMutator: approvedMutashabihat(),
+    packMutator: (packs) => {
+      for (const [name, pack] of Object.entries(packs)) packs[name] = JSON.parse(JSON.stringify(pack).replaceAll("هنا", "العلم"));
+      packs["radio-catalog"].stations = [station(1, "إذاعة القرآن"), station(2, "إذاعة ثانية")];
+    },
+  });
+  execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2", "-subj", "/CN=recorder.test", "-keyout", path.join(tmp, "tls.key"), "-out", path.join(tmp, "tls.crt")], { stdio: "pipe" });
+  tls = { key: fs.readFileSync(path.join(tmp, "tls.key")), cert: fs.readFileSync(path.join(tmp, "tls.crt")) };
+  const media = path.join(tmp, "media");
+  fs.mkdirSync(media);
+  fs.writeFileSync(path.join(media, "catalog.json"), JSON.stringify({ revision: null, navigation: {}, audio: {}, stations: { 1: { url: "https://stream.test/1" }, 2: { url: "https://stream.test/2" } } }));
+  for (const name of wanted) ports[name] = await freePort();
+  const settings = {
+    preview: { FATHAKER_ANALYTICS: "staging", FATHAKER_ANALYTICS_TARGET: "web", FATHAKER_ANALYTICS_ID: ID, FATHAKER_ANALYTICS_ORIGIN: `https://${PREVIEW}` },
+    staging: { FATHAKER_ANALYTICS: "staging", FATHAKER_ANALYTICS_TARGET: "web", FATHAKER_ANALYTICS_ID: ID, FATHAKER_ANALYTICS_ORIGIN: `http://127.0.0.1:${ports.staging}` },
+    debug: { FATHAKER_ANALYTICS: "debug" },
+    off: {},
+  };
+  await Promise.all(wanted.map(async (name) => {
+    sites[name] = path.join(tmp, "sites", name);
+    assertBuilt(await buildSite(cleanCheckout(tmp), { out: sites[name], repo: repoDir, media, mode: "private_development", roots: [key.trustRoot], env: { FATHAKER_RADIO_API: "same-origin", ...settings[name] } }));
+    servers.push(spawn(process.execPath, [path.resolve(import.meta.dirname, "../../scripts/serve-v2-product.mjs"), sites[name], repoDir, String(ports[name])], { stdio: ["ignore", "ignore", "inherit"] }));
+    await eventually(() => fetch(`http://127.0.0.1:${ports[name]}/`).then((r) => r.ok, () => false), Boolean, "the site did not start");
+  }));
+}
+export async function stop() {
+  for (const child of servers) child.kill();
+  if (tmp) removeDisposableDir(tmp);
+}
+
+/** A visitor with an empty browser. `sent` is everything that a request to another host contained. */
+export async function visit(t, site, { choice, key = KEY, host = "127.0.0.1", tag = "works", at = "/radio/", init, cookies = [] } = {}) {
+  const app = { base: site === "preview" ? `https://${PREVIEW}` : `http://${host}:${ports[site]}`, requests: [], hits: [], errors: [] };
+  const recorder = https.createServer(tls, async (request, response) => {
+    const url = new URL(request.url, `https://${request.headers.host}`);
+    if (url.hostname === "stream.test") return response.writeHead(200, { "Content-Type": "audio/wav" }).end(AUDIO);
+    if (url.hostname === PREVIEW) {
+      const options = { port: ports.preview, method: request.method, path: request.url, headers: { ...request.headers, host: `127.0.0.1:${ports.preview}` } };
+      return request.pipe(http.request(options, (answer) => answer.pipe(response.writeHead(answer.statusCode, answer.headers))));
+    }
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    app.requests.push([url.href, body, ...request.rawHeaders].join("\n"));
+    if (url.pathname === "/gtag/js" && tag === "silent") return; // never answered
+    if (url.pathname === "/gtag/js") return response.writeHead(200, { "Content-Type": "text/javascript" }).end(tag === "broken" ? "throw new Error('broken tag')" : tag === "emptied" ? "" : TAG);
+    for (const line of body.split("\n")) {
+      const all = new URLSearchParams(url.search);
+      for (const [key, value] of new URLSearchParams(line)) all.set(key, value);
+      const params = Object.fromEntries([...all].filter(([key]) => /^epn?\./.test(key)).map(([key, value]) => [key.replace(/^epn?\./, ""), value]));
+      if (all.get("en")) app.hits.push({ id: all.get("tid"), name: all.get("en"), client: all.get("cid"), page: all.get("dl"), params });
+    }
+    response.writeHead(204, { "Access-Control-Allow-Origin": app.base, "Access-Control-Allow-Credentials": "true" }).end();
+  });
+  recorder.on("tlsClientError", (error, socket) => app.requests.push(`not https: ${socket.servername} ${error.code}`));
+  await new Promise((resolve) => recorder.listen(0, "127.0.0.1", resolve));
+  const browser = await chromium.launch({ headless: true, args: [
+    `--host-resolver-rules=MAP * 127.0.0.1:${recorder.address().port}, EXCLUDE 127.0.0.1, EXCLUDE localhost`, "--ignore-certificate-errors", "--autoplay-policy=no-user-gesture-required",
+  ] });
+  t.after(async () => { await browser.close(); recorder.closeAllConnections(); recorder.close(); });
+  const context = await browser.newContext({ locale: "ar", viewport: { width: 1200, height: 900 }, ignoreHTTPSErrors: true });
+  if (cookies.length) await context.addCookies(cookies);
+  app.context = context;
+  if (tag === "blocked") {
+    app.blocked = 0;
+    await context.route("https://www.googletagmanager.com/**", (route) => (app.blocked++, route.abort("blockedbyclient")));
+  }
+  if (choice) await context.addInitScript(([key, value]) => localStorage.getItem(key) ?? localStorage.setItem(key, value), [key, choice]);
+  if (init) await context.addInitScript(init);
+  app.open = async (address) => {
+    const page = await context.newPage();
+    page.setDefaultTimeout(15_000);
+    page.on("pageerror", (error) => app.errors.push(error.message));
+    page.on("console", (m) => /Content.Security.Policy|refused to frame/i.test(m.text()) && !/inline event handler/.test(m.text()) && app.errors.push(m.text()));
+    await page.goto(app.base + address);
+    await page.waitForFunction(() => document.querySelector("#status")?.dataset.ready === "true", null, { timeout: 30_000 });
+    return page;
+  };
+  app.page = await app.open(at);
+  app.names = () => app.hits.map(({ name }) => name).filter((name) => name in EVENTS);
+  app.named = (name) => app.hits.filter((hit) => hit.name === name);
+  app.frames = () => app.page.locator('iframe[src^="/analytics/"]').count();
+  app.hook = (method, ...args) => app.page.evaluate(([m, a]) => window.__FATHAKER_V2_PRODUCT__[m](...a), [method, args]);
+  app.cookies = async () => (await context.cookies()).map(({ name }) => name).filter((name) => name.includes("_ga")).sort();
+  app.agree = () => app.page.getByTestId("analytics-notice").getByRole("button", { name: "أوافق", exact: true }).click();
+  /** In the settings, which the header does not link to directly. */
+  app.choose = (name, page = app.page) => page.getByTestId("settings-analytics").getByRole("button", { name, exact: true }).click();
+  app.settings = async () => {
+    await app.page.locator('a[href="/المكتبة/"]').first().evaluate((link) => link.click());
+    await app.page.getByTestId("settings-analytics").waitFor();
+  };
+  /** The page that an event is reported for, twice over: as our own parameter and as the address. */
+  app.places = (name) => app.named(name).map(({ page, params }) => {
+    assert.equal(params.page_location ?? page, app.base + params.route, name);
+    return params.route;
+  });
+  app.go = (href) => app.page.locator(`header nav a[href="${href}"]`).first().click();
+  app.search = async (text) => {
+    const before = await app.page.locator("#results").getAttribute("data-seq");
+    await app.page.locator("#search-text").fill(text);
+    await app.page.locator("#search-btn").click();
+    await app.page.waitForFunction((seq) => document.querySelector("#results")?.dataset.seq !== seq, before);
+  };
+  return app;
+}
+export const hit = (app, name, count = 1) => eventually(() => app.named(name).length, (n) => n >= count, `${count} × ${name}, got ${app.names()}`);
+
+/** Apart from the search term, no Arabic letter, verse, page, query or address of the app was sent, however encoded. */
+export function assertPrivate(app) {
+  for (const request of app.requests) {
+    let text = request.replace(/\bep\.search_term=[^&\n]*/g, "");
+    for (let i = 0; i < 4; i++) {
+      assert.doesNotMatch(text, /[\u0600-\u06ff]/, "Arabic text was sent");
+      assert.doesNotMatch(text, /ayah=|1:2|2:255|#page|[?&]q=|[?&]surah=|stream\.test/i, "a reference was sent");
+      assert.doesNotMatch(text, /[\u00d8-\u00db][\u0080-\u00bf]/, "Arabic text was sent in another encoding");
+      try { text = decodeURIComponent(text); } catch { break; }
+    }
+  }
+}
+/** Only events of the catalog, only with its values, only to the staging property. */
+export function assertCatalog(app) {
+  const extra = ["engagement_time_msec", "page_location", "page_title", "page_referrer", "debug_mode"];
+  for (const { id, name, page, params } of app.hits) {
+    assert.equal(id, ID);
+    assert.ok(new URL(page).pathname === "/analytics/frame.html" || page.startsWith(app.base + "/"), page);
+    if (REAL_TAG && !(name in EVENTS)) assert.ok(["session_start", "first_visit", "user_engagement"].includes(name), name);
+    else assert.ok(name in EVENTS, name);
+    for (const [key, value] of Object.entries(params)) {
+      if (extra.includes(key) || !(name in EVENTS)) continue;
+      const spec = { ...EVENTS[name], ...CONTEXT }[key];
+      assert.ok(spec, `${name}.${key}`);
+      if (spec.kind === "choice") assert.ok(spec.values.includes(value), value);
+      if (spec.kind === "label") assert.match(value, new RegExp(`^${spec.prefix}_\\d+$`));
+      if (spec.kind === "number") assert.ok(Number(value) <= spec.max, value);
+    }
+  }
+}

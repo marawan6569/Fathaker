@@ -42,10 +42,10 @@
     "events": ["radio_request station_id=4"]
   },
   {
-    "name": "pausing before any sound is no resumption later",
+    "name": "pausing before any sound gives the request up, and the next one waits from its own start",
     "steps": [[0, "update", 4, "loading"], [1000, "update", 4, "paused"], [5000, "update", 4, "loading"], [6000, "update", 4, "playing"], [7500, "close"]],
     "events": [
-      "radio_request station_id=4", "radio_play station_id=4 wait_time=3_10s",
+      "radio_request station_id=4", "radio_request station_id=4", "radio_play station_id=4 wait_time=1_3s",
       "radio_listen background_seconds=0 listen_end=page_closed listen_seconds=1 station_id=4"
     ]
   },
@@ -100,6 +100,43 @@
     "events": [
       "radio_request station_id=5", "radio_play station_id=5 wait_time=under_1s",
       "radio_listen background_seconds=10 listen_end=page_closed listen_seconds=15 station_id=5"
+    ]
+  },
+  {
+    "name": "a request from before the consent has neither a start nor a wait after it",
+    "steps": [[0, "update", 7, "loading"], [11500, "forget"], [11600, "update", 7, "playing"], [21600, "update", 7, "paused"], [22000, "update", 7, "loading"], [22100, "update", 7, "playing"], [22200, "close"]],
+    "events": ["radio_request station_id=7", "radio_listen background_seconds=0 listen_end=paused listen_seconds=10 station_id=7", "radio_resume station_id=7"]
+  },
+  {
+    "name": "a request from before the consent has no failure after it either, but the retry is a new one",
+    "steps": [[0, "update", 7, "loading"], [11500, "forget"], [12000, "update", 7, "error", "source"], [13000, "update", 7, "loading"], [13500, "update", 7, "playing"], [13600, "close"]],
+    "events": ["radio_request station_id=7", "radio_request station_id=7", "radio_play station_id=7 wait_time=under_1s"]
+  },
+  {
+    "name": "a cancelled request leaves no wait behind",
+    "steps": [[0, "update", 7, "loading"], [200, "update", 7, "paused"], [18000, "update", 7, "loading"], [18200, "update", 7, "playing"], [18300, "close"]],
+    "events": ["radio_request station_id=7", "radio_request station_id=7", "radio_play station_id=7 wait_time=under_1s"]
+  },
+  {
+    "name": "giving up on a station and choosing another",
+    "steps": [[0, "update", 7, "loading"], [5000, "update", 7, "paused"], [6000, "update", 8, "paused"], [6100, "update", 8, "loading"], [8000, "update", 8, "playing"], [8500, "close"]],
+    "events": ["radio_request station_id=7", "radio_request station_id=8", "radio_play station_id=8 wait_time=1_3s"]
+  },
+  {
+    "name": "a pause while the stream recovers is still the same listening",
+    "steps": [[0, "update", 7, "playing"], [5000, "update", 7, "loading"], [6000, "update", 7, "paused"], [9000, "update", 7, "loading"], [9500, "update", 7, "playing"], [11500, "close"]],
+    "events": [
+      "radio_request station_id=7", "radio_play station_id=7 wait_time=under_1s", "radio_listen background_seconds=0 listen_end=paused listen_seconds=5 station_id=7",
+      "radio_resume station_id=7", "radio_listen background_seconds=0 listen_end=page_closed listen_seconds=2 station_id=7"
+    ]
+  },
+  {
+    "name": "the first minute after a new consent is reported like any first minute",
+    "steps": [[0, "update", 7, "playing"], [60000, "tick"], [180000, "tick"], [420000, "tick"], [430000, "forget"], [490000, "tick"]],
+    "events": [
+      "radio_request station_id=7", "radio_play station_id=7 wait_time=under_1s",
+      "radio_listen background_seconds=0 listen_end=interval listen_seconds=60 station_id=7", "radio_listen background_seconds=0 listen_end=interval listen_seconds=120 station_id=7",
+      "radio_listen background_seconds=0 listen_end=interval listen_seconds=240 station_id=7", "radio_listen background_seconds=0 listen_end=interval listen_seconds=60 station_id=7"
     ]
   }
 ]

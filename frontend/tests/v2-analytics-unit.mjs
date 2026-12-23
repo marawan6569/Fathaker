@@ -1,27 +1,42 @@
 /**
- * Phase 6E.2: the event catalog, the listening meter, the build configuration and what a finished site may
+ * Phase 6E.2: the event catalog, what of a search may be reported, the stored choice, the meters, the build configuration and what a finished site may
  * contain. No browser and no network. The website itself is tested in v2-analytics-e2e.mjs.
  */
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { after, before, describe, test } from "node:test";
+import { after, afterEach, before, beforeEach, describe, test } from "node:test";
 import { runInNewContext } from "node:vm";
 import { analyticsConfig, PRODUCTION_ORIGINS, PRODUCTION_WEB_ID } from "../scripts/analytics-config.mjs";
 import { FRAME_PATHS, frameFiles } from "../scripts/analytics-frame.mjs";
+import { readCatalog, withCatalog } from "../scripts/android-catalog.mjs";
 import { verifyProductSite } from "../scripts/v2-product-site.mjs";
-import { EVENTS, lengthBucket, offlineBucket, resultsBucket, routeLabel, ROUTES, turnsBucket, waitBucket, wireParams } from "../src/lib/analytics/events.ts";
+import * as choice from "../src/lib/analytics/consent.ts";
+import { CONTEXT, EVENTS, offlineBucket, resultsBucket, routeLabel, ROUTES, turnsBucket, waitBucket, wireParams } from "../src/lib/analytics/events.ts";
 import { ListeningMeter } from "../src/lib/analytics/listening.ts";
-import { SEARCH_TERMS, searchTerm } from "../src/lib/analytics/search-terms.ts";
-import { normalizeUthmaniFolded as normalize } from "../src/lib/v2/search.ts";
+import { ReadingMeter } from "../src/lib/analytics/reading.ts";
+import { searchTerm } from "../src/lib/analytics/search-term.ts";
 import { assertBuilt, buildSite, cleanCheckout, packageAndroid, syntheticEnv } from "./support/disposable-build.mjs";
 import { createDisposableDir, removeDisposableDir } from "./support/disposable-dir.mjs";
 import { buildSyntheticRepo, makeEd25519Key, rejects } from "./support/synthetic-release.mjs";
 
 const read = (file) => fs.readFileSync(path.resolve(import.meta.dirname, file), "utf8");
 const SCENARIOS = JSON.parse(read("fixtures/listening.json"));
+const HERE = { route: "/verses/search/", app_mode: "browser" };
 const line = (name, params) => [name, ...Object.keys(params).sort().map((key) => `${key}=${params[key]}`)].join(" ");
+
+/** Compiles plain classes of the app together with a small program of `support/`, and runs it. */
+function java(program, classes, input) {
+  const dir = createDisposableDir("fathaker-java-");
+  try {
+    const main = path.resolve(import.meta.dirname, "../android/app/src/main/java/com/fathaker/app");
+    execFileSync("javac", ["-encoding", "UTF-8", "-d", dir, ...classes.map((name) => path.join(main, `${name}.java`)), path.resolve(import.meta.dirname, `support/${program}.java`)], { stdio: "pipe" });
+    return execFileSync("java", ["-Dfile.encoding=UTF-8", "-cp", dir, `com.fathaker.app.${program}`], { input, encoding: "utf8" });
+  } finally {
+    removeDisposableDir(dir);
+  }
+}
 
 describe("event catalog", () => {
   const entries = Object.entries(EVENTS);
@@ -42,38 +57,62 @@ describe("event catalog", () => {
       assert.ok(!reserved.includes(name), name);
       assert.ok(!["currency", "session_id", "user_id", "uid", "sid", "cid", "customer_id"].includes(name), name);
     }
-    for (const [, params] of entries) assert.ok(Object.keys(params).length <= 5);
+    for (const [, params] of entries) assert.ok(Object.keys({ ...params, ...CONTEXT }).length + 5 <= 25, "with what the page adds, a GA4 event holds 25");
     assert.ok(new Set(entries.flatMap(([, params]) => Object.keys(params))).size <= 35, "custom dimensions and metrics");
   });
 
-  test("a value is on a short list, a bounded number or the label of one, and never text", () => {
-    for (const [name, params] of entries) {
+  test("a value is on a short list, a bounded number or the label of one; only a search has text", () => {
+    for (const [name, params] of [...entries, ["*", CONTEXT]]) {
       for (const [key, spec] of Object.entries(params)) {
-        assert.ok(["choice", "number", "label"].includes(spec.kind), `${name}.${key}`);
+        assert.ok(["choice", "number", "label"].includes(spec.kind) || `${name}.${key}` === "search.search_term", `${name}.${key}`);
         for (const value of spec.values ?? []) assert.match(value, /^[a-z0-9_/]{1,40}$/, `${name}.${key}`);
       }
     }
     for (const label of Object.values(ROUTES)) assert.match(label, /^\/[a-z/]*$/);
   });
 
+  const good = { search_term: "الصبر", term_status: "sent", results: "0", match_mode: "contains", match_style: "default", search_scope: "text", search_step: "first" };
+  const { search_term, ...bare } = good;
+  /** [event, parameters, what is sent or null] for the website and for the app. */
+  const WIRE = [
+    ["search", good, good],
+    ["search", { ...bare, term_status: "withheld" }, { ...bare, term_status: "withheld" }],
+    ["search", bare, null],
+    ["search", { ...good, term_status: "withheld" }, null],
+    ...["someone@example.org", "example.org", "01001234567", "1 2 3 4 5", "a_b", "https://x", "س".repeat(101), "", 7].map((text) => ["search", { ...good, search_term: text }, null]),
+    ["search", { ...good, results: 0 }, null],
+    ["search", { ...good, page: "2" }, null],
+    ["no_such_event", {}, null],
+    ["constructor", {}, null],
+    ["*", {}, null],
+    ["page_view", {}, {}],
+    ["radio_open", { station_id: 30 }, { station_id: "station_30" }],
+    ["radio_open", { station_id: 2147483647 }, { station_id: "station_2147483647" }],
+    ...[-1, 1.5, 2147483648, null, "30"].map((id) => ["radio_open", { station_id: id }, null]),
+    ["search_result_open", { surah_id: 2, ayah_number: 286, selection: "first" }, { surah_id: "surah_002", ayah_number: "ayah_286", selection: "first" }],
+    ...[{ surah_id: 0 }, { surah_id: 115 }, { ayah_number: 287 }, { ayah_number: "2:255" }, { page: 42 }].map((bad) => ["search_result_open", { surah_id: 2, ayah_number: 1, selection: "first", ...bad }, null]),
+    ["radio_listen", { station_id: 1, listen_seconds: 3601, background_seconds: 0, listen_end: "paused" }, null],
+  ];
+
   test("anything else is dropped as a whole", () => {
-    const good = { match_mode: "contains", match_style: "default", search_scope: "text", results: "1", quran_term: "unlisted" };
-    assert.deepEqual(wireParams("quran_search", good), good);
-    for (const bad of [
-      { ...good, search_term: "الرحمن" }, { ...good, results: "الرحمن" }, { ...good, results: 0 }, { match_mode: "contains" }, { ...good, match_mode: ["contains"] },
-      { ...good, quran_term: "الرحمن" }, { ...good, quran_term: "ahmad" }, { ...good, quran_term: "a@example.org" }, { ...good, results: "0" },
-    ]) assert.equal(wireParams("quran_search", bad), null);
-    assert.equal(wireParams("no_such_event", {}), null);
-    assert.equal(wireParams("constructor", {}), null);
-    assert.deepEqual(wireParams("radio_open", { station_id: 30 }), { station_id: "station_30" });
-    for (const id of ["30", -1, 1.5, NaN, 2 ** 40, null, undefined]) assert.equal(wireParams("radio_open", { station_id: id }), null);
-    const opened = { surah_id: 2, ayah_number: 286, selection: "first" };
-    assert.deepEqual(wireParams("search_result_open", opened), { surah_id: "surah_002", ayah_number: "ayah_286", selection: "first" });
-    for (const bad of [{ surah_id: 0 }, { surah_id: 115 }, { ayah_number: 0 }, { ayah_number: 287 }, { ayah_number: "2:255" }, { page: 42 }]) {
-      assert.equal(wireParams("search_result_open", { ...opened, ...bad }), null);
+    for (const [name, params, sent] of WIRE) {
+      assert.deepEqual(wireParams(name, params, HERE), sent && { ...sent, ...HERE }, `${name} ${JSON.stringify(params)}`);
     }
-    assert.equal(wireParams("quran_search_empty", { match_mode: "contains", query_length: "6_15", quran_term: "unlisted" }), null, "a failed search says no more");
-    assert.equal(wireParams("radio_listen", { station_id: 1, listen_seconds: 3601, background_seconds: 0, listen_end: "paused" }), null);
+    assert.equal(wireParams("page_view", {}, { ...HERE, route: "/verses/search/?q=x" }), null);
+    assert.equal(wireParams("page_view", {}, { app_mode: "browser" }), null);
+  });
+
+  test("the Android app holds the same list and checks it in the same way", () => {
+    assert.equal(readCatalog(), withCatalog(readCatalog()), "run node scripts/android-catalog.mjs");
+    assert.equal(+/CONSENT_CONTRACT = (\d+)/.exec(read("../android/app/src/main/java/com/fathaker/app/Analytics.java"))[1], choice.CONSENT_CONTRACT);
+    const cases = WIRE.filter(([, params]) => Object.values(params).every((value) => value !== null && value !== 1.5));
+    const lines = cases.map(([name, params]) => [name, ...Object.entries({ ...params, ...HERE }).flatMap(([key, value]) => [key, (typeof value === "number" ? "#" : "") + value])].join("\t"));
+    const seen = java("CatalogCases", ["AnalyticsCatalog"], lines.join("\n")).split("\n").slice(0, -1);
+    assert.deepEqual(seen, cases.map(([, , sent]) => (sent ? line("sent", { ...sent, ...HERE }) : "null")));
+    // What the page has already labelled passes as it is, and only in that form.
+    const labels = [["station_30", true], ["station_030", false], ["surah_30", false], ["station_2147483648", false]];
+    const again = java("CatalogCases", ["AnalyticsCatalog"], labels.map(([label]) => `radio_open\tstation_id\t${label}\troute\t/\tapp_mode\tandroid`).join("\n"));
+    assert.deepEqual(again.split("\n").slice(0, -1).map((text) => text !== "null"), labels.map(([, ok]) => ok));
   });
 
   test("addresses become fixed names", () => {
@@ -88,8 +127,7 @@ describe("event catalog", () => {
     assert.deepEqual([999, 1000, 2999, 3000, 9999, 10000].map(waitBucket), ["under_1s", "1_3s", "1_3s", "3_10s", "3_10s", "over_10s"]);
     assert.deepEqual([59_999, 60_000, 3_600_000].map(offlineBucket), ["under_1m", "1_10m", "over_60m"]);
     assert.deepEqual([0, 1, 2, 5, 6, 20, 21].map(turnsBucket), ["0", "1", "2_5", "2_5", "6_20", "6_20", "over_20"]);
-    assert.deepEqual([1, 2, 10, 11, 50, 51, 200, 201].map(resultsBucket), ["1", "2_10", "2_10", "11_50", "11_50", "51_200", "51_200", "over_200"]);
-    assert.deepEqual([0, 1, 5, 6, 15, 16, 40, 41].map(lengthBucket), ["0", "1_5", "1_5", "6_15", "6_15", "16_40", "16_40", "over_40"]);
+    assert.deepEqual([0, 1, 2, 10, 11, 50, 51, 200, 201].map(resultsBucket), ["0", "1", "2_10", "2_10", "11_50", "11_50", "51_200", "51_200", "over_200"]);
   });
 
   test("the documentation describes exactly these events and values", () => {
@@ -100,55 +138,159 @@ describe("event catalog", () => {
       const cell = row.split("|")[1];
       const documented = [...cell.matchAll(/`([a-z_]+)`(?:: ([^;]+))?/g)].map(([, key, values]) => [key, values?.trim()]);
       const expected = Object.entries(EVENTS[name]).map(([key, spec]) => [key,
-        spec.kind === "label" ? undefined : spec.kind === "number" ? `0–${spec.max}` : key === "route" ? "a fixed page name" : key === "quran_term" ? "a name of the list in §6, unlisted, no_text" : spec.values.join(", ")]);
+        spec.kind === "label" || spec.kind === "term" ? undefined : spec.kind === "number" ? `0–${spec.max}` : spec.values.join(", ")]);
       assert.deepEqual(documented, expected, name);
     }
-    const terms = [...doc.matchAll(/^\| `([a-z_]+)` \| ([\u0600-\u06ff ،]+) \|$/gm)].map(([, name, forms]) => [name, forms.split("، ")]);
-    assert.deepEqual(Object.fromEntries(terms), SEARCH_TERMS, "the list of search terms");
     const blueprint = read("../../docs/v2/phase6e2-ga4-blueprint.md");
-    const kinds = (wanted) => [...new Set(entries.flatMap(([, params]) => Object.entries(params)).filter(([key, spec]) => key !== "route" && (spec.kind === "number") === wanted).map(([key]) => key))].sort();
+    const kinds = (wanted) => [...new Set([...entries.map(([, params]) => params), CONTEXT].flatMap(Object.entries).filter(([key, spec]) => key !== "search_term" && (spec.kind === "number") === wanted).map(([key]) => key))].sort();
     const listed = (heading) => [...blueprint.split(heading)[1].split("\n## ")[0].matchAll(/^\| `([a-z_]+)` \|/gm)].map(([, key]) => key).sort();
     assert.deepEqual(listed("## B. "), kinds(false), "custom dimensions");
     assert.deepEqual(listed("## C. "), kinds(true), "custom metrics");
   });
 });
 
-describe("search terms", () => {
-  const term = (typed) => searchTerm(typed, normalize);
+describe("the text of a search", () => {
+  const status = (typed, found = 0) => searchTerm(typed, found).term_status;
 
-  test("a listed search is known in every spelling of the search, and only as a whole", () => {
-    for (const typed of ["الصبر", " الصَّبْرِ ", "الصـــبر"]) assert.equal(term(typed), "patience", typed);
-    for (const typed of ["قرآن", "قران", "القُرْءَان".replace("ءَا", "آ")]) assert.equal(term(typed), "quran", typed);
-    for (const typed of ["إن الله مع الصابرين", "ان  الله مع الصابرين", "إِنَّ ٱللَّهَ مَعَ ٱلصَّابِرِينَ"]) assert.equal(term(typed), "phrase_with_the_patient", typed);
-    assert.equal(term("صلاه"), "prayer");
-    assert.equal(term("ٱلْهُدَىٰ"), "guidance");
-    for (const typed of ["", "   "]) assert.equal(term(typed), "no_text");
-  });
-
-  test("everything else is unlisted, above all names and personal details", () => {
+  test("ordinary searches are reported, found or not, listed nowhere", () => {
     for (const typed of [
-      "محمد", "مريم", "يوسف", "إبراهيم", "نور", "هدى", "إيمان", "آية", "رحمة", "رمضان", "دعاء", "الصبر محمد", "الصبر 01001234567",
-      "أحمد محمد علي", "01001234567", "٠١٠٠١٢٣٤٥٦٧", "someone@example.org", "https://example.org/?q=الصبر", "patience", "unlisted ", "constructor", "__proto__",
-      "طلاق", "مرض", "الموت", "ص", "الصب",
-    ]) assert.equal(term(typed), "unlisted", typed);
+      "الرحمن", "محمد", "موسى", "عيسى", "إبراهيم", "رزق", "نور", "هدى", "إيمان", "الصبر", "الطلاق", "الشفاء", "الموت", "الرحمة", "أحمد", "زينب", "سارة", "ali",
+      "آيات الصبر", "دعاء إبراهيم", "قصة موسى والخضر", "اللهم صل على محمد", "على كل شي قدير", "حسن الظن بالله", "جمال يوسف", "عيسى بن مريم", "أبو لهب", "إنا اعطيناك",
+      "الصبــر  والصلاه", "الرحمان الرحيم", "2:255", "البقرة ٢٥٥", "ayat al kursi", "الرحمن rahman", "آية الكرسي؟", "واحد", "امي",
+    ]) assert.equal(status(typed), "sent", typed);
   });
 
-  test("names of the list are few, short and distinct, and no text stands for two", () => {
-    const names = Object.keys(SEARCH_TERMS);
-    assert.ok(names.length <= 100);
-    for (const name of names) assert.match(name, /^[a-z][a-z_]{0,39}$/);
-    const forms = Object.values(SEARCH_TERMS).flat().map(normalize);
-    assert.equal(new Set(forms).size, forms.length);
+  test("it keeps its spelling and loses only marks, invisible signs, spare spaces and capitals", () => {
+    const text = (typed) => searchTerm(typed, 1).search_term;
+    assert.equal(text("ٱلرَّحْمَـٰنِ"), "الرحمن");
+    assert.equal(text("  الصَّلَوٰةَ   \u200fوَالزكاه "), "الصلوة والزكاه");
+    assert.equal(text("شَىْءٍ"), "شىء");
+    assert.equal(text("سورة ٢"), "سورة 2");
+    assert.equal(text("Rahman"), "rahman");
+    assert.notEqual(text("الرحمة"), text("الرحمه"));
   });
 
-  test("every listed text stands in the verified Quran text", { skip: !process.env.P5_PUBLISHED_REPO && "needs the private release" }, () => {
-    const packs = path.join(process.env.P5_PUBLISHED_REPO, "packs");
-    const pack = JSON.parse(fs.readFileSync(path.join(packs, fs.readdirSync(packs).find((f) => /^quran-search\.\w+\.json$/.test(f))), "utf8"));
-    const verses = [...pack.legacyCompat.plain, ...pack.uthmaniNoTashkeel].map(normalize);
-    assert.equal(verses.length, 2 * 6236);
-    for (const [name, forms] of Object.entries(SEARCH_TERMS)) {
-      for (const form of forms) assert.ok(verses.some((verse) => verse.includes(normalize(form))), `${name}: ${form}`);
+  test("contact details, codes, links and numbers are held back in every disguise, whatever was found", () => {
+    for (const typed of [
+      "sara@example.org", "sara＠example．org", "s a r a @ x", "@sara", "https://example.org/x", "www.example.org", "example.org", "example。org/x?q=1", "a/b", "C:\\x",
+      "01001234567", "٠١٠٠١٢٣٤٥٦٧", "۰۱۰۰۱۲۳۴۵۶۷", "010 0123 4567", "0.1.0.0.1", "0\u200b1\u200b0\u200b0\u200b1", "+20 100", "１２３４", "1990", "صفر واحد صفر صفر واحد اثنين",
+      "%D8%A7%D9%84", "%2540", "&#1575;", "abc123", "aGVsbG8gd29ybGQ", "eyJhbGciOi", "token=abc", "sk_live_x", "الصبر SECRET610", "a1b2", "xkcdqwertyuiopasdfghjkl", "{x}", "<b>",
+    ]) for (const found of [0, 3]) assert.equal(status(typed, found), "withheld", `${typed} ${found}`);
+  });
+
+  test("full names and personal stories are held back if the Quran does not have the words", () => {
+    for (const typed of [
+      "أحمد محمد علي", "سارة أحمد", "محمد علي", "محمد إبراهيم", "عبد الله محمد", "عبدالرحمن السيد", "خالد الفقي", "أبو محمد", "فلان بن فلان", "Jane Doe", "ahmed samir",
+      "اسمي منى", "اسمي منى وأسكن في القاهرة", "زوجي مريض ماذا أفعل", "رقم تليفوني", "كلمة السر الباسورد", "my password", "sara gmail com",
+      "كلمة طويلة جدا فيها أكثر من ثمانية كلمات بدون أي نتيجة",
+    ]) {
+      assert.equal(status(typed), "withheld", typed);
+      assert.deepEqual(Object.keys(searchTerm(typed, 0)), ["term_status"], "and nothing of it is kept");
     }
+    assert.equal(status("عيسى ابن مريم", 5), "sent");
+    assert.equal(status("إن الذين آمنوا وعملوا الصالحات وأقاموا الصلاة وآتوا الزكاة لهم أجرهم", 1), "sent");
+  });
+
+  test("no text, marks alone and too much text have their own answer, and nothing is cut", () => {
+    assert.deepEqual([status(""), status("  "), status("\u064b\u0650"), status("؟"), status("س".repeat(100), 1), status("ا".repeat(101), 1)], ["no_text", "no_text", "withheld", "sent", "withheld", "too_long"]);
+    const long = Array(20).fill("كلمة").join(" ");
+    assert.equal(long.length, 99);
+    assert.equal(searchTerm(long, 1).search_term, long);
+    assert.equal(status(long + " ثم", 1), "too_long");
+  });
+});
+
+describe("the stored choice", () => {
+  /** A browser of which any part can be broken. */
+  let broken, kept, cookie;
+  beforeEach(() => {
+    [broken, kept, cookie] = [new Set(), new Map(), ""];
+    const part = (name, work) => (...args) => {
+      if (broken.has(name)) throw new DOMException("no", "QuotaExceededError");
+      return work(...args);
+    };
+    globalThis.localStorage = {
+      getItem: part("get", (key) => kept.get(key) ?? null),
+      setItem: part("set", (key, value) => void kept.set(key, value)),
+      removeItem: part("remove", (key) => void kept.delete(key)),
+    };
+    globalThis.location = { protocol: "https:" };
+    globalThis.document = {
+      get cookie() { return cookie; },
+      set cookie(text) { if (!broken.has("cookie")) cookie = text.includes("max-age=0") ? "" : text.split(";")[0]; },
+    };
+  });
+  afterEach(() => { for (const name of ["localStorage", "location", "document"]) delete globalThis[name]; });
+
+  test("a grant counts only if it can be read back", () => {
+    assert.equal(choice.readConsent(), null);
+    assert.equal(choice.saveGrant(), true);
+    assert.equal(choice.readConsent(), "granted");
+    kept.clear();
+    broken.add("set");
+    assert.equal(choice.saveGrant(), false);
+    assert.equal(choice.readConsent(), null);
+    broken.add("get");
+    assert.deepEqual([choice.saveGrant(), choice.readConsent()], [false, "unreadable"]);
+  });
+
+  test("a refusal replaces the grant, or removes it, or outranks it", () => {
+    for (const [faults, now, next] of [
+      [[], "denied", "denied"], [["set"], null, null], [["set", "remove"], "denied", "denied"], [["set", "remove", "get"], "denied", "denied"], [["get"], "denied", "denied"],
+    ]) {
+      broken.clear(); kept.clear(); cookie = "";
+      choice.saveGrant();
+      for (const fault of faults) broken.add(fault);
+      assert.equal(choice.saveDenial(), true, faults.join());
+      assert.equal(choice.readConsent(), now, faults.join());
+      broken.clear(); // the next start, with a storage that works again
+      assert.equal(choice.readConsent(), next, faults.join());
+      assert.equal(choice.saveGrant(), true, "and it can be allowed again");
+      assert.equal(choice.readConsent(), "granted");
+      assert.equal(cookie, "");
+    }
+  });
+
+  test("a refusal that nothing can hold is not called stored", () => {
+    choice.saveGrant();
+    for (const fault of ["set", "remove", "cookie"]) broken.add(fault);
+    assert.equal(choice.saveDenial(), false);
+  });
+
+  test("answers to earlier questions are removed and never read", () => {
+    for (const key of ["fathaker-analytics-consent", "fathaker-analytics-consent-2"]) kept.set(key, "granted");
+    assert.equal(choice.readConsent(), null);
+    choice.forgetObsoleteAnswers();
+    assert.equal(kept.size, 0);
+  });
+});
+
+describe("reading time", () => {
+  const MINUTE = 60_000;
+  const read = (...steps) => {
+    const seen = [];
+    const meter = new ReadingMeter((reading) => {
+      assert.ok(wireParams("mushaf_reading", reading, HERE));
+      seen.push([reading.reading_seconds, reading.page_turns, reading.reading_mode]);
+    }, "printed");
+    for (const [at, call, ...args] of steps) meter[call](...args, at);
+    return seen;
+  };
+  for (const [name, steps, wanted] of [
+    ["two short looks are no reading", [[0, "touch"], [3000, "end"], [10_000, "touch"], [13_000, "end"]], []],
+    ["a short look is not added to the next stretch", [[0, "touch"], [4000, "turn"], [4900, "end"], [10_000, "touch"], [15_000, "end"]], [[5, "0", "printed"]]],
+    ["each stretch is reported by itself", [[0, "touch"], [6000, "end"], [9000, "touch"], [9500, "turn"], [16_000, "end"]], [[6, "0", "printed"], [7, "1", "printed"]]],
+    ["a change of the mode divides", [[0, "touch"], [8000, "changeMode", "flexible"], [11_000, "changeMode", "printed"], [17_000, "end"]], [[8, "0", "printed"], [6, "0", "printed"]]],
+    ["five minutes after the last touch it ends", [[0, "touch"], [MINUTE, "touch"], [3 * MINUTE, "tick"], [7 * MINUTE, "tick"], [20 * MINUTE, "end"]], [[360, "0", "printed"]]],
+    ["after a rest a new one begins", [[0, "touch"], [60 * MINUTE, "turn"], [60 * MINUTE + 5000, "end"]], [[300, "0", "printed"], [5, "1", "printed"]]],
+    ["what was before the consent is left out", [[0, "touch"], [9000, "turn"], [10_000, "forget"], [14_000, "end"], [20_000, "touch"], [30_000, "forget"], [36_000, "end"]], [[6, "0", "printed"]]],
+    ["nothing is reported twice", [[0, "touch"], [6000, "end"], [6000, "end"], [400_000, "tick"], [900_000, "end"]], [[6, "0", "printed"]]],
+    ["a hidden page does not begin to read by a new consent", [[0, "touch"], [1000, "end"], [2000, "forget"], [90_000, "end"]], []],
+  ]) test(name, () => assert.deepEqual(read(...steps), wanted));
+
+  test("four hours are the most", () => {
+    const steps = Array.from({ length: 300 }, (_, i) => [i * MINUTE, "touch"]);
+    assert.deepEqual(read(...steps, [300 * MINUTE, "end"]), [[14_400, "0", "printed"]]);
   });
 });
 
@@ -157,7 +299,7 @@ describe("listening time", () => {
     test(name, () => {
       const seen = [];
       const meter = new ListeningMeter((event, params) => {
-        assert.ok(wireParams(event, params), `${event} is in the catalog`);
+        assert.ok(wireParams(event, params, HERE), `${event} is in the catalog`);
         seen.push(line(event, params));
       });
       for (const [at, call, station, phase, error] of steps) {
@@ -169,16 +311,9 @@ describe("listening time", () => {
   }
 
   test("the meter of the Android app gives the same answers", () => {
-    const dir = createDisposableDir("fathaker-meter-");
-    try {
-      const main = path.resolve(import.meta.dirname, "../android/app/src");
-      execFileSync("javac", ["-d", dir, path.join(main, "main/java/com/fathaker/app/ListeningMeter.java"), path.resolve(import.meta.dirname, "support/ListeningScenarios.java")], { stdio: "pipe" });
-      const input = SCENARIOS.map(({ steps }) => steps.map((step) => step.map((part) => part ?? "-").join("\t")).join("\n")).join("\n\n");
-      const output = execFileSync("java", ["-cp", dir, "com.fathaker.app.ListeningScenarios"], { input, encoding: "utf8" });
-      assert.deepEqual(output.split("=\n").slice(0, -1).map((part) => part.trim().split("\n").filter(Boolean)), SCENARIOS.map(({ events }) => events));
-    } finally {
-      removeDisposableDir(dir);
-    }
+    const input = SCENARIOS.map(({ steps }) => steps.map((step) => step.map((part) => part ?? "-").join("\t")).join("\n")).join("\n\n");
+    const output = java("ListeningScenarios", ["ListeningMeter"], input);
+    assert.deepEqual(output.split("=\n").slice(0, -1).map((part) => part.trim().split("\n").filter(Boolean)), SCENARIOS.map(({ events }) => events));
   });
 
   test("audio that stands still is not heard, whatever the clock says", () => {
@@ -199,9 +334,9 @@ describe("build configuration", () => {
     assert.equal(analyticsConfig({}, "production"), null);
     assert.equal(analyticsConfig({ FATHAKER_ANALYTICS: "off" }, "private_development"), null);
     assert.deepEqual(analyticsConfig({ FATHAKER_ANALYTICS: "debug" }, "private_development"), { environment: "debug" });
-    assert.deepEqual(analyticsConfig(staging, "production"), { environment: "staging", target: "web", id: "G-STAGING01", origins: ["https://staging.example.org"] });
+    assert.deepEqual(analyticsConfig(staging, "production"), { environment: "staging", target: "web", id: "G-STAGING01", origins: ["https://staging.example.org"], cookies: { prefix: "fathaker_staging", domain: "none" } });
     const live = { FATHAKER_ANALYTICS: "production", FATHAKER_ANALYTICS_TARGET: "web" };
-    assert.deepEqual(analyticsConfig(live, "production"), { environment: "production", target: "web", id: "G-6NHQ4PT7XH", origins: PRODUCTION_ORIGINS });
+    assert.deepEqual(analyticsConfig(live, "production"), { environment: "production", target: "web", id: "G-6NHQ4PT7XH", origins: PRODUCTION_ORIGINS, cookies: { prefix: "", domain: "fathaker.com" } });
     assert.deepEqual(analyticsConfig({ ...live, FATHAKER_ANALYTICS_TARGET: "android" }, "production"), { environment: "production", target: "android" });
   });
 
@@ -220,7 +355,7 @@ describe("build configuration", () => {
       [{ ...staging, FATHAKER_ANALYTICS_ORIGIN: "https://*" }, "production", /exact https origin/],
       [{ ...staging, FATHAKER_ANALYTICS_ORIGIN: "https://staging.example.org/" }, "production", /exact https origin/],
       [{ ...staging, FATHAKER_ANALYTICS_ORIGIN: "http://127.0.0.1:4200" }, "production", /exact https origin/],
-      [{ ...staging, FATHAKER_ANALYTICS_ORIGIN: "https://fathaker.com" }, "production", /live website/],
+      ...["https://fathaker.com", "https://staging.fathaker.com"].map((origin) => [{ ...staging, FATHAKER_ANALYTICS_ORIGIN: origin }, "production", /live website/]),
       [{ FATHAKER_ANALYTICS: "production", FATHAKER_ANALYTICS_TARGET: "web" }, "private_development", /private development build/],
       [{ FATHAKER_ANALYTICS: "production", FATHAKER_ANALYTICS_TARGET: "web", FATHAKER_ANALYTICS_ID: "G-STAGING01" }, "production", /live property is/],
       [{ FATHAKER_ANALYTICS: "production", FATHAKER_ANALYTICS_TARGET: "web", FATHAKER_ANALYTICS_ORIGIN: "https://x.org" }, "production", /no meaning/],
