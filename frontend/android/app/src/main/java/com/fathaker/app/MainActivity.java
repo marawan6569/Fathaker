@@ -182,6 +182,16 @@ public class MainActivity extends BridgeActivity {
         });
     }
 
+    @Override public void onStart() {
+        super.onStart();
+        Analytics.setVisible(true);
+    }
+
+    @Override public void onStop() {
+        Analytics.setVisible(false);
+        super.onStop();
+    }
+
     @Override public void onResume() {
         super.onResume();
         applySystemBars(darkBars);

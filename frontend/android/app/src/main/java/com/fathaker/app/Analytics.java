@@ -26,6 +26,9 @@ final class Analytics {
     private static Sink sink;
     /** The playback service, while it runs. */
     static Runnable onGranted;
+    static Runnable onVisibility;
+    /** Whether the activity is on the screen. The playback service can run without it. */
+    private static boolean visible;
 
     private Analytics() {}
 
@@ -41,6 +44,13 @@ final class Analytics {
             if (granted || before || sink != null) sink(context).setEnabled(granted);
             if (granted && !before && onGranted != null) onGranted.run();
         }));
+    }
+
+    static boolean visible() { return visible; }
+
+    static void setVisible(boolean now) {
+        visible = now;
+        if (onVisibility != null) safely(onVisibility);
     }
 
     static void log(Context context, String name, Map<String, ?> params) {

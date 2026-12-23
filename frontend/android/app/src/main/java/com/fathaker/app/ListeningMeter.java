@@ -22,6 +22,8 @@ final class ListeningMeter {
     private long requestedAt;
     private long playingSince = -1;
     private long heardMs;
+    private boolean hidden;
+    private long hiddenMs;
     private long interval = FIRST_INTERVAL_MS;
 
     ListeningMeter(Emit emit) { this.emit = emit; }
@@ -34,7 +36,7 @@ final class ListeningMeter {
             station = selected;
             status = Status.FAILED;
             playingSince = -1;
-            heardMs = 0;
+            heardMs = hiddenMs = 0;
             interval = FIRST_INTERVAL_MS;
         }
         if (station == null) return;
@@ -65,6 +67,17 @@ final class ListeningMeter {
         interval = Math.min(2 * interval, LONGEST_INTERVAL_MS);
     }
 
+    /** The app is no longer on the screen: another app, or the screen is off. */
+    void hide(long now) {
+        settle(now);
+        hidden = true;
+    }
+
+    void show(long now) {
+        settle(now);
+        hidden = false;
+    }
+
     void close(long now) {
         settle(now);
         report("page_closed");
@@ -73,22 +86,27 @@ final class ListeningMeter {
     /** Consent was just given: nothing from before may be reported. */
     void forget(long now) {
         settle(now);
-        heardMs = 0;
+        heardMs = hiddenMs = 0;
     }
 
     private void settle(long now) {
         if (playingSince < 0) return;
-        heardMs += Math.max(0, now - playingSince);
+        long ms = Math.max(0, now - playingSince);
+        heardMs += ms;
+        if (hidden) hiddenMs += ms;
         playingSince = now;
     }
 
     private void report(String end) {
         int seconds = (int) Math.min(3600, heardMs / 1000);
         if (station == null || seconds < 1) return;
+        int background = (int) Math.min(seconds, hiddenMs / 1000);
         heardMs -= seconds * 1000L;
+        hiddenMs -= background * 1000L;
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("station_id", station);
         params.put("listen_seconds", seconds);
+        params.put("background_seconds", background);
         params.put("listen_end", end);
         emit.event("radio_listen", params);
     }

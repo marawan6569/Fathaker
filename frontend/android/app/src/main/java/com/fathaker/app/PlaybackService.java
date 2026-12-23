@@ -58,6 +58,11 @@ public class PlaybackService extends MediaSessionService {
     private void measure(ExoPlayer player) {
         meter = new ListeningMeter((name, params) -> Analytics.log(this, name, params));
         Analytics.onGranted = () -> meter.forget(SystemClock.elapsedRealtime());
+        Analytics.onVisibility = () -> {
+            if (Analytics.visible()) meter.show(SystemClock.elapsedRealtime());
+            else meter.hide(SystemClock.elapsedRealtime());
+        };
+        Analytics.onVisibility.run();
         player.addListener(new Player.Listener() {
             @Override public void onEvents(Player p, Player.Events events) {
                 MediaItem item = p.getCurrentMediaItem();
@@ -138,7 +143,7 @@ public class PlaybackService extends MediaSessionService {
         }
         main.removeCallbacksAndMessages(null);
         if (meter != null) {
-            Analytics.onGranted = null;
+            Analytics.onGranted = Analytics.onVisibility = null;
             meter.close(SystemClock.elapsedRealtime());
         }
         if (session != null) {

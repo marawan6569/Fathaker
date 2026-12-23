@@ -42,10 +42,10 @@ final class FirebaseSink implements Analytics.Sink {
         }
         if ("page_view".equals(name)) {
             // What a page is on the website, a screen is in an app.
-            Bundle screen = new Bundle();
-            screen.putString(FirebaseAnalytics.Param.SCREEN_NAME, bundle.getString("route"));
-            screen.putString(FirebaseAnalytics.Param.SCREEN_CLASS, "MainActivity");
-            firebase.logEvent(FirebaseAnalytics.Event.SCREEN_VIEW, screen);
+            bundle.putString(FirebaseAnalytics.Param.SCREEN_NAME, bundle.getString("route"));
+            bundle.putString(FirebaseAnalytics.Param.SCREEN_CLASS, "MainActivity");
+            bundle.remove("route");
+            firebase.logEvent(FirebaseAnalytics.Event.SCREEN_VIEW, bundle);
         } else {
             firebase.logEvent(name, bundle);
         }
