@@ -234,7 +234,7 @@ describe("website analytics", { concurrency: 6 }, () => {
     const app = await visit(t, "staging", { at: "/verses/search/?q=" + encodeURIComponent("كلمة") + "&mode=prefix#page=1&ayah=1:2" });
     await app.page.locator(".ds-result-open").first().waitFor();
     await app.page.getByTestId("analytics-notice").getByRole("button", { name: "أوافق", exact: true }).click();
-    await wait(1000);
+    await wait(3500); // longer than the app takes to report its start, which lies before the choice
     assert.deepEqual(app.names(), [], "nothing from before the choice is sent afterwards");
     await app.go("/radio/");
     await hit(app, "page_view");

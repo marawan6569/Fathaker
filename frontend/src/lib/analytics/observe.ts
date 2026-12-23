@@ -7,7 +7,7 @@ import { v2InstallState } from "../v2/runtime";
 import type { InstallerSnapshot } from "../v2/installer";
 import { offlineBucket, turnsBucket, waitBucket, type EventParams } from "./events.ts";
 import { ListeningMeter, TICK_MS, type ListeningState } from "./listening.ts";
-import { startAnalytics, track, whenGranted } from ".";
+import { consent, startAnalytics, track, whenGranted } from ".";
 
 function listeningState(s: PlayerState): ListeningState {
   const id = /^radio-(\d+)$/.exec(s.key)?.[1];
@@ -92,25 +92,29 @@ function observeConnection(): () => void {
   };
 }
 
-function observeStartup(startedIn: number): () => void {
+function observeInstall(): () => void {
   const installed = () => track("pwa_install", {});
   window.addEventListener("appinstalled", installed);
-  track("app_ready", {
-    startup_time: waitBucket(startedIn),
-    network: navigator.onLine ? "online" : "offline",
-    library: get(v2InstallState).readyOffline ? "ready" : "not_ready",
-  });
   return () => window.removeEventListener("appinstalled", installed);
+}
+
+/** Only after a start that the visitor had already agreed to: the start itself lies before a new answer. */
+function observeStartup(): () => void {
+  if (get(consent) !== "granted") return () => {};
+  const startup_time = waitBucket(performance.now());
+  // The library is looked at first, or it would always be reported as missing.
+  const timer = setTimeout(() => {
+    const library = get(v2InstallState).readyOffline ? "ready" : "not_ready";
+    track("app_ready", { startup_time, network: navigator.onLine ? "online" : "offline", library });
+  }, 3_000);
+  return () => clearTimeout(timer);
 }
 
 /** True if this build has analytics here. */
 export function observeApp(): { available: boolean; stop: () => void } {
   if (!startAnalytics()) return { available: false, stop: () => {} };
-  const startedIn = performance.now();
-  const stop = [observeRadio(), observeLibrary(), observeConnection()];
-  // The library is looked at first, or it would always be reported as missing.
-  const timer = setTimeout(() => stop.push(observeStartup(startedIn)), 3_000);
-  return { available: true, stop: () => (clearTimeout(timer), stop.forEach((run) => run())) };
+  const stop = [observeRadio(), observeLibrary(), observeConnection(), observeInstall(), observeStartup()];
+  return { available: true, stop: () => stop.forEach((run) => run()) };
 }
 
 const IDLE_MS = 5 * 60_000;

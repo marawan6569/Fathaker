@@ -32,7 +32,7 @@ All events need consent. "Class" is **U** for general use, **S** for use of a st
 | Event | When | Parameters | Once per | Class | Use in GA4 |
 |---|---|---|---|---|---|
 | `page_view` | A page was opened. On Android sent as `screen_view` | `route`: a fixed page name | change of page; not for `?…` or `#…` | U | Standard page and screen reports |
-| `app_ready` | 3 seconds after the start | `startup_time`: under_1s, 1_3s, 3_10s, over_10s; `network`: online, offline; `library`: ready, not_ready | start of the app | D | Share of slow and offline starts |
+| `app_ready` | 3 seconds after a start, if the visitor had agreed before it | `startup_time`: under_1s, 1_3s, 3_10s, over_10s; `network`: online, offline; `library`: ready, not_ready | start of the app | D | Share of slow and offline starts |
 | `pwa_install` | The browser reports the installation | none | installation | U | Installations of the web app |
 | `connection_restored` | The connection returned | `offline_time`: under_1m, 1_10m, 10_60m, over_60m | interruption | D | How long people are offline |
 | `radio_open` | A station page was opened | `station_id` | opening, like the public view counter | S | Interest in stations |
