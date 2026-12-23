@@ -24,6 +24,7 @@ from unittest import mock
 import dj_database_url
 import yaml
 from django.conf import settings
+from django.db import ConnectionHandler
 from django.test import SimpleTestCase, TestCase
 from django.test.runner import DiscoverRunner
 
@@ -134,15 +135,13 @@ class DisposableTargetGateTests(SimpleTestCase):
         self.assertEqual(
             settings.TEST_RUNNER, "fathaker.disposable_test_runner.DisposableDatabaseTestRunner"
         )
-        target = {
-            "ENGINE": "django.db.backends.postgresql", "NAME": "db", "USER": "tester",
-            "HOST": "127.0.0.1", "PORT": "55432",
-        }
-        postgres = mock.Mock(vendor="postgresql", settings_dict=target)
-        sqlite = mock.Mock(
-            vendor="sqlite", settings_dict={"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}
-        )
-        connections = {"default": sqlite, "pg": postgres}
+        connections = ConnectionHandler({
+            "default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"},
+            "pg": {
+                "ENGINE": "django.db.backends.postgresql", "NAME": "db", "USER": "tester",
+                "HOST": "127.0.0.1", "PORT": "55432",
+            },
+        })
         declared = {DISPOSABLE_PG_TARGET_ENV: "127.0.0.1:55432"}
         for aliases, env, code in (
             ({"default"}, {}, None),

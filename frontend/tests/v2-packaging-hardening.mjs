@@ -252,7 +252,7 @@ test("H6: real build-v2-product.mjs atomic staging, stale cleanup, rollback pres
       FATHAKER_SYNTHETIC_TEST_TRUST_ROOTS_JSON: JSON.stringify(fxGood.trustRoots),
     };
 
-    // 1. Failing build targeting brand-new outDir emits 0 files and 0 leftover .stage-* dirs
+    // 1. Failing build targeting brand-new outDir emits 0 files and no .build-* directory
     const failNew = spawnSync(
       process.execPath,
       [BUILD_SCRIPT, outDir, fxBad.repoDir, "", "production", fxBad.channelRel],
@@ -264,7 +264,7 @@ test("H6: real build-v2-product.mjs atomic staging, stale cleanup, rollback pres
     assert.notEqual(failNew.status, 0);
     assert.match(failNew.stderr, /ineligible pack 'sentinel-optional'[^]*code: 'PRIVATE_MANIFEST_REJECTED'/);
     assert.equal(fs.existsSync(outDir), false, "Failed build must not create outDir");
-    assert.deepEqual(fs.readdirSync(tmp).filter((n) => n.includes(".stage-")), []);
+    assert.deepEqual(fs.readdirSync(tmp).filter((n) => n.includes(".build-")), []);
 
     // 2. Authorized synthetic production-like build via channel pointer succeeds cleanly
     const okOut = execFileSync(
@@ -278,14 +278,12 @@ test("H6: real build-v2-product.mjs atomic staging, stale cleanup, rollback pres
     assert.equal(fs.existsSync(path.join(outDir, "content-v2", fxGood.channelRel)), true);
     assert.equal(fs.existsSync(path.join(outDir, "sw.js")), true);
 
-    // 3. Inject stale marker file -> valid rebuild removes stale marker atomically
-    fs.writeFileSync(path.join(outDir, "stale-old-artifact.txt"), "stale");
-    execFileSync(
-      process.execPath,
-      [BUILD_SCRIPT, outDir, fxGood.repoDir, "", "production", fxGood.channelRel],
-      { encoding: "utf8", env: synthEnv },
-    );
-    assert.equal(fs.existsSync(path.join(outDir, "stale-old-artifact.txt")), false);
+    // 3. A rebuild replaces the site, including a file that the new build does not write
+    const rebuild = [BUILD_SCRIPT, outDir, fxGood.repoDir, "", "production", fxGood.channelRel];
+    execFileSync(process.execPath, rebuild, { encoding: "utf8", env: { ...synthEnv, FATHAKER_BUNDLE_V2_CONTENT: "0" } });
+    assert.equal(fs.existsSync(path.join(outDir, "content-v2")), false);
+    execFileSync(process.execPath, rebuild, { encoding: "utf8", env: synthEnv });
+    assert.equal(fs.existsSync(path.join(outDir, "content-v2", fxGood.channelRel)), true);
 
     // 4. Failing replacement build preserves prior valid outDir byte-for-byte
     const beforeSnap = snapshotTree(outDir);

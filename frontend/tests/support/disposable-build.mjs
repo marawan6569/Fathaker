@@ -84,7 +84,7 @@ export function assertBuildRejected(result, code, detail, out, before) {
   if (before) assert.deepEqual(snapshotTree(out), before, "the previous output must be untouched");
   else assert.equal(fs.existsSync(out), false, "a failed build must not create its output");
   assert.deepEqual(
-    fs.readdirSync(path.dirname(out)).filter((name) => /\.(?:stage|bak)-/.test(name)),
+    fs.readdirSync(path.dirname(out)).filter((name) => /\.build-/.test(name)),
     [],
   );
 }

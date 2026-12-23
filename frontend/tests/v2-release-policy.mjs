@@ -140,9 +140,24 @@ describe("H6.3 publication eligibility comes from the records", () => {
     ["phrase flagged unapproved", phrases((list) => { list[1].isApproved = false; }), "UNAPPROVED_MUTASHABIHAT_PHRASE", /Phrase 2 .*isApproved=false/],
     ["phrase without approved provenance", phrases((list) => { list[1].approval = "unverified"; }), "UNAPPROVED_MUTASHABIHAT_PHRASE", /Phrase 2 .*approval='unverified'/],
     ["phrase with a blocked source range", phrases((list) => { list[1].srcBlocked = true; }), "UNAPPROVED_MUTASHABIHAT_PHRASE", /Phrase 2 .*srcBlocked=true/],
+    ["phrase without a valid source range", phrases((list) => { list[1].srcValid = false; }), "UNAPPROVED_MUTASHABIHAT_PHRASE", /Phrase 2 .*srcValid=false/],
     ["pending occurrence", occurrence((occ) => { occ[6] = "pending"; }), "UNAPPROVED_MUTASHABIHAT_OCCURRENCE", /'syn:2:2' .*status='pending'/],
     ["occurrence without approved provenance", occurrence((occ) => { occ[7] = "unverified"; }), "UNAPPROVED_MUTASHABIHAT_OCCURRENCE", /'syn:2:2' .*approval='unverified'/],
-    ["occurrence without a token range", occurrence((occ) => { occ[4] = null; }), "INVALID_MUTASHABIHAT_OCCURRENCE", /'syn:2:2'/],
+    ["occurrence without a token range", occurrence((occ) => { occ[4] = null; }), "INVALID_MUTASHABIHAT_OCCURRENCE", /'syn:2:2' .*tokens null\.\.7 are not words/],
+
+    // Canonical ranges. Both ayahs have words 1..3 and an end marker in position 4.
+    ["phrase source that runs backwards", phrases((list) => { list[1].srcFrom = 3; list[1].srcTo = 2; }), "INVALID_MUTASHABIHAT_SOURCE_RANGE", /Phrase 2 .*range 3\.\.2 runs backwards/],
+    ["phrase source that includes the end marker", phrases((list) => { list[1].srcTo = 4; }), "INVALID_MUTASHABIHAT_SOURCE_RANGE", /Phrase 2 .*range 2\.\.4 exceeds the 3 words of ayah 1/],
+    ["phrase source outside the corpus", phrases((list) => { list[1].srcAyahIdx = 3; }), "INVALID_MUTASHABIHAT_SOURCE_RANGE", /Phrase 2 .*ayah 3 is not one of the 2 ayahs/],
+    ["occurrence that runs backwards", occurrence((occ) => { [occ[2], occ[3], occ[4], occ[5]] = [3, 2, 7, 6]; }), "INVALID_MUTASHABIHAT_OCCURRENCE", /'syn:2:2' .*range 3\.\.2 runs backwards/],
+    ["occurrence that includes the end marker", occurrence((occ) => { occ[3] = 4; occ[5] = 8; }), "INVALID_MUTASHABIHAT_OCCURRENCE", /'syn:2:2' .*range 2\.\.4 exceeds the 3 words of ayah 2/],
+    ["occurrence outside the corpus", occurrence((occ) => { [occ[1], occ[4], occ[5]] = [3, 10, 11]; }), "INVALID_MUTASHABIHAT_OCCURRENCE", /'syn:2:2' .*ayah 3 is not one of/],
+    ["occurrence whose start token is another word", occurrence((occ) => { occ[4] = 5; }), "INVALID_MUTASHABIHAT_OCCURRENCE", /'syn:2:2' .*tokens 5\.\.7 are not words 2\.\.3 of ayah 2/],
+    ["occurrence whose tokens are in another ayah", occurrence((occ) => { occ[4] = 2; occ[5] = 3; }), "INVALID_MUTASHABIHAT_OCCURRENCE", /'syn:2:2' .*tokens 2\.\.3 are not words/],
+    ["source ayah not marked as such", phrases((list) => { list[1].occs[0][9] = false; }), "CONTRADICTORY_MUTASHABIHAT_SOURCE", /'syn:2:1' in ayah 1 declares isSourceAyah=false/],
+    ["other ayah marked as the source", occurrence((occ) => { occ[9] = true; }), "CONTRADICTORY_MUTASHABIHAT_SOURCE", /'syn:2:2' in ayah 2 .*source of phrase 2 is ayah 1/],
+    ["token table with a gap", { ...phrases(), packMutator: (packs) => { const ayah = packs["quran-core"].ayahs[1]; ayah[3] += 1; ayah[4] += 1; } }, "INVALID_CANONICAL_TOKENS", /Ayah 1:2 spans tokens 6\.\.9, expected 5\.\.8/],
+    ["token table shorter than declared", { ...phrases(), packMutator: (packs) => { packs["quran-core"].corpus.tokenCount = 9; } }, "INVALID_CANONICAL_TOKENS", /declares 2 ayahs \/ 9 tokens, found 2 \/ 8/],
     ["duplicate occurrence range", phrases((list) => { list[1].occs[1] = ["syn:2:3", ...list[1].occs[0].slice(1)]; }), "DUPLICATE_MUTASHABIHAT_RECORD", /'syn:2:3'/],
     ["duplicate phrase", phrases((list) => { list[1].id = 1; }), "DUPLICATE_MUTASHABIHAT_RECORD", /Phrase 1 appears twice/],
     ["phrase with a single occurrence", phrases((list) => { list[1].occs.pop(); }), "INSUFFICIENT_MUTASHABIHAT_OCCURRENCES", /Phrase 2 has 1/],
@@ -169,8 +184,28 @@ describe("H6.3 publication eligibility comes from the records", () => {
     ["ineligible render profile", { packMutator: (packs) => { packs["render-profiles"].profiles[0].distributionEligible = false; } }, "INELIGIBLE_RENDER_PROFILE", /'syn-printed'/],
     ["research-only render profile", { packMutator: (packs) => { packs["render-profiles"].profiles[0].isPrivateResearchOnly = true; } }, "INELIGIBLE_RENDER_PROFILE", /'syn-printed'/],
   ]) {
-    test(`rejects: ${label}`, () => rejects(verifySynthetic(buildSyntheticRepo(tmp, options)), code, detail, label));
+    test(`rejects: ${label}`, async () => {
+      const fx = buildSyntheticRepo(tmp, options);
+      for (const entry of [fx.channelRel, fx.manifestRel]) {
+        await rejects(verifySynthetic(fx, entry), code, detail, `${label} through ${entry}`);
+      }
+    });
   }
+
+  test("valid source ranges: one word, several words, a whole ayah, and none in an empty dataset", async () => {
+    for (const [change, ranges] of [
+      [null, ["1:1-1", "1:2-3"]],
+      [(list) => { list[1].srcFrom = 1; }, ["1:1-1", "1:1-3"]],
+      [(list) => { list[1].srcFrom = 3; }, ["1:1-1", "1:3-3"]],
+    ]) {
+      const fx = buildSyntheticRepo(tmp, phrases(change));
+      const pack = JSON.parse(fs.readFileSync(path.join(fx.repoDir, "packs", fs.readdirSync(path.join(fx.repoDir, "packs")).find((name) => name.startsWith("mutashabihat."))), "utf8"));
+      assert.deepEqual(pack.phrases.map((p) => `${p.srcAyahIdx}:${p.srcFrom}-${p.srcTo}`), ranges);
+      for (const entry of [fx.channelRel, fx.manifestRel]) await verifySynthetic(fx, entry);
+    }
+    const empty = buildSyntheticRepo(tmp);
+    for (const entry of [empty.channelRel, empty.manifestRel]) await verifySynthetic(empty, entry);
+  });
 
   test("private development keeps unapproved data but still checks its totals", async () => {
     const key = makeEd25519Key("syn-private-k1", "private_development");

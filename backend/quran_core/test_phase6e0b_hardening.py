@@ -55,6 +55,7 @@ from .safety import (
     AMBIENT_PG_TARGET_ENV,
     DISPOSABLE_PG_TARGET_ENV,
     assert_disposable_database,
+    assert_pinned_disposable_pg_connection,
     assert_provisioned_disposable_pg_target,
     build_disposable_psycopg_connect_kwargs,
     open_verified_secondary_pg_connection,
@@ -411,7 +412,7 @@ class M6AndL2LivePostgreSQLTests(TransactionTestCase):
     """Live PostgreSQL 17 adversarial tests for M6 exact inventory and L2 secondary identity proof."""
 
     def _provision_temp_runtime_role(self, db_name: str):
-        assert_provisioned_disposable_pg_target(connection.settings_dict)
+        assert_pinned_disposable_pg_connection(connection)
         suffix = secrets.token_hex(4)
         role_name = f"fathaker_6e0b_rt_{suffix}"
         role_pw = f"pw_{secrets.token_hex(12)}"

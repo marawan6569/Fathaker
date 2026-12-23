@@ -62,7 +62,7 @@ from quran_core.models import (
     canonical_json_bytes,
     canonical_json_sha256,
 )
-from quran_core.safety import assert_provisioned_disposable_pg_target
+from quran_core.safety import assert_pinned_disposable_pg_connection
 from quran_core.services.pg_preflight import (
     EXPECTED_GUARD_HELPER_FUNCTION_COUNT,
     EXPECTED_GUARD_TOTAL_FUNCTION_COUNT,
@@ -1596,7 +1596,7 @@ class Phase6CPostgreSQLConcurrencyAndRoleTests(TransactionTestCase):
         db_settings = connection.settings_dict
         db_name = db_settings["NAME"]
 
-        assert_provisioned_disposable_pg_target(db_settings)
+        assert_pinned_disposable_pg_connection(connection)
         with connection.cursor() as cur:
             cur.execute(
                 f"""

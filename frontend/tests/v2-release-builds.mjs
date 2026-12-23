@@ -204,7 +204,7 @@ if (process.env.PLANT_DURING_BUILD) {
 const [method, source, target] = JSON.parse(process.env.FAULT);
 const original = fs[method];
 fs[method] = (from, ...rest) => {
-  if (from.startsWith(source) && (!target || rest[0] === target)) {
+  if (new RegExp(source).test(from) && (!target || rest[0] === target)) {
     throw Object.assign(new Error(\`EIO: injected \${method} fault: \${from}\`), { code: "EIO" });
   }
   return original(from, ...rest);
@@ -218,20 +218,18 @@ fs[method] = (from, ...rest) => {
         env: fault.length ? { FAULT: JSON.stringify(fault), NODE_OPTIONS: `--import=${pathToFileURL(hook)}` } : {},
       });
     assertBuilt(await build());
-    fs.writeFileSync(path.join(out, "stale.js"), "only in the previous site");
     const previous = snapshotTree(out);
 
     // The second rename fails, when the previous site has already been moved aside.
-    const stage = path.join(dir, ".site.stage-");
-    assertBuildRejected(await build("renameSync", stage, out), "EIO", /injected renameSync fault: .*\/\.site\.stage-/, out, previous);
+    assertBuildRejected(await build("renameSync", "/\\.site\\.build-\\w+/site$", out), "EIO", /injected renameSync fault: .*\/site$/m, out, previous);
 
-    const backup = path.join(dir, ".site.bak-");
-    const kept = await build("rmSync", backup);
+    const { ino } = fs.statSync(out);
+    const kept = await build("unlinkSync", "/\\.site\\.build-\\w+/previous/");
     assertBuilt(kept);
-    assert.equal(fs.existsSync(path.join(out, "stale.js")), false, "the new site must be in place");
+    assert.notEqual(fs.statSync(out).ino, ino, "the new site must be in place");
     const [leftover, ...others] = fs.readdirSync(dir).filter((name) => name !== "site");
-    assert.deepEqual([others, snapshotTree(path.join(dir, leftover))], [[], previous]);
-    assert.match(kept.stderr, new RegExp(`remains in '${path.join(dir, leftover)}': EIO: injected rmSync fault`));
+    assert.deepEqual([others, snapshotTree(path.join(dir, leftover, "previous"))], [[], previous]);
+    assert.match(kept.stderr, new RegExp(`The rest is in '${path.join(dir, leftover)}': EIO: injected unlinkSync fault`));
   });
 
   test("a repository swapped during the build cannot change what is shipped", async () => {
@@ -290,16 +288,16 @@ if (!existsSync(aside)) { // Vite loads this file more than once
     assertBuilt(await build(limited.channelRel));
   });
 
-  test("an existing directory that is not an earlier site is never replaced", async () => {
+  test("an existing directory is replaced only if everything in it came from an earlier build", async () => {
     const frontend = cleanCheckout(tmp);
     const dir = scratch("replace");
     const build = (out) => buildSite(frontend, { out, repo: dir, bundle: false });
     const documents = path.join(dir, "documents");
     fs.mkdirSync(path.join(documents, "nested"), { recursive: true });
     fs.writeFileSync(path.join(documents, "nested/keep.txt"), "keep");
-    fs.writeFileSync(path.join(documents, "sw.js"), "// some other worker");
+    fs.writeFileSync(path.join(documents, "sw.js"), "const v2DbName=1; // a marker proves nothing");
     const before = snapshotTree(documents);
-    assertBuildRejected(await build(documents), "OUTPUT_NOT_REPLACEABLE", /documents' exists and is not an earlier/, documents, before);
+    assertBuildRejected(await build(documents), "OUTPUT_NOT_REPLACEABLE", /documents' is neither empty nor a site with a build record/, documents, before);
 
     // Controls: an empty directory, then the site that was built there, reached through a link or not.
     const site = path.join(dir, "site");
@@ -308,9 +306,16 @@ if (!existsSync(aside)) { // Vite loads this file more than once
     const link = path.join(dir, "link");
     fs.symlinkSync(site, link);
     assertBuildRejected(await build(link), "OUTPUT_NOT_REPLACEABLE", /link' exists/, link, snapshotTree(site));
-    fs.writeFileSync(path.join(site, "stale.js"), "left over from the earlier build");
+    const notes = path.join(site, "notes.txt");
+    fs.writeFileSync(notes, "added by hand");
+    assertBuildRejected(await build(site), "OUTPUT_NOT_REPLACEABLE", /contains 'notes\.txt', which its build did not write/, site, snapshotTree(site));
+    fs.unlinkSync(notes);
     assertBuilt(await build(site));
-    assert.equal(fs.existsSync(path.join(site, "stale.js")), false);
+
+    // A link in the parent must not hide that the output is inside the repository.
+    const inside = path.join(dir, "inside");
+    fs.symlinkSync(frontend, inside);
+    assertBuildRejected(await build(path.join(inside, "site")), "UNSAFE_OUTPUT_DIRECTORY", /inside the Git repository/, path.join(inside, "site"));
   });
 
   test("an unknown client mode and trust roots from the caller are refused", async () => {

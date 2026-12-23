@@ -176,9 +176,9 @@ export function buildSyntheticRepo(tmpRoot, {
         nameEnglish: "Synthetic Test Corpus",
         countingTradition: "synthetic",
         surahCount: 1,
-        ayahCount: 1,
-        tokenCount: 2,
-        semanticWordCount: 1,
+        ayahCount: 2,
+        tokenCount: 8,
+        semanticWordCount: 6,
       },
       surahs: [
         {
@@ -189,18 +189,22 @@ export function buildSyntheticRepo(tmpRoot, {
           nameTransliterated: "Test",
           revelationPlace: "makkah",
           revelationOrder: 1,
-          versesCount: 1,
+          versesCount: 2,
           bismillahPre: false,
           headerLigature: null,
         },
       ],
-      ayahs: [[1, 1, 1, 1, 2, 1, 1, 1, 1, 1, null, ""]],
+      // Three words and an end marker each: tokens 1..4 and 5..8.
+      ayahs: [
+        [1, 1, 3, 1, 4, 1, 1, 1, 1, 1, null, ""],
+        [1, 2, 3, 5, 8, 1, 1, 1, 1, 1, null, ""],
+      ],
       divisions: {
-        juz: [[1, null, 1, 1, 1]],
-        hizb: [[1, null, 1, 1, 1]],
-        rub: [[1, null, 1, 1, 1]],
-        manzil: [[1, null, 1, 1, 1]],
-        ruku: [[1, null, 1, 1, 1]],
+        juz: [[1, null, 1, 2, 2]],
+        hizb: [[1, null, 1, 2, 2]],
+        rub: [[1, null, 1, 2, 2]],
+        manzil: [[1, null, 1, 2, 2]],
+        ruku: [[1, null, 1, 2, 2]],
       },
       sajdas: [],
       juzLigatures: {},
@@ -217,8 +221,8 @@ export function buildSyntheticRepo(tmpRoot, {
       isCanonicalCopyText: true,
       isSearchableText: true,
       contentSha256: zeroSha,
-      tokenCount: 2,
-      tokens: ["كلمة", "١"],
+      tokenCount: 8,
+      tokens: ["كلمة", "أولى", "هنا", "١", "كلمة", "ثانية", "هنا", "٢"],
     },
     "quran-script-digital-khatt-v2": {
       schema: 2,
@@ -232,8 +236,8 @@ export function buildSyntheticRepo(tmpRoot, {
       isCanonicalCopyText: false,
       isSearchableText: false,
       contentSha256: zeroSha,
-      tokenCount: 2,
-      tokens: ["كلمة", "١"],
+      tokenCount: 8,
+      tokens: ["كلمة", "أولى", "هنا", "١", "كلمة", "ثانية", "هنا", "٢"],
     },
     "mushaf-layout-1421h": {
       schema: 2,
@@ -246,16 +250,16 @@ export function buildSyntheticRepo(tmpRoot, {
       layoutContentSha256: zeroSha,
       totalPages: 1,
       totalLines: 1,
-      coveredTokens: 2,
+      coveredTokens: 8,
       basmallahText: "بسم",
-      pages: [[1, 1, 2, 1, 1, 1, [[1, 0, 1, 1, 2]]]],
+      pages: [[1, 1, 8, 1, 1, 1, [[1, 0, 1, 1, 8]]]],
     },
     "quran-search": {
       schema: 2,
       packId: "quran-search",
       corpusCode: corpus,
       defaultAlgorithm: "norm-v1",
-      ayahCount: 1,
+      ayahCount: 2,
       profiles: [
         {
           code: "uthmani_folded",
@@ -267,8 +271,8 @@ export function buildSyntheticRepo(tmpRoot, {
           includesLegacyCompat: false,
         },
       ],
-      uthmaniNoTashkeel: ["كلمة"],
-      uthmaniFoldedByAlgorithm: { "norm-v1": ["كلمه"] },
+      uthmaniNoTashkeel: ["كلمة أولى هنا", "كلمة ثانية هنا"],
+      uthmaniFoldedByAlgorithm: { "norm-v1": ["كلمه اولي هنا", "كلمه ثانيه هنا"] },
       legacyCompat: null,
     },
     mutashabihat: {
@@ -584,26 +588,30 @@ export function buildSyntheticRepo(tmpRoot, {
 }
 
 /**
- * Replace the empty Mutashabihat dataset with two fully approved phrases of two occurrences each.
+ * Replace the empty Mutashabihat dataset with two fully approved phrases of two occurrences each:
+ * phrase 1 is a single word, phrase 2 two words that end at the last word of the ayah.
  * `change(phrases)` may then break one record. Totals and the digest are recomputed afterwards, so
  * they never cause the rejection themselves.
  */
 export function approvedMutashabihat(change = null) {
   return (pack) => {
-    const occurrence = (phrase, n) => [`syn:${phrase}:${n}`, 1, n, n, n, n, "approved", "local_editorial", "exact", n === 1];
-    pack.phrases = [1, 2].map((id) => ({
+    // The first token of ayah 1 is 1, and of ayah 2 it is 5.
+    const occurrence = (phrase, ayah, from, to) => [
+      `syn:${phrase}:${ayah}`, ayah, from, to, (ayah - 1) * 4 + from, (ayah - 1) * 4 + to, "approved", "local_editorial", "exact", ayah === 1,
+    ];
+    pack.phrases = [[1, 1, 1], [2, 2, 3]].map(([id, from, to]) => ({
       id,
       publicId: `syn:phrase:${id}`,
       srcAyahIdx: 1,
-      srcFrom: 1,
-      srcTo: 1,
+      srcFrom: from,
+      srcTo: to,
       srcValid: true,
       srcBlocked: false,
       srcInOccs: true,
       status: "approved",
       approval: "verified_upstream",
       isApproved: true,
-      occs: [occurrence(id, 1), occurrence(id, 2)],
+      occs: [occurrence(id, 1, from, to), occurrence(id, 2, from, to)],
     }));
     if (change) change(pack.phrases);
     pack.datasetStatus = "approved_complete";
