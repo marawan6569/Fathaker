@@ -312,6 +312,139 @@ describe("stored data", { concurrency: 4 }, () => {
   });
 });
 
+/** What `pending` holds after `n` views: all but the last three are put there, those are written as usual. */
+async function backlog(page, id, n) {
+  await page.evaluate(([id, n]) => setPersonal("radioPending", { views: { [id]: n }, likes: [] }, DB), [id, n - 3]);
+  await views(page, id, 3);
+}
+const pendingOf = (page) => page.evaluate(() => q.loadRadioState(DB).then((s) => s.pending));
+/** Confirms `n` deliveries, then asks for a pause. */
+const pauseAfter = (n) => ({ post, send }) => void (post && --n < 0 && send(503, { schema: 1, error: "temporarily_unavailable" }, { "Retry-After": "2" }));
+const later = (page) => page.evaluate(() => (window.clock += 60_000));
+
+// Finding R1-01: a stored number was cut to 10,000 each time it was read, and the write still succeeded.
+describe("large backlogs", { concurrency: 4 }, () => {
+  for (const n of [9_999, 10_000, 10_001, 10_002, 25_000]) {
+    test(`${n} pending views are all delivered, at most 100 per request`, async (t) => {
+      const { api, tab } = await profile(t);
+      const page = await tab();
+      await backlog(page, 1, n);
+      assert.deepEqual([await queued(page), (await shown(page))[1]], [n, [100 + n, 10]]);
+      await run(page);
+      assert.deepEqual([api.views.get(1), await queued(page), api.posts.length], [100 + n, 0, Math.ceil(n / 100)]);
+      assert.ok(api.posts.every((p) => p.views[1] <= 100));
+      assert.deepEqual(await shown(page), { 1: [100 + n, 10], 2: [200, 20] });
+    });
+  }
+
+  test("10,002 separate offline writes are 10,002 views", async (t) => {
+    const { api, tab } = await profile(t);
+    const page = await tab();
+    await views(page, 1, 10_002);
+    await run(page);
+    assert.deepEqual([api.views.get(1) - 100, await queued(page)], [10_002, 0]);
+  });
+
+  test("stations take turns, so large numbers hold up neither other stations nor likes", async (t) => {
+    const { api, tab } = await profile(t);
+    for (let id = 1; id <= 62; id++) { api.views.set(id, 0); api.likes.set(id, 0); }
+    const page = await tab();
+    const large = Object.fromEntries(Array.from({ length: 60 }, (_, i) => [i + 1, 10_001 + i]));
+    await page.evaluate((large) => setPersonal("radioPending", { views: { ...large, 61: 1 }, likes: [62] }, DB), large);
+    await run(page);
+    const firstTwo = new Set(api.posts.slice(0, 2).flatMap((p) => Object.keys(p.views).map(Number)));
+    assert.deepEqual([firstTwo.size, api.posts[0].likes], [61, [62]], "every station is in the first two requests");
+    for (let id = 1; id <= 60; id++) assert.equal(api.views.get(id), 10_000 + id);
+    assert.deepEqual([api.views.get(61), api.likes.get(62), await queued(page)], [1, 1, 0]);
+    assert.ok(api.posts.every((p) => Object.keys(p.views).length + p.likes.length <= 50));
+  });
+
+  test("after a restart the rest is sent, and the next station has its turn", async (t) => {
+    const { api, tab } = await profile(t);
+    for (let id = 1; id <= 60; id++) { api.views.set(id, 0); api.likes.set(id, 0); }
+    let page = await tab();
+    await page.evaluate(() => setPersonal("radioPending", { views: Object.fromEntries(Array.from({ length: 60 }, (_, i) => [i + 1, 10_050])), likes: [] }, DB));
+    api.fault = pauseAfter(1);
+    await run(page);
+    assert.equal(await queued(page), 60 * 10_050 - 50 * 100, "only the confirmed part is gone");
+    await page.close();
+    api.fault = null;
+    page = await tab();
+    await later(page);
+    const before = api.posts.length;
+    await run(page);
+    assert.ok([51, 60].every((id) => api.posts[before].views[id] === 100), "not the first fifty again");
+    assert.deepEqual([...new Set(api.views.values())], [10_050]);
+    assert.equal(await queued(page), 0);
+    assert.equal(await page.evaluate(async () => {
+      await setMeta("radioLastSent", "damaged", DB);
+      return (await q.loadRadioState(DB)).lastSent;
+    }), 0);
+  });
+
+  test("when a later part fails, exactly the confirmed parts are gone", async (t) => {
+    const { api, tab } = await profile(t);
+    const page = await tab();
+    await backlog(page, 1, 10_002);
+    const failures = [
+      ({ res }) => res.destroy(), // the connection breaks before anything was counted
+      ({ send }) => send(503, { schema: 1, error: "temporarily_unavailable" }, { "Retry-After": "2" }),
+      ({ send }) => send(429, { schema: 1, error: "rate_limited" }, { "Retry-After": "30" }),
+      ({ send }) => send(502, "<h1>Bad gateway</h1>"),
+    ];
+    let left = 10_002;
+    for (const fail of failures) {
+      let sent = 0; // Chromium itself repeats a request once if a reused connection breaks, so this is not compared
+      api.fault = (request) => request.post && ++sent > 3 && void fail(request);
+      await run(page, "online");
+      left -= 300;
+      assert.deepEqual([await queued(page), api.views.get(1)], [left, 100 + 10_002 - left]);
+      await later(page);
+    }
+    api.fault = null;
+    await run(page, "online");
+    assert.deepEqual([api.views.get(1), await queued(page)], [10_102, 0]);
+  });
+
+  test("a number that cannot grow refuses the next view and keeps what it has", async (t) => {
+    const { api, tab } = await profile(t);
+    const page = await tab();
+    const max = Number.MAX_SAFE_INTEGER;
+    const attempt = (id) => page.evaluate((id) => q.queueView(DB, id).then(() => "stored", (err) => err.name), id);
+    await page.evaluate((n) => setPersonal("radioPending", { views: { 1: n }, likes: [] }, DB), max - 1);
+    assert.deepEqual([await attempt(1), await attempt(1), await attempt(1), await attempt(2)], ["stored", "RangeError", "RangeError", "stored"]);
+    assert.deepEqual(await pendingOf(page), { views: { 1: max, 2: 1 }, likes: [] });
+    // An old event record without room stays, and does not stop the delivery that makes room.
+    await page.evaluate(() => setPersonal("radioEvent:1", { type: "view", stationId: 1 }, DB));
+    await page.evaluate(() => setPersonal("radioEvent:2", { type: "view", stationId: 2 }, DB));
+    api.fault = pauseAfter(1);
+    await run(page);
+    assert.deepEqual([api.posts[0], await pendingOf(page)], [{ views: { 1: 100, 2: 2 }, likes: [] }, { views: { 1: max - 100 }, likes: [] }]);
+    await page.evaluate(() => q.migrateEventRecords(DB));
+    assert.deepEqual([await pendingOf(page), await page.evaluate(() => getPersonal("radioEvent:1", DB))], [{ views: { 1: max - 99 }, likes: [] }, undefined]);
+    assert.equal(await attempt(1), "stored");
+  });
+
+  for (const useWebLocks of [true, false]) {
+    test(`several tabs ${useWebLocks ? "with" : "without"} Web Locks deliver one backlog once, with views added meanwhile`, async (t) => {
+      const { api, tab } = await profile(t);
+      const pages = await Promise.all([1, 2, 3].map(() => tab({ useWebLocks })));
+      await backlog(pages[0], 1, 10_002);
+      let reached;
+      const underway = new Promise((resolve) => (reached = resolve));
+      api.fault = () => void (api.posts.length === 5 && reached());
+      const runs = pages.map((page) => run(page));
+      await underway;
+      await Promise.all(pages.map((page) => views(page, 1, 20)));
+      const during = api.posts.length;
+      await Promise.all(runs);
+      await run(pages[1], "online");
+      assert.ok(during < 100, "the views were added during the delivery");
+      assert.deepEqual([api.views.get(1), await queued(pages[2]), api.mostActive], [10_162, 0, 1]);
+    });
+  }
+});
+
 describe("failures", { concurrency: 4 }, () => {
   test("an entry that can never be counted leaves the queue without holding up the others", async (t) => {
     const { api, tab } = await profile(t);

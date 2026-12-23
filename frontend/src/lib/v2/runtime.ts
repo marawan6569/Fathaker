@@ -451,8 +451,10 @@ export async function recordV2StationView(stationId: number): Promise<void> {
   }
   try {
     await queueView(V2_DB_NAME, stationId);
-  } catch {
-    return; // No storage. The page works, this view is lost.
+  } catch (err) {
+    // No storage, or the station's number is full. The page works, and what was stored before is unchanged.
+    console.warn("This view was not recorded.", err);
+    return;
   }
   radioChanged();
   radioSync?.soon();

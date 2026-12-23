@@ -97,16 +97,18 @@ test("retry delays grow, stay bounded, vary and never beat Retry-After", () => {
 
 test("damaged pending counts are left out, and the rest is sent in bounded parts", () => {
   const stored = {
-    views: { 1: 5, 7: 250, 0: 1, "-3": 1, "1.5": 1, "01": 1, x: 1, __proto__x: 2, 9007199254740993: 1, 20: 0, 21: -1, 22: 1.5, 23: "4", 24: null, 25: NaN, 26: Infinity, 27: 1e9 },
+    views: { 1: 5, 7: 250, 0: 1, "-3": 1, "1.5": 1, "01": 1, x: 1, __proto__x: 2, 9007199254740993: 1, 20: 0, 21: -1, 22: 1.5, 23: "4", 24: null, 25: NaN, 26: Infinity, 27: 1e9, 28: Number.MAX_SAFE_INTEGER, 29: 2 ** 53 },
     likes: [1, 1, 7, "7", 0, -1, 1.5, null, {}],
   };
-  assert.deepEqual(cleanPending(stored), { views: { 1: 5, 7: 250, 27: 10_000 }, likes: [1, 7] });
+  assert.deepEqual(cleanPending(stored), { views: { 1: 5, 7: 250, 27: 1e9, 28: Number.MAX_SAFE_INTEGER }, likes: [1, 7] });
   for (const nothing of [undefined, null, 5, "x", [], {}, { views: [], likes: {} }, { views: "x" }]) assert.deepEqual(cleanPending(nothing), { views: {}, likes: [] });
-  assert.deepEqual(takeBatch(cleanPending(stored)), { views: { 1: 5, 7: 100, 27: 100 }, likes: [1, 7] });
+  assert.deepEqual(takeBatch(cleanPending(stored)), { views: { 1: 5, 7: 100, 27: 100, 28: 100 }, likes: [1, 7] });
   const many = { views: Object.fromEntries(Array.from({ length: 40 }, (_, i) => [i + 1, 1])), likes: Array.from({ length: 40 }, (_, i) => i + 1) };
   const batch = takeBatch(many);
-  assert.deepEqual([Object.keys(batch.views).length, batch.likes.length], [40, 10]);
-  assert.deepEqual(takeBatch(many, 1), { views: { 1: 1 }, likes: [] });
+  assert.deepEqual([Object.keys(batch.views).length, batch.likes.length], [10, 40]);
+  assert.deepEqual(takeBatch(many, 1), { views: {}, likes: [1] });
+  const turns = { views: { 3: 500, 5: 1, 9: 200 }, likes: [] };
+  assert.deepEqual([0, 3, 5, 9, 4].map((last) => Object.keys(takeBatch(turns, 2, last).views)), [["3", "5"], ["5", "9"], ["3", "9"], ["3", "5"], ["5", "9"]]);
 });
 
 test("a build names its API exactly, and plain http only for a local private server", () => {

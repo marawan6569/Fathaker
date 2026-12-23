@@ -26,6 +26,8 @@ export interface RadioState {
   /** The last counters the server reported. */
   counters: Counters;
   pending: Pending;
+  /** The station whose views were sent last. The next request continues after it. */
+  lastSent: number;
   /** All pending views and likes together. */
   queued: number;
 }
@@ -40,12 +42,10 @@ export interface Retry {
   cause: "server" | "network" | "answer";
 }
 
-export const EMPTY_RADIO_STATE: RadioState = { catalog: null, counters: {}, pending: { views: {}, likes: [] }, queued: 0 };
-/** Limits of one request, as in `backend/radio/live_api.py`. */
+export const EMPTY_RADIO_STATE: RadioState = { catalog: null, counters: {}, pending: { views: {}, likes: [] }, lastSent: 0, queued: 0 };
+/** Limits of one request, as in `backend/radio/live_api.py`. They do not limit what may be pending. */
 export const MAX_ENTRIES = 50;
 export const MAX_VIEWS = 100;
-/** Nobody opens one station this often. A larger number is damaged data and would be sent for hours. */
-const MAX_PENDING_VIEWS = 10_000;
 
 export const SYNC_LEASE = "radioSyncLease";
 const FAVORITES = "favoriteStations";
@@ -54,19 +54,20 @@ const V1_LEFT = "radioV1Favorites";
 const PENDING = "radioPending";
 const CATALOG = "radioLiveCatalog";
 const COUNTERS = "radioCounters";
+const LAST_SENT = "radioLastSent";
 const retryKey = (lane: Lane) => `radioRetry:${lane}`;
 
 const isId = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
 const idList = (value: unknown): number[] => (Array.isArray(value) ? [...new Set(value.filter(isId))] : []);
 
-/** Only what can be sent. A damaged entry is left out, and so disappears with the next change. */
+/** Every valid entry, unchanged. A damaged one is left out, and so disappears with the next change. */
 export function cleanPending(stored: unknown): Pending {
   const { views, likes } = (stored ?? {}) as Partial<Pending>;
   const clean: Pending = { views: {}, likes: idList(likes) };
   if (views && typeof views === "object") {
     for (const [key, count] of Object.entries(views)) {
       const id = Number(key);
-      if (String(id) === key && isId(id) && isId(count)) clean.views[id] = Math.min(count, MAX_PENDING_VIEWS);
+      if (String(id) === key && isId(id) && isId(count)) clean.views[id] = count;
     }
   }
   return clean;
@@ -101,11 +102,24 @@ async function inTransaction<T>(
 }
 
 const readPending = async (personal: IDBObjectStore) => cleanPending(await idbReq(personal.get(PENDING)));
+async function readLastSent(meta: IDBObjectStore): Promise<number> {
+  const stored: unknown = await idbReq(meta.get(LAST_SENT));
+  return isId(stored) ? stored : 0;
+}
 
+/** Add one view. False, and nothing changed, if the number would no longer be exact. */
+function addView({ views }: Pending, stationId: number): boolean {
+  const count = (views[stationId] ?? 0) + 1;
+  if (!Number.isSafeInteger(count)) return false;
+  views[stationId] = count;
+  return true;
+}
+
+/** Resolves only if the view was stored. Rejects with a RangeError if the station's number is full. */
 export function queueView(dbName: string, stationId: number): Promise<void> {
   return inTransaction(dbName, "readwrite", async (personal) => {
     const pending = await readPending(personal);
-    pending.views[stationId] = (pending.views[stationId] ?? 0) + 1;
+    if (!addView(pending, stationId)) throw new RangeError(`Station ${stationId} cannot hold more pending views.`);
     await idbReq(personal.put(pending, PENDING));
   });
 }
@@ -181,18 +195,24 @@ export function loadRadioState(dbName: string): Promise<RadioState> {
       catalog: (await idbReq(meta.get(CATALOG))) ?? null,
       counters: (await idbReq(meta.get(COUNTERS))) ?? {},
       pending,
+      lastSent: await readLastSent(meta),
       queued: Object.values(pending.views).reduce((sum, n) => sum + n, pending.likes.length),
     };
   });
 }
 
-/** The next increments to send, at most `limit` entries. They stay pending until `settleBatch`. */
-export function takeBatch(pending: Pending, limit = MAX_ENTRIES): Pending {
-  const views = Object.entries(pending.views).slice(0, limit);
-  return {
-    views: Object.fromEntries(views.map(([id, count]) => [id, Math.min(count, MAX_VIEWS)])),
-    likes: pending.likes.slice(0, limit - views.length),
-  };
+/**
+ * The next increments to send, at most `limit` entries. They stay pending until `settleBatch`.
+ *
+ * A large number of views takes several requests, so stations take turns: each request continues after the
+ * station that was `lastSent`. Likes go first. There is at most one per station, so they hold up nothing.
+ */
+export function takeBatch(pending: Pending, limit = MAX_ENTRIES, lastSent = 0): Pending {
+  const likes = pending.likes.slice(0, limit);
+  const ids = Object.keys(pending.views).map(Number);
+  const inTurn = [...ids.filter((id) => id > lastSent), ...ids.filter((id) => id <= lastSent)];
+  const views = inTurn.slice(0, limit - likes.length).map((id) => [id, Math.min(pending.views[id], MAX_VIEWS)]);
+  return { views: Object.fromEntries(views), likes };
 }
 
 /**
@@ -214,6 +234,13 @@ export function settleBatch(dbName: string, sent: Pending, result: RadioEventsRe
     }
     pending.likes = pending.likes.filter((id) => !sent.likes.includes(id));
     await idbReq(personal.put(pending, PENDING));
+    const ids = Object.keys(sent.views).map(Number);
+    if (ids.length) {
+      // Past the highest ID the turn starts again at the lowest, see `takeBatch`.
+      const lastSent = await readLastSent(meta);
+      const again = ids.filter((id) => id <= lastSent);
+      await idbReq(meta.put(Math.max(...(again.length ? again : ids)), LAST_SENT));
+    }
     if (!result) return;
     const counters: Counters = (await idbReq(meta.get(COUNTERS))) ?? {};
     for (const s of result.stations) counters[s.id] = { views: s.viewsCount, likes: s.likesCount };
@@ -231,13 +258,15 @@ export function migrateEventRecords(dbName: string): Promise<void> {
     await idbReq(personal.delete("radioInstallationId"));
     if (!(await idbReq(personal.count(range)))) return;
     const pending = await readPending(personal);
-    for (const event of await idbReq(personal.getAll(range))) {
-      if (!isId(event?.stationId)) continue;
-      if (event.type === "view") pending.views[event.stationId] = (pending.views[event.stationId] ?? 0) + 1;
-      if (event.type === "like") pending.likes.push(event.stationId);
+    const keys = await idbReq(personal.getAllKeys(range));
+    for (const [i, event] of (await idbReq(personal.getAll(range))).entries()) {
+      if (isId(event?.stationId)) {
+        if (event.type === "view" && !addView(pending, event.stationId)) continue; // no room: the record stays
+        if (event.type === "like") pending.likes.push(event.stationId);
+      }
+      await idbReq(personal.delete(keys[i]));
     }
     await idbReq(personal.put(cleanPending(pending), PENDING));
-    await idbReq(personal.delete(range));
   });
 }
 

@@ -44,6 +44,8 @@ const djangoEnv = (extra) => ({
   ...process.env, DEBUG: "0", DEBLOYED: "0", K_SERVICE: "", SECRETKEY: "local-only-e2e-key-with-at-least-fifty-characters-00000",
   ALLOWEDHOSTS: "localhost;127.0.0.1", PYTHONDONTWRITEBYTECODE: "1",
   RADIO_CATALOG_RATE: "10000/min", // these tests read the counters far more often than a visitor
+  // The backlog test sends hundreds of requests. RADIO_EVENTS_RATE=60/min runs it at the default limit.
+  RADIO_EVENTS_RATE: process.env.RADIO_EVENTS_RATE ?? "10000/min",
   ...extra,
 });
 const manage = (env, ...args) => run(PYTHON, [path.join(SUPPORT, "pinned_django.py"), ...args], { cwd: BACKEND, env });
@@ -162,14 +164,23 @@ async function openApp(name, profileName, { prepare } = {}) {
     await app.page.locator("a.station-title", { hasText: title }).click();
     await app.page.locator("h1.detail-title", { hasText: title }).waitFor();
   };
+  /** Put values into the app's database, as an earlier visit would have left them. */
+  app.store = (entries) => app.page.evaluate(async (entries) => {
+    const { name } = (await indexedDB.databases()).find((d) => d.name.startsWith("fathaker"));
+    const db = await new Promise((resolve) => { const r = indexedDB.open(name); r.onsuccess = () => resolve(r.result); });
+    const tx = db.transaction(["personal", "meta"], "readwrite");
+    for (const [store, key, value] of entries) tx.objectStore(store).put(value, key);
+    await new Promise((resolve) => (tx.oncomplete = resolve));
+    db.close();
+  }, entries);
   app.close = () => app.context.close();
   await app.start();
   return app;
 }
 
-async function eventually(read, expected, label) {
+async function eventually(read, expected, label, timeout = 15_000) {
   let value;
-  for (const end = Date.now() + 15_000; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) {
+  for (const end = Date.now() + timeout; Date.now() < end; await new Promise((r) => setTimeout(r, 50))) {
     value = await read();
     try { assert.deepEqual(value, expected); return; } catch { /* not yet */ }
   }
@@ -463,6 +474,29 @@ Radio.objects.filter(id=30).update(slug='إذاعة-القرآن')`);
       }
     });
 
+    test("a backlog above 10,000 views arrives completely (finding R1-01)", async () => {
+      const guest = await openApp(name, "backlog");
+      try {
+        const before = await Promise.all([1, 2, 30].map(django.counters));
+        await guest.context.setOffline(true);
+        await guest.store([["personal", "radioPending", { views: { 1: 10_000, 2: 10_001, 30: 7 }, likes: [2] }]]);
+        for (let i = 0; i < 2; i++) { // the openings that were lost
+          await guest.goto("عنوان-جديد");
+          await guest.page.locator("h1.detail-title", { hasText: "إذاعة القرآن الكريم" }).waitFor();
+        }
+        await eventually(guest.queued, 10_002 + 10_001 + 7 + 1);
+        await guest.context.setOffline(false);
+        const [one, two, thirty] = before;
+        await eventually(() => Promise.all([1, 2, 30].map(django.counters)), [[one[0] + 10_002, one[1]], [two[0] + 10_001, two[1] + 1], [thirty[0] + 7, thirty[1]]], "all increments", 150_000);
+        await eventually(guest.queued, 0);
+        const bodies = guest.posts.map((body) => JSON.parse(body));
+        assert.ok(bodies.every(({ views }) => Object.values(views).every((n) => n <= 100)));
+        assert.deepEqual(guest.errors, []);
+      } finally {
+        await guest.close();
+      }
+    });
+
     test("live answers are never stored by the service worker", async () => {
       const cached = await app.page.evaluate(async () => {
         const urls = [];
@@ -493,15 +527,10 @@ test("a build without live radio shows the signed stations and leaves stored liv
     assert.deepEqual([requests, app.errors], [[], []]);
 
     // Live data and undelivered increments of an earlier build, as that build stored them.
-    await app.page.evaluate(async (stored) => {
-      const { name } = (await indexedDB.databases()).find((d) => d.name.startsWith("fathaker"));
-      const db = await new Promise((resolve) => { const r = indexedDB.open(name); r.onsuccess = () => resolve(r.result); });
-      const tx = db.transaction(["personal", "meta"], "readwrite");
-      tx.objectStore("personal").put({ views: { 1: 4, 30: 2 }, likes: [30] }, "radioPending");
-      tx.objectStore("meta").put(stored, "radioLiveCatalog");
-      await new Promise((resolve) => (tx.oncomplete = resolve));
-      db.close();
-    }, { checkedAt: Date.now(), data: { schema: 1, revision: "0".repeat(32), tags: [], stations: [{ id: 30, name: "Renamed", slug: "renamed", description: "", streamUrl: null, image: null, thumbUrl: null, artworkUrl: null, rank: 1, viewsCount: 1, likesCount: 0, tagIds: [] }] } });
+    await app.store([
+      ["personal", "radioPending", { views: { 1: 4, 30: 2 }, likes: [30] }],
+      ["meta", "radioLiveCatalog", { checkedAt: Date.now(), data: { schema: 1, revision: "0".repeat(32), tags: [], stations: [{ id: 30, name: "Renamed", slug: "renamed", description: "", streamUrl: null, image: null, thumbUrl: null, artworkUrl: null, rank: 1, viewsCount: 1, likesCount: 0, tagIds: [] }] } }],
+    ]);
     await app.page.goto(`${app.base}/radio/`);
     await app.ready();
     await eventually(app.titles, ["إذاعة القرآن", "إذاعة ثانية"]);

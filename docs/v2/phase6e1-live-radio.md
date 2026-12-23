@@ -119,14 +119,16 @@ Everything is in the existing IndexedDB database `fathaker-v2…`. Its version i
 | `personal` `favoriteStations`, `radioLikedStations` | Current favorites, ever liked |
 | `personal` `radioV1Favorites` | V1 addresses that wait for their station. Deleted when empty. |
 | `meta` `radioLiveCatalog`, `radioCounters` | Last valid catalog and counters |
-| `meta` `radioRetry:<lane>`, `radioSyncLease` | Retry times, and the lease for browsers without Web Locks |
+| `meta` `radioRetry:<lane>`, `radioLastSent`, `radioSyncLease` | Retry times, whose turn it is, and the lease for browsers without Web Locks |
 
 1. An opening adds 1 to the pending number. A first favorite writes both lists and the pending like in one transaction. The page waits for neither.
 2. About three seconds later, or at the next start, reconnection, return to the tab or timer, one tab sends up to 50 entries. Tabs take turns under a Web Lock, or an IndexedDB lease of 45 seconds without Web Locks.
 3. After a confirmed answer the client subtracts exactly what it sent. Five sent and two added meanwhile leaves two.
 4. After any other answer the numbers stay. The pause grows from 1–2 seconds to at most 7.5–15 minutes, with random variation. A pause caused by the network ends when the browser reports a connection, the app starts or the tab is shown again. A pause requested by the server does not, and it survives a restart. It is limited to one hour.
 
-Pending numbers do not expire. A damaged entry is ignored, and the valid ones are sent. More than 10,000 waiting openings of one station are treated as damage and cut to that number.
+Pending numbers do not expire. A damaged entry is ignored, and the valid ones are sent. There is no limit on waiting openings below JavaScript's largest exact integer, 9,007,199,254,740,991 per station. An opening beyond it is refused with an error, and the stored number stays.
+
+**Large numbers take several requests.** One request holds at most 100 views of a station, and each confirmed part is subtracted before the next is sent. With more than 50 stations waiting, they take turns: a request continues after the station that was sent last, also after a restart. Likes go first. At 60 requests per minute, 10,000 waiting views of one station take about two minutes.
 
 **Migration of earlier builds.** Development builds of Phase 6E.1 stored one record per event (`radioEvent:*`) and a random `radioInstallationId`. The first delivery turns valid events into pending numbers and deletes the records and the ID, in one transaction. Events that such a build had sent without an answer may be counted again. This has no effect on public users, since no such build was published. A build with live radio off leaves all of this untouched.
 

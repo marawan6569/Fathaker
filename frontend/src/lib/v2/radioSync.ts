@@ -227,9 +227,9 @@ export class RadioSync {
   private async flush(): Promise<void> {
     const { dbName, onChange } = this.o;
     for (let limit = MAX_ENTRIES; ; ) {
-      const { pending, queued } = await loadRadioState(dbName);
+      const { pending, lastSent, queued } = await loadRadioState(dbName);
       if (!queued) return;
-      const batch = takeBatch(pending, limit);
+      const batch = takeBatch(pending, limit, lastSent);
       const size = Object.keys(batch.views).length + batch.likes.length;
       const result = await this.deliver(batch);
       if (!result && size > 1) {
