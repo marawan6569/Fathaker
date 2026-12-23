@@ -116,6 +116,7 @@
   {/if}
   <div class="home-library"><a href="/المكتبة/"><i class="fa-layer-group"></i> المكتبة دون اتصال</a><span>{$offline.message}</span>
     {#if IS_V2_PRODUCT}<a href="/المصادر/">المصادر والتراخيص</a>{/if}
+    <a href="/الخصوصية/">سياسة الخصوصية</a>
     {#if $installPrompt}<button onclick={() => $installPrompt && installApp($installPrompt)}>تثبيت فذكر</button>{/if}
   </div>
 </div>

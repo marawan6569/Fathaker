@@ -17,6 +17,7 @@ const files = fs
           "__data.json",
           "المكتبة/index.html",
           "المصادر/index.html",
+          "الخصوصية/index.html",
           "radio/index.html",
           "verses/mushaf/index.html",
           "verses/search/index.html",

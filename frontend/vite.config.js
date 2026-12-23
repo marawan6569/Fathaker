@@ -70,6 +70,7 @@ export default {
           "/verses/mutashabihat/",
           "/المكتبة/",
           "/المصادر/",
+          "/الخصوصية/",
         ],
         handleUnseenRoutes({ routes, message }) {
           // The neutral catalog intentionally contains zero stations.

@@ -43,7 +43,7 @@ const PUBLICATION_MODES = { production: "public_eligible", private_development: 
 const PRECACHED_PATHS = [
   ...STATIC_ASSET_PATHS,
   /^(?:index\.html|station-shell\.html|__data\.json)$/,
-  /^(?:المكتبة|المصادر|radio|verses\/(?:mushaf|search|mutashabihat))\/index\.html$/,
+  /^(?:المكتبة|المصادر|الخصوصية|radio|verses\/(?:mushaf|search|mutashabihat))\/index\.html$/,
   /^radio\/[-\p{L}\p{M}\p{N}_]+\/index\.html$/u,
   /^_app\/(?:version\.json|immutable\/[\w./-]+\.(?:js|css|woff2|svg|png|webp))$/,
   /^local-media\/(?:catalog\.json|\d+-thumb\.webp)$/,
