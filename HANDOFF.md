@@ -2,7 +2,54 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
-## Priority 18 · Phase 6E.1 — Live Radio Services (IMPLEMENTED — PENDING INDEPENDENT REVIEW)
+## Priority 19 · Phase 6E.1-R1 — Approximate Radio Counters and Audit Remediation (IMPLEMENTED — PENDING INDEPENDENT VERIFICATION)
+
+**Status:** **PHASE 6E.0B — OWNER ACCEPTED — CLOSED** · **PHASE 6E.1-R1 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION** · **PHASE 6E.2 — NOT STARTED**. All commits above `5f605690a12448eaae50c7d538d6ad025c21d758` (`origin/v2`) are local. Nothing was pushed, merged, deployed or published.
+
+An independent audit blocked `5fd25c6` with nine findings. The owner then replaced exactly-once counting by approximate cumulative counters. [Contract, semantics, accepted inaccuracies and the finding table](docs/v2/phase6e1-live-radio.md).
+
+| Commit | Content |
+|---|---|
+| `a8ed6158bd0a1fc3275051db8ecfe5124963e2f4` | API, counters, migration, contracts, backend tests |
+| `dcf10becc1efb55a5b901df545bbb44734dd33f6` | Service worker and preview server: a station named `api` |
+| `10e894762053a5c28406b1958486f66bc745721c` | Client: pending numbers, visits bound to a station, favorites, empty catalog |
+| `3043b98df3e05e1d44e9f1f25cf807801df4fc16` | Tests, and a database check in every Django process |
+| `718ef3f6df52b914b6bbda1c98063a6b88ea1108` | A visit that ends early is counted. **The qualified commit** (tree `b8b94395fb7f85c9a42f97840b966c54a399cc33`) |
+| last | Documentation only |
+
+- **Server:** views and likes are two columns on `Radio`. The tables for receipts and likes and the prune command are gone. Migration `0011_radio_is_active` adds one column.
+- **API:** `POST /radio/api/events/` takes `{"views": {"1": 5}, "likes": [1]}`. No ID of an event or a device. A repeated request counts again.
+- **Client:** one record of pending numbers instead of one record per event. A confirmed request subtracts exactly what it sent.
+- **Counters are written only by `Radio.count`.** Saving a station leaves them out. To set one on purpose, use `update()` or `save(update_fields=…)`.
+- **The old `0011_live_radio_services` was never pushed.** A development database that applied it must be recreated, or migrated back to `radio 0010` with the old code first.
+- **Before deployment:** apply migration `0011` first, add the Hosting rewrite to `/station-shell.html`, forward only the real API paths, and measure `TRUSTED_PROXY_COUNT`.
+
+Qualification of `718ef3f`, each lane in a clean clone:
+
+| Area | Result |
+|---|---|
+| Backend, whole suite | PostgreSQL 17: 215 passed, none skipped. SQLite: 202 passed, 13 PostgreSQL-only skipped. |
+| Project check, migration drift, export | pass |
+| Migrations with the 163 real stations: from zero, forward, backward, database growth | pass on PostgreSQL 17 and SQLite |
+| Type check, `npm test` | pass, 141 passed |
+| Queue and delivery in Chromium, with and without Web Locks | 27 passed |
+| Built app against real Django | 24 passed on PostgreSQL 17, the same 24 on SQLite |
+| Clean builds: V1 site, private with and without live radio, production shell | pass |
+| First installation and offline restart | 9 passed |
+| Whole product: search, Mushaf, playback, offline | pass with live radio on (163 real stations from Django, all 604 Mushaf pages) and off (9 sample pages) |
+| Production client refuses development content | pass |
+| Phase 6B reliability, 6C security, with live radio on | pass |
+| V1 PWA, slow installation and Web Locks | pass |
+
+**Found by the first qualification run:** on `3043b98` the SQLite browser test lost one of five views under load. A visitor who left before the stored catalog was read was not counted. The last code commit corrects this, with a test that failed before it. Everything was then run again.
+
+**Not executed:** the GitHub workflows, an APK build, an emulator, a physical device, Safari, Firefox, live Neon, Firebase Hosting.
+
+**Next Action:** independent verification of Phase 6E.1-R1. Phase 6E.2 starts only after owner acceptance.
+
+## Priority 18 · Phase 6E.1 — Live Radio Services (AUDITED: BLOCKED — REPLACED BY PRIORITY 19)
+
+> **Read this section as history.** Receipts, device IDs and exactly-once counting no longer exist.
 
 **Status:** **PHASE 6E.0B — OWNER ACCEPTED — CLOSED** · **PHASE 6E.1 — IMPLEMENTED — PENDING INDEPENDENT REVIEW** · **PHASE 6E.2 — NOT STARTED**. All commits above `5f605690a12448eaae50c7d538d6ad025c21d758` (`origin/v2`) are local. Nothing was pushed, merged, deployed or published.
 
