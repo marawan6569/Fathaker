@@ -50,12 +50,24 @@ const MOMENT = 300;
 let latest: Decision = UNANSWERED;
 /** The highest revision this page has come across, also of choices it did not go by. The visitor's next one is higher. */
 let seen = UNANSWERED.revision;
-/** The latest grant that another tab has told of. It may not be to be seen in the storage here yet. */
+/** The latest grant that another tab has told of. */
 let toldGrant = UNANSWERED.revision;
 /** This page has to see to it that its refusal is stored: it was given here, or in a tab that could not write it down. */
 let entrusted = false;
 /** The Android app has stored the refusal. */
 let heldNatively = false;
+/**
+ * Refusals that were given in a page which could not read the storage, so that they have no revision: nobody can say yet
+ * what they are later than. Each has a random name. It was given `at` the latest, and `time` is what the clock said then.
+ * While there is one, no grant counts in this page, whatever is stored. A page that can read the storage settles it, see
+ * `settlePending`.
+ */
+const pending = new Map<number, { at: number; time: number }>();
+/** The revisions they were given then. */
+const settled = new Map<number, number>();
+/** The last grant that was given in this page. `at` is always a time of `performance.now()`, which goes on whatever the clock says. */
+let ownGrant = { revision: UNANSWERED.revision, at: -Infinity };
+let settling: ReturnType<typeof setTimeout> | undefined;
 let generation = 0;
 let route: RouteLabel = "/other/";
 let adapter: Adapter | null = null;
@@ -129,22 +141,113 @@ function apply(next: Decision, chosen = false): void {
 }
 
 /** A choice from elsewhere. Between two grants there may have been a refusal that was not heard of here. */
-function adopt(next: Decision): void {
+function adopt(next: Decision, stored = true): void {
+  const refused = latest.answer === "denied";
   if (latest.answer === "granted" && next.answer === "granted") apply({ ...next, answer: null });
   apply(next);
-  consentProblem.set(null);
+  // A page that has refused goes on saying what may not last, or could not be saved, until a refusal is stored.
+  if ((stored && !pending.size) || !refused) consentProblem.set(null);
 }
 
-/** The visitor is told if the next start may not know of it. */
-function storeRefusal(chosen = false): void {
+/** The visitor is told if the next start may not know of it. True if it is stored, and not only an earlier one. */
+function storeRefusal(chosen = false): boolean {
   if (!saveDecision(latest, chosen) && !heldNatively) consentProblem.set("denial");
   else if (get(consentProblem) === "denial") consentProblem.set(null);
+  const kept = look();
+  return kept.answer === "denied" && kept.revision === latest.revision;
 }
 
 function look(): Stored {
   const kept = readDecision();
   seen = Math.max(seen, kept.revision);
   return kept;
+}
+
+/** What tabs tell each other. The names of refusals are only ever in here. They are not stored and never reported. */
+interface Message {
+  answer?: Consent;
+  revision?: number;
+  /** Otherwise whoever hears of this choice has to store it. */
+  stored?: boolean;
+  /** The refusals without a revision that were given before this choice, or are this one. */
+  settles?: number[];
+  /** Refusals without a revision, how many milliseconds ago each was given at least, and when by the clock. */
+  pending?: Array<[name: number, age: number, time: number]>;
+  /** Whoever knows of a refusal that is not to be found in the storage shall say so. */
+  asks?: boolean;
+}
+/** Every message tells how high the revisions are, because the next choice has to be later than all, in whatever tab. */
+const tell = (message: Message): void => tabs?.postMessage({ ...message, seen });
+
+/** The storage does not tell of the refusal this page goes by, nor has a later grant been told of. */
+function isUntold(): boolean {
+  const kept = look();
+  return latest.answer === "denied" && toldGrant <= latest.revision && !(kept.answer === "denied" && kept.revision >= latest.revision);
+}
+
+/** Says what the others may not know. */
+function report(asks = false): void {
+  const { answer, revision } = latest;
+  const now = performance.now();
+  if (pending.size) tell({ answer, revision, pending: [...pending].map(([name, { at, time }]) => [name, now - at, time]), asks });
+  else if (isUntold()) tell({ answer, revision, stored: false, asks });
+  else tell({ asks });
+}
+
+/** Tells the others of a choice. It was made, or put, after every refusal that is pending here, so these are settled. */
+function announce({ answer, revision }: Decision, stored: boolean): void {
+  const settles = [...pending.keys()];
+  settle(settles, answer, revision);
+  tell({ answer, revision, stored, settles });
+}
+
+function settle(names: number[], answer: Consent, revision: number): void {
+  for (const name of names) {
+    pending.delete(name);
+    settled.set(name, answer === "granted" ? revision - 1 : revision);
+  }
+}
+
+/**
+ * Nobody has done it so far, or has known better. What is later than everything can only be said by who sees what is
+ * stored. If two pages do it in the same moment, they give the same revision, because each has told what it has seen,
+ * and the time is that of the click.
+ */
+function settlePending(): void {
+  settling = undefined;
+  if (!pending.size || look().blind) return;
+  apply(decide("denied", seen, Math.max(...[...pending.values()].map(({ time }) => time))));
+  entrusted = true;
+  announce(latest, storeRefusal(true));
+}
+
+/** A refusal without a revision counts, unless it is certain that it was allowed again since, in this page. */
+function hold(name: number, age: number, time: number): void {
+  const at = Math.min(performance.now() - age, pending.get(name)?.at ?? Infinity);
+  if (at < ownGrant.at - MOMENT && !settled.has(name)) settle([name], "granted", ownGrant.revision);
+  const revision = settled.get(name);
+  if (revision !== undefined) return tell({ answer: "denied", revision, stored: !isUntold(), settles: [name] });
+  pending.set(name, { at, time });
+  if (latest.answer !== "denied") adopt({ answer: "denied", revision: latest.revision - 1 }, false);
+}
+
+/** It may arrive late, so it says which choice it is about. A grant is only taken from the storage. */
+function hear(message: Message & { seen: number }): void {
+  const { answer = null, revision = UNANSWERED.revision, stored = false, settles = [], pending: unsettled = [], asks } = message;
+  if (!Number.isSafeInteger(message.seen)) return;
+  seen = Math.max(seen, message.seen);
+  settle(settles, answer, revision);
+  if (answer === "granted") toldGrant = Math.max(toldGrant, revision);
+  else if (answer === "denied" && revision >= latest.revision) {
+    adopt({ answer, revision }, stored);
+    entrusted = !stored;
+  }
+  for (const refusal of unsettled) hold(...refusal);
+  if (settles.length || unsettled.length) sync();
+  // If it is stored, the storage tells that by itself. If not, this page does it, and soon: the visitor may leave.
+  // But first it hears what else is waiting. After some time asleep that may be a later choice.
+  else if (answer && !stored) storeAfter(0);
+  if (asks) report();
 }
 
 /**
@@ -160,6 +263,14 @@ function look(): Stored {
 function sync(mayStore = false): boolean {
   const kept = look();
   const refused = kept.answer === "denied";
+  if (pending.size) {
+    // Whoever has settled it, or knows that it was given earlier, says so within a moment.
+    if (!kept.blind && settling === undefined) {
+      settling = setTimeout(() => safely(settlePending), MOMENT);
+      report(true);
+    }
+    return false;
+  }
   if (refused && latest.answer !== "denied") adopt(kept.undated ? { ...latest, answer: "denied" } : kept);
   else if (kept.blind) return false;
   else if (latest.answer === "denied" && (kept.revision < latest.revision || (kept.revision === latest.revision && !refused))) {
@@ -199,32 +310,27 @@ export function startAnalytics(): boolean {
     window.addEventListener("storage", ({ key }) => {
       if (key === null || key === CONSENT_KEY) safely(sync);
     });
-    // Reaches the other tabs even if nothing could be stored. It may arrive late, so it says which choice it is
-    // about. A grant is only taken from the storage.
+    // Reaches the other tabs even if nothing could be stored.
     if (typeof BroadcastChannel === "function") {
       tabs = new BroadcastChannel("fathaker-analytics");
-      tabs.onmessage = ({ data }) => safely(() => {
-        const revision = Number(data?.revision);
-        if (!Number.isSafeInteger(revision)) return;
-        seen = Math.max(seen, revision);
-        if (data.answer === "granted") toldGrant = Math.max(toldGrant, revision);
-        else if (data.answer === "denied" && revision >= latest.revision) {
-          adopt({ answer: "denied", revision });
-          entrusted = !data.stored;
-        }
-        // If it is stored, the storage tells that by itself. If not, this page does it, and soon: the visitor may leave.
-        // But first it hears what else is waiting. After some time asleep that may be a later choice.
-        if (!data.stored) storeAfter(0);
-      });
+      tabs.onmessage = ({ data }) => safely(() => hear(data));
     }
-    // A page that was frozen has heard neither.
-    window.addEventListener("pageshow", () => safely(sync));
+    // A page that slept has missed what was said, or hears it only now. What it was about to do has to wait for that.
+    const wake = () => safely(() => {
+      clearTimeout(settling);
+      settling = undefined;
+      report(true);
+      sync();
+    });
+    window.addEventListener("pageshow", ({ persisted }) => (persisted ? wake() : safely(sync)));
+    document.addEventListener("resume", wake);
     document.addEventListener("visibilitychange", () => safely(sync));
     const kept = look();
     if (kept.undated) latest = { ...latest, answer: "denied" }; // as in `sync`
     else if (kept.answer || kept.certain) latest = kept;
     consent.set(latest.answer);
     adapter.setConsent(latest.answer, false);
+    report(true);
     // The cookie alone would end one day. It may also just be about to go, because it was allowed again elsewhere.
     if (kept.undated) setTimeout(() => safely(() => {
       sync();
@@ -241,26 +347,29 @@ export function startAnalytics(): boolean {
 /** The visitor has answered. Each answer is a new choice, also if it is the same as the last. */
 export function setConsent(choice: "granted" | "denied"): void {
   if (!adapter) return;
-  let stored = false;
   if (choice === "denied") {
     const { blind } = look();
-    apply(decide("denied", seen, blind), true); // stop first: storing may fail, and so may cleaning up
+    if (blind) pending.set(Math.random(), { at: performance.now(), time: Date.now() });
+    // Stop first: storing may fail, and so may cleaning up.
+    apply(blind ? { answer: "denied", revision: seen } : decide("denied", seen), true);
     consentProblem.set(null);
-    safely(() => {
-      storeRefusal(true);
-      const kept = look();
-      stored = kept.answer === "denied" && kept.revision === latest.revision; // and not only an earlier one
-    });
+    let stored = false;
+    safely(() => (stored = storeRefusal(true)));
+    safely(() => (blind ? report() : announce(latest, stored)));
   } else {
     safely(sync);
     const next = decide("granted", seen);
     seen = next.revision; // for a moment it is there for the other tabs, even if it has to be removed again
-    stored = saveDecision(next, true);
-    if (!stored) return safely(() => void (sync() || consentProblem.set("grant")));
+    if (!saveDecision(next, true)) return safely(() => {
+      report();
+      if (!sync()) consentProblem.set("grant");
+    });
+    // First this: some things are reported as soon as `apply` runs, and nothing is while a refusal is pending.
+    safely(() => announce(next, true));
     apply(next, true);
+    ownGrant = { revision: next.revision, at: performance.now() };
     consentProblem.set(null);
   }
-  safely(() => tabs?.postMessage({ ...latest, stored }));
 }
 
 /** Whoever measures something over time starts again from nothing, whenever consent is given or withdrawn. */

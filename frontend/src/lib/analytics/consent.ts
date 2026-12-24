@@ -4,7 +4,8 @@
  *
  * Every choice has a revision: the time it was made, or one more than the highest that its page has come across, if
  * the clock says less. That includes choices which do not count there. Delayed messages and what is stored are
- * compared by it. It never leaves the device.
+ * compared by it. It never leaves the device. A page that cannot read the storage does not know what a refusal has to
+ * be later than. No number can stand for that, see `pending` in `index.ts`.
  *
  * Storage can be full, blocked or broken. A grant only counts once it can be read back. A refusal has to
  * survive a restart even when it cannot be written, so it tries harder: it overwrites the grant, or removes it,
@@ -29,18 +30,13 @@ export const UNANSWERED: Decision = { answer: null, revision: -1 };
 export interface Stored extends Decision {
   /** False if a refusal may be there that cannot be read. The answer is then no grant, though one may be stored. */
   readonly certain: boolean;
-  /** Not even the revision can be read. */
+  /** Not even the revision can be read, so there may be any grant. */
   readonly blind: boolean;
   /** A refusal of which only the cookie tells, which does not say when. The revision is that of a grant beside it, if any. */
   readonly undated: boolean;
 }
-/** Later than any clock. */
-const FAR_AHEAD = 1e14;
-/** `seen` is the highest revision known. A refusal also has to end a grant that its page cannot see at all: `blind`. */
-export const decide = (answer: Consent, seen: number, blind = false): Decision => ({
-  answer,
-  revision: Math.max(Date.now() + (blind ? FAR_AHEAD : 0), seen + 1),
-});
+/** `seen` is the highest revision known, `time` when the visitor chose. */
+export const decide = (answer: Consent, seen: number, time = Date.now()): Decision => ({ answer, revision: Math.max(time, seen + 1) });
 
 /** Without a revision it was stored by an earlier version, and anything later replaces it. */
 const parse = (text: string | null): Decision => {
@@ -107,7 +103,7 @@ function saveDenial(text: string, chosen: boolean): boolean {
 
 /** `chosen`: the visitor has just answered. A grant is only ever stored then, never to restore one. */
 export const saveDecision = ({ answer, revision }: Decision, chosen = false): boolean =>
-  answer === "granted" ? saveGrant(`granted:${revision}`) : saveDenial(`denied:${revision}`, chosen);
+  answer === "granted" ? saveGrant(`granted:${revision}`) : saveDenial(`denied:${Math.max(revision, 0)}`, chosen);
 
 export const forgetDecision = (): void => void attempt(() => localStorage.removeItem(CONSENT_KEY));
 /** A tab that still runs an earlier version sees its answer disappear, and stops as well. */

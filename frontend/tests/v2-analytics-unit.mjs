@@ -331,10 +331,14 @@ describe("the stored choice", () => {
     const ahead = Date.now() + 1e9;
     assert.deepEqual(choice.decide("denied", ahead), denied(ahead + 1), "although the clock was put back");
     assert.ok(Math.abs(choice.decide("granted", UNANSWERED.revision).revision - Date.now()) < 1000);
-    const unseen = choice.decide("denied", UNANSWERED.revision, true);
-    assert.ok(unseen.revision > ahead, "and a refusal is later than a grant that cannot be seen");
-    assert.equal(save(unseen), true);
-    assert.deepEqual(now(), unseen);
+    assert.equal(save(denied(ahead + 1)), true);
+    assert.deepEqual(now(), denied(ahead + 1));
+  });
+
+  test("a refusal of which nobody knows when it was given is stored as older than any choice", () => {
+    assert.equal(save(denied(UNANSWERED.revision)), true);
+    assert.equal(kept.get(choice.CONSENT_KEY), "denied:0");
+    assert.deepEqual(now(), denied(0));
   });
 
   test("how late a grant is dated is known also where it does not count", () => {
