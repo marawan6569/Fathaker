@@ -247,7 +247,8 @@ function hear(message: Message & { seen: number }): void {
   // If it is stored, the storage tells that by itself. If not, this page does it, and soon: the visitor may leave.
   // But first it hears what else is waiting. After some time asleep that may be a later choice.
   else if (answer && !stored) storeAfter(0);
-  if (asks) report();
+  // Whoever knows less than this page would date the next choice too low if the clock was set back.
+  if (asks || message.seen < seen) report();
 }
 
 /**

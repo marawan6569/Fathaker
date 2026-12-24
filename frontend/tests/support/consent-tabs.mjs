@@ -7,8 +7,9 @@
  *
  * Who was first is known here by the order of the clicks alone. A tab may not send, or say that it is allowed, once it was
  * refused there or anything has arrived there that tells of that, also through other tabs, until somebody has allowed it
- * later. That has to be accepted, or the tab sees it in the storage, where it is for a moment even if it fails. `enter`
- * sees to it in every test. It knows nothing of revisions or of how the module compares them.
+ * later and that was accepted. An attempt that fails is in the storage for a moment. While a tab sees it there it may go
+ * by it, and it may go on saying so, but not sending, while it cannot look any more. `enter` sees to it in every test. It
+ * knows nothing of revisions or of how the module compares them.
  */
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -81,10 +82,11 @@ class Tab {
   /** The last click that refused it, as far as anything has arrived here that tells of it, and as far as the page could read that. */
   refusal = 0;
   known = 0;
-  /** The click whose grant the page saw in the storage when it last read it, whether or not that was accepted. */
-  #read = 0;
-  /** The changes that it sees now. */
-  #sees = { storage: -1, cookie: -1 };
+  /** The click whose grant the page saw in the storage when it last read it, and the latest that it ever saw there. */
+  #sees = 0;
+  #saw = 0;
+  /** The changes that have arrived here. */
+  #at = { storage: -1, cookie: -1 };
   #sentAgainst = 0;
   #mistake = null;
   /** What is reported in the moment in which it is allowed was sent. */
@@ -120,14 +122,14 @@ class Tab {
       if (value === tab.cache) return;
       const told = tells(value?.startsWith("denied"));
       const index = browser.changes.push({ value, before: browser.stored, by: tab, click: tab.click, told }) - 1;
-      [tab.cache, tab.#sees.storage, tab.#own.storage, browser.stored] = [value, index, index, value];
+      [tab.cache, tab.#at.storage, tab.#own.storage, browser.stored] = [value, index, index, value];
       send("storage", told, (other) => other.#changed(index));
     };
     /** Nobody is told of a changed cookie. */
     const refuse = (value) => {
       const told = tells(value);
       const index = browser.cookieChanges.push({ value, before: browser.cookie, told }) - 1;
-      [tab.cookie, tab.#sees.cookie, tab.#own.cookie, browser.cookie] = [value, index, index, value];
+      [tab.cookie, tab.#at.cookie, tab.#own.cookie, browser.cookie] = [value, index, index, value];
       send("cookie", told, (other) => other.#cookieChanged(index));
     };
     for (const [way, changes, view, seen] of [
@@ -135,19 +137,20 @@ class Tab {
       ["cookie", browser.cookieChanges, "cookie", (index) => this.#cookieChanged(index)],
     ]) {
       const [index, last] = [changes.length - 1, changes.at(-1)];
-      this.#sees[way] = index;
+      this.#at[way] = index;
       if (last && unseen === way) {
         this[view] = last.before;
-        this.#sees[way]--;
+        this.#at[way]--;
         this.waiting.push({ way, told: last.told, run: () => seen(index) });
       }
     }
     /** Null if a test has put there what is seen. */
-    const seen = (way, changes, value) => (changes[this.#sees[way]]?.value === value ? changes[this.#sees[way]] : null);
+    const seen = (way, changes, value) => (changes[this.#at[way]]?.value === value ? changes[this.#at[way]] : null);
     const readStorage = () => {
       const change = seen("storage", browser.changes, tab.cache);
       if (change?.value?.startsWith("denied")) tab.known = Math.max(tab.known, change.told);
-      tab.#read = change?.value?.startsWith("granted") ? change.click.order : 0;
+      tab.#sees = change?.value?.startsWith("granted") ? change.click.order : 0;
+      tab.#saw = Math.max(tab.#saw, tab.#sees);
       return tab.cache;
     };
     const readCookie = () => {
@@ -190,7 +193,7 @@ class Tab {
           tab.sent++;
           tab.events.push(event);
           const refusal = Math.max(tab.refusal, tab.known);
-          if (Math.max(browser.allowed, tab.#read) <= refusal) tab.#sentAgainst = refusal;
+          if (Math.max(browser.allowed, tab.#sees) <= refusal) tab.#sentAgainst = refusal;
         },
         error: (...what) => tab.errors.push(what),
       },
@@ -205,16 +208,16 @@ class Tab {
 
   #changed(index) {
     if (index < this.#own.storage) return;
-    [this.cache, this.#sees.storage] = [this.browser.changes[index].value, index];
+    [this.cache, this.#at.storage] = [this.browser.changes[index].value, index];
     for (const run of this.#listeners.storage ?? []) run({ key: "fathaker-analytics-consent-3" });
   }
 
   #cookieChanged(index) {
-    if (index >= this.#own.cookie) [this.cookie, this.#sees.cookie] = [this.browser.cookieChanges[index].value, index];
+    if (index >= this.#own.cookie) [this.cookie, this.#at.cookie] = [this.browser.cookieChanges[index].value, index];
   }
 
   cleared() {
-    [this.cache, this.cookie, this.#sees] = [null, false, { storage: -1, cookie: -1 }];
+    [this.cache, this.cookie, this.#at] = [null, false, { storage: -1, cookie: -1 }];
     for (const run of this.#listeners.storage) run({ key: null });
     this.later(0);
   }
@@ -248,7 +251,7 @@ class Tab {
     this.later(0);
     assert.ifError(this.#mistake);
     assert.equal(this.#sentAgainst, 0, `sent although click ${this.#sentAgainst} refused it and is known here, and nobody has allowed it since`);
-    assert.ok(this.answer !== "granted" || this.known <= Math.max(this.browser.allowed, this.#read), `says that it is allowed although click ${this.known} refused it and is known here`);
+    assert.ok(this.answer !== "granted" || this.known <= Math.max(this.browser.allowed, this.#saw), `says that it is allowed although click ${this.known} refused it and is known here`);
     return this.sent > before;
   }
   choose(answer) {

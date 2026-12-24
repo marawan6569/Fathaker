@@ -244,6 +244,31 @@ describe("the order of choices", () => {
     nobodySends(browser);
   });
 
+  test("a tab that knows less than another is told so, and what is chosen there counts although the clock was set back", () => {
+    const browser = new Browser();
+    const [a, b, d] = [browser.open(), browser.open(), browser.open()];
+    browser.settle();
+    for (const tab of [b, d]) tab.leave();
+    for (const part of PARTS) b.faults.add(part);
+    a.agree();
+    a.faults.add("read storage");
+    a.refuse();
+    a.agree(); // This fails, and with it goes what was stored.
+    a.close();
+    assert.deepEqual([browser.stored, browser.cookie], [null, true]);
+    b.comeBack(); // It asks, but the other one still sleeps.
+    b.receive();
+    b.repair();
+    d.comeBack(); // It asks as well, before it sees how late the refusal was dated.
+    browser.settle();
+    nobodySends(browser);
+    browser.now -= HOUR;
+    b.agree();
+    browser.settle();
+    everybodySends(browser);
+    everybodySends({ tabs: [browser.open()] }, "after a restart");
+  });
+
   test("without faults the last click counts in every tab, also after the clock was set back", () => {
     const browser = allowed(3);
     for (let i = 0; i < 40; i++) {
@@ -586,6 +611,24 @@ describe("the order of choices", () => {
       holdsAfterRestart(browser);
     });
 
+    test("and the tab that settles it cannot store it and is soon the only one: it does so later", () => {
+      const browser = allowed();
+      const [a] = browser.tabs;
+      for (const part of ["write storage", "write cookies"]) a.faults.add(part);
+      const c = refusing(browser);
+      a.receive();
+      c.close();
+      a.later();
+      browser.settle();
+      assert.equal(a.problem, "denial");
+      a.repair();
+      a.enter();
+      browser.settle();
+      assert.match(browser.stored, /^denied/);
+      assert.equal(a.problem, null);
+      holdsAfterRestart(browser);
+    });
+
     test("and a page that was in the history meanwhile asks what it has missed", () => {
       const browser = allowed(2);
       const [a, d] = browser.tabs;
@@ -627,8 +670,11 @@ describe("the order of choices", () => {
         browser.now -= back;
         refusing(browser).close();
         for (const tab of [a, d, a, d]) tab.receive(); // the refusal, and what they ask each other
+        const { length } = browser.changes;
         for (const tab of [a, d]) tab.later(); // before they hear of each other again
+        const dated = browser.changes.slice(length).map(({ value }) => value);
         assert.match(browser.stored, /^denied/);
+        assert.deepEqual(dated, [browser.stored, browser.stored], "each has stored it, with the same revision");
         for (const tab of [a, d, a, d]) tab.receive();
         d.agree(); // It is stored, and a does not see that yet.
         a.later();
@@ -921,9 +967,9 @@ describe("the order of choices", () => {
     "everything works, but clocks jump": { faults: [], jumps: true, arrives: true },
     "parts fail and clocks jump": { faults: [...PARTS, "messages"], jumps: true, arrives: true, again: [384115] },
     "parts fail and nothing arrives in time": { faults: [...PARTS, "messages"], jumps: false, arrives: false, again: [149930, 1059712] },
-    "parts fail, clocks jump and pages sleep": { faults: [...PARTS, "messages"], jumps: true, arrives: true, sleep: true },
+    "parts fail, clocks jump and pages sleep": { faults: [...PARTS, "messages"], jumps: true, arrives: true, sleep: true, again: [95763] },
     "storage and cookies fail, clocks jump and everybody hears of every click": {
-      faults: PARTS, jumps: true, arrives: true, human: true, again: [15646, 16430, 105562, 108657, 120748, 164407, 172598, 189391, 208108],
+      faults: PARTS, jumps: true, arrives: true, human: true, again: [15646, 16430, 44329, 105562, 108657, 120748, 164407, 172598, 189391, 208108],
     },
     "it is refused without being able to read and allowed again, over and over, and clocks jump": { faults: PARTS, jumps: true, arrives: true, human: true, cycles: true },
   };
