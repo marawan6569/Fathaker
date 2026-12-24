@@ -221,9 +221,6 @@ function settlePending(): void {
   announce(latest, storeRefusal(true));
 }
 
-/** Off, just below what this page goes by. A higher number could end a later grant whose page does not know that number. */
-const withoutRevision = (): Decision => ({ answer: "denied", revision: latest.answer === "denied" ? latest.revision : latest.revision - 1 });
-
 /** A refusal without a revision counts, unless it is certain that it was allowed again since, in this page. */
 function hold(name: number, age: number, time: number): void {
   const at = Math.min(performance.now() - age, pending.get(name)?.at ?? Infinity);
@@ -231,7 +228,7 @@ function hold(name: number, age: number, time: number): void {
   const revision = settled.get(name);
   if (revision !== undefined) return tell({ answer: "denied", revision, stored: !isUntold(), settles: [name] });
   pending.set(name, { at, time });
-  if (latest.answer !== "denied") adopt(withoutRevision(), false);
+  if (latest.answer !== "denied") adopt({ answer: "denied", revision: latest.revision - 1 }, false);
 }
 
 /** It may arrive late, so it says which choice it is about. A grant is only taken from the storage. */
@@ -355,7 +352,7 @@ export function setConsent(choice: "granted" | "denied"): void {
     const { blind } = look();
     if (blind) pending.set(Math.random(), { at: performance.now(), time: Date.now() });
     // Stop first: storing may fail, and so may cleaning up.
-    apply(blind ? withoutRevision() : decide("denied", seen), true);
+    apply(blind ? { answer: "denied", revision: seen } : decide("denied", seen), true);
     consentProblem.set(null);
     let stored = false;
     safely(() => (stored = storeRefusal(true)));
@@ -367,7 +364,6 @@ export function setConsent(choice: "granted" | "denied"): void {
     if (!saveDecision(next, true)) return safely(() => {
       report();
       if (!sync()) consentProblem.set("grant");
-      else ownGrant = { revision: latest.revision, at: performance.now() }; // the one from before is still there, and confirmed
     });
     // First this: some things are reported as soon as `apply` runs, and nothing is while a refusal is pending.
     safely(() => announce(next, true));

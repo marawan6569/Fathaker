@@ -560,37 +560,6 @@ describe("the order of choices", () => {
       }
     });
 
-    test("and only a tab that sleeps knows of that: what was allowed since then counts when it wakes up", () => {
-      for (const failed of [false, true]) for (const full of [false, true]) for (const wakes of ["resume", "comeBack"]) {
-        const about = `${failed ? "after an attempt to agree that failed" : "simply so"}, ${full ? "the disk is full" : "all can be stored"}, ${wakes}`;
-        const browser = allowed();
-        const c = browser.open(PARTS);
-        if (failed) {
-          c.ahead = HOUR; // So it knows a number that is higher than that of the next grant, and that no other tab knows.
-          c.agree();
-          assert.equal(c.accepted, false);
-          c.ahead = 0;
-        }
-        browser.tabs[0].close();
-        browser.pass(5000);
-        c.refuse();
-        c.leave();
-        browser.pass(5000);
-        const d = browser.open(); // It finds the grant from before.
-        if (full) d.faults.add("write storage"); // That grant stays then, and the visitor confirms it.
-        d.agree();
-        assert.ok(d.accepted, about);
-        browser.settle();
-        c[wakes]();
-        browser.settle();
-        assert.ok(d.enter(), about);
-        for (const tab of [c, d]) tab.repair();
-        browser.settle();
-        everybodySends(browser, about);
-        everybodySends({ tabs: [browser.open()] }, `${about}, after a restart`);
-      }
-    });
-
     test("and it is allowed again before another tab has settled that", () => {
       const browser = allowed(2);
       const [a, d] = browser.tabs;
@@ -990,7 +959,6 @@ describe("the order of choices", () => {
    * in time. `human`: everything has arrived everywhere before anybody clicks, and then a grant has to count as well.
    * `cycles`: who refuses it cannot read what is stored, and who allows it can. That again and again, in ever new tabs.
    * `sleep`: pages sleep for a while in the background, or in the history of their tabs where no message reaches them.
-   * Then a grant has to count if its tab can prove it, see `proof`.
    * `again`: rounds in which something went wrong while the module or these rules were written.
    *
    * What has to happen is known from the clicks alone, see `Tab.enter`, and from what the visitor was told.
@@ -1004,28 +972,17 @@ describe("the order of choices", () => {
       faults: PARTS, jumps: true, arrives: true, human: true, again: [15646, 16430, 44329, 105562, 108657, 120748, 164407, 172598, 189391, 208108],
     },
     "it is refused without being able to read and allowed again, over and over, and clocks jump": { faults: PARTS, jumps: true, arrives: true, human: true, cycles: true },
-    "storage is blocked or full, clocks jump, pages sleep and all others hear of every click": {
-      faults: ["write storage"], jumps: true, arrives: true, human: true, cycles: true, sleep: true, again: [25118, 58902],
-    },
   };
   const ACTS = ["agree", "refuse", "enter", "enter", "storage", "cookie", "message", "later", "open", "open unseen", "close"];
   const CYCLES = ["agree", "agree", "refuse", "refuse", "enter", "message", "later", "open", "open", "close", "repair", "clock", "clock"];
   /** Plays one course and throws if something is wrong. Each step brings its own random numbers, so that others can be left out. */
-  const course = (steps, { faults, arrives, human, cycles, sleep }, count, log = []) => {
+  const course = (steps, { faults, arrives, human, cycles }, count, log = []) => {
     const browser = new Browser();
     let last = null; // Nobody has agreed yet, which is as good as a refusal.
     let unseen = 0;
     /** The last click that refused it, and whether the visitor may rely on that it lasts. */
     let refusal = 0;
     let lasts = true;
-    /**
-     * With `human`: the tab of the last grant, as long as it stays awake and nothing more fails there. It can say that
-     * every refusal came earlier, unless a tab hears of one only after a sleep, when nobody can say how old that is.
-     * And unless one has a revision that is not stored, because its tab could read but not write: then it is not `plain`.
-     */
-    let proof = null;
-    let plain = true;
-    const checkPlain = () => plain &&= !browser.tabs.some((one) => refusal && one.refusal === refusal && one.faults.has("write storage") && !one.faults.has("read storage"));
     browser.open(); browser.open();
     for (const [what, where, which, chance, time] of steps) {
       const pick = (list) => list[Math.floor(which * list.length)];
@@ -1040,8 +997,6 @@ describe("the order of choices", () => {
         if (arrives) tab.receive("storage", "cookie");
         if (what === "agree") {
           tab.agree();
-          const late = browser.tabs.some((one) => one.waiting.some(({ way, told }) => way === "message" && told > tab.known));
-          proof = human && tab.accepted && plain && !late ? tab : null;
           if (tab.accepted) last = "granted";
           else {
             count.notAccepted++;
@@ -1050,7 +1005,6 @@ describe("the order of choices", () => {
           }
         } else {
           if (tab.faults.has("read storage") && ++unseen) count[unseen > 1 ? "unseenAgain" : "unseen"]++;
-          proof = null;
           tab.refuse();
           [last, lasts, refusal, tab.refused] = ["denied", true, browser.clicks, browser.clicks];
           assert.notEqual(tab.problem, "grant", "what is said is about this choice");
@@ -1068,14 +1022,13 @@ describe("the order of choices", () => {
       else if (what === "repair") tab.repair();
       else if (what.startsWith("open")) {
         const early = what === "open unseen" ? pick(["storage", "cookie"]) : null;
-        const broken = !faults.length || chance > (cycles ? 0.8 : 0.4) ? [] : chance > (cycles ? 0 : 0.2) ? PARTS : [pick(PARTS.filter((part) => faults.includes(part)))];
+        const broken = !faults.length || chance > (cycles ? 0.8 : 0.4) ? [] : chance > (cycles ? 0 : 0.2) ? PARTS : [pick(PARTS)];
         more = ` ${broken} ${early ?? ""}`;
         if (browser.tabs.length < 4) browser.open(broken, 0, early);
       } else if (what === "close") {
         if (human) browser.settle();
         tab.receive("storage", "cookie");
         tab.later();
-        checkPlain();
         if (here.length > 1 && !tab.stuck) {
           tab.close();
           // It has said that this refusal may not last. Then it does if another tab has heard of it, and that one stays.
@@ -1086,8 +1039,6 @@ describe("the order of choices", () => {
       } else if (what === "comeBack" || what === "resume") browser.tabs.find((one) => one.away)?.[what]();
       else if (chance < 0.5) browser.now -= (more = Math.floor(which * 2 * HOUR));
       else tab.ahead = more = pick(Object.values(CLOCKS));
-      if (tab === proof && ["leave", "close", "fault", "blind"].includes(what)) proof = null;
-      checkPlain();
       log.push(`${at} ${what}${more && ` ${more}`}`);
       for (const each of browser.tabs) if (each.problem !== "grant") each.warned = each.problem === "denial"; // an attempt to agree that failed changes nothing
       const quiet = browser.tabs.some((one) => one.refused === refusal && one.problem === null);
@@ -1103,8 +1054,7 @@ describe("the order of choices", () => {
     const sent = sending(browser);
     if (last === null || holds) assert.ok(!sent.some(Boolean), "the withdrawal does not hold");
     if (last === "denied" && !holds) count.warned++;
-    if (last === "granted" && proof) count.proved++;
-    if (last === "granted" && (proof || !faults.length || (human && !sleep))) assert.ok(sent.every(Boolean), "a tab does not follow the grant");
+    if ((human || !faults.length) && last === "granted") assert.ok(sent.every(Boolean), "a tab does not follow the grant");
     if (last === "denied" || last === "granted") count[last]++;
     if (last === "granted") count.silentTabs += sent.filter((one) => !one).length;
 
@@ -1122,9 +1072,8 @@ describe("the order of choices", () => {
   };
   for (const [world, rules] of Object.entries(WORLDS)) {
     test(`${ROUNDS} random rounds in which ${world}: a withdrawal holds, or its tab says that it may not last`, () => {
-      const count = { denied: 0, granted: 0, notAccepted: 0, unseen: 0, unseenAgain: 0, warned: 0, silentTabs: 0, proved: 0 };
-      const asleep = rules.sleep ? ["leave", "leave", "comeBack", "resume"] : [];
-      const actions = rules.cycles ? [...CYCLES, ...(rules.sleep ? ["fault", ...asleep] : [])] : [...ACTS, ...(rules.faults.length ? ["refuse", "fault", "fault", "repair", "blind", "blind"] : []), ...(rules.jumps ? ["clock"] : []), ...asleep];
+      const count = { denied: 0, granted: 0, notAccepted: 0, unseen: 0, unseenAgain: 0, warned: 0, silentTabs: 0 };
+      const actions = rules.cycles ? CYCLES : [...ACTS, ...(rules.faults.length ? ["refuse", "fault", "fault", "repair", "blind", "blind"] : []), ...(rules.jumps ? ["clock"] : []), ...(rules.sleep ? ["leave", "leave", "comeBack", "resume"] : [])];
       const failure = (steps, counts = {}, log) => {
         try {
           return void course(steps, rules, counts, log);
@@ -1153,7 +1102,6 @@ describe("the order of choices", () => {
       }
       assert.deepEqual([...wrong].map(([what, rounds]) => [what, rounds.length, rounds.slice(0, 2)]), []);
       assert.ok(count.denied > ROUNDS / 4 && count.granted > ROUNDS / 10, JSON.stringify(count));
-      if (rules.human && rules.sleep) assert.ok(count.proved > ROUNDS / 10, JSON.stringify(count));
       if (rules.faults.length) assert.ok(count.unseenAgain > ROUNDS / 4, `more than one refusal without being able to read: ${JSON.stringify(count)}`);
       if (process.env.CONSENT_ROUNDS) console.log(world, count);
     });
