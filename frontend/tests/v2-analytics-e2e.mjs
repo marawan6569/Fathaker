@@ -169,6 +169,7 @@ describe("website analytics", { concurrency: 6 }, () => {
     const app = await visit(t, "staging", { choice: "granted" });
     await app.go("/verses/search/");
     await app.page.locator("#search-text").waitFor();
+    await hit(app, "page_view", 2); // until the frame is there, only 20 events wait for it
     const shown = [];
     for (const [typed] of TYPED) {
       await app.search(typed);
