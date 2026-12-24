@@ -2,7 +2,8 @@
  * Phase 6E.2: which of the visitor's choices counts when tabs compete, clocks are set back, messages come late and
  * parts of the browser fail. With the real module in simulated tabs, see support/consent-tabs.mjs. No browser.
  *
- * CONSENT_MATRIX=<file> writes down the table of the first test. CONSENT_ROUNDS=<n> plays more random rounds.
+ * CONSENT_MATRIX=<file> writes down the table of the first test. CONSENT_ROUNDS=<n> plays more random rounds, and
+ * CONSENT_STEPS=<n> longer sequences, also with several faults at once.
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -10,6 +11,7 @@ import { describe, test } from "node:test";
 import { Browser, HOUR, PARTS } from "./support/consent-tabs.mjs";
 
 const ROUNDS = Number(process.env.CONSENT_ROUNDS ?? 4000);
+const STEPS = Number(process.env.CONSENT_STEPS ?? 3);
 const subsets = (parts) => parts.reduce((all, part) => [...all, ...all.map((set) => [...set, part])], [[]]);
 const CLOCKS = { "right": 0, "an hour behind": -HOUR, "an hour ahead": HOUR };
 /** The first tab has allowed it. */
@@ -45,7 +47,7 @@ describe("the order of choices", () => {
         const held = browser.cookie || !browser.stored?.startsWith("granted");
         if (!held) assert.equal(b.problem, "denial", `${about}: it says that this may not last`);
         if (held && !faults.some((fault) => fault.startsWith("read"))) assert.equal(b.problem, null, about);
-        a.receive("storage");
+        a.receive("storage", "cookie");
         if (messages !== "late") a.receive("message");
         if (held || messages === "in time") assert.equal(a.enter(), false, `${about}: in the other tab`);
         browser.settle();
@@ -92,6 +94,64 @@ describe("the order of choices", () => {
       browser.settle();
       browser.tabs.length = 0;
       assert.equal(browser.open().enter(), accepted, `${about}: after a restart`);
+    }
+  });
+
+  test("a grant counts although other tabs first see only a part of it, in whatever order it arrives", () => {
+    // The refusal before it could not be stored, or not be read back, so that there is a cookie as well.
+    const WAYS = ["storage", "cookie", "message"];
+    const orders = WAYS.flatMap((first) => WAYS.filter((way) => way !== first).map((second) => [first, second, WAYS.find((way) => way !== first && way !== second)]));
+    for (const fault of ["read storage", "write storage"]) for (const looks of [false, true]) for (const known of ["the refusal", "the cookie of it", "nothing of it"]) for (const order of orders) {
+      const about = `cannot ${fault}, ${order.join(", then ")}, ${looks ? "with" : "without"} an event after each, the other tab knows ${known}`;
+      const browser = allowed(3);
+      const [a, b, c] = browser.tabs;
+      b.faults.add(fault);
+      b.refuse();
+      assert.ok(browser.cookie, about);
+      a.receive();
+      if (known === "the refusal") c.receive();
+      if (known === "the cookie of it") c.receive("cookie");
+      b.close();
+      a.agree();
+      assert.equal(a.answer, "granted", about);
+      for (const way of order) {
+        c.receive(way);
+        if (looks) c.enter();
+      }
+      browser.settle();
+      everybodySends(browser, about);
+      noGrantRestored(browser);
+      browser.settle();
+      everybodySends({ tabs: [browser.open()] }, `${about}: after a restart`);
+    }
+  });
+
+  test("a grant that was refused does not come back when the cookie of the refusal is lost", () => {
+    const browser = allowed(2);
+    const [a, b] = browser.tabs;
+    b.faults.add("write storage").add("messages");
+    b.refuse();
+    b.close();
+    a.receive("cookie");
+    nobodySends(browser);
+    a.cookie = browser.cookie = false;
+    assert.match(browser.stored, /^granted/);
+    nobodySends(browser, "the page remembers it");
+  });
+
+  test("what only the cookie tells is written down a moment after the start, unless the page cannot see what it would replace", () => {
+    for (const fault of [null, "read storage"]) {
+      const browser = allowed();
+      const [tab] = browser.tabs;
+      tab.faults.add("write storage");
+      tab.refuse();
+      tab.close();
+      const grant = browser.stored;
+      const next = browser.open(fault ? [fault] : []);
+      assert.deepEqual([next.answer, browser.stored], ["denied", grant], "not at once");
+      browser.settle();
+      assert.equal(browser.stored, fault ? grant : grant.replace("granted", "denied"));
+      nobodySends(browser);
     }
   });
 
@@ -176,6 +236,68 @@ describe("the order of choices", () => {
     noGrantRestored(browser);
   });
 
+  /**
+   * Whatever can happen in two tabs and in those opened later, one step after the other, while something fails in the
+   * second. At human speed: when somebody clicks, what was clicked before has arrived in that tab, and the cookies, which
+   * are not sent but looked up, everywhere.
+   */
+  const ACTIONS = [
+    ...[0, 1].flatMap((tab) => ["refuse", "agree"].map((what) => [what, tab])),
+    ...[0, 1, 2, 3].flatMap((tab) => ["storage", "cookie", "message", "enter"].map((what) => [what, tab])),
+    ["close", 1], ["open", null], ["open", "storage"], ["open", "cookie"],
+  ];
+  /** Undefined if the last step cannot happen then. `last` is null if there is nothing to expect. */
+  const play = (faults, steps) => {
+    const browser = allowed(2);
+    const tabs = [...browser.tabs];
+    faults.forEach((fault) => tabs[1].faults.add(fault));
+    let last = "granted";
+    for (const [what, at] of steps) {
+      const tab = tabs[at];
+      if (what === "open" ? tabs.length === 4 : !browser.tabs.includes(tab)) return;
+      if (what === "open") tabs.push(browser.open([], 0, at));
+      else if (what === "enter") tab.enter();
+      else if (what === "close") {
+        tab.receive("storage", "cookie");
+        tab.close();
+      } else if (what === "refuse" || what === "agree") {
+        for (const each of browser.tabs) each.receive("cookie");
+        tab.receive();
+        tab[what]();
+        if (what === "refuse") last = tab.problem === "denial" && faults.includes("messages") ? null : "denied";
+        else if (tab.answer === "granted" && !tab.problem) last = "granted";
+        else if (last === "granted") last = null; // The attempt has ended the grant that was there.
+      } else if (tab.waiting.some(({ way }) => way === what)) tab.receive(what);
+      else return;
+    }
+    return { browser, broken: tabs[1], last };
+  };
+  for (const faults of subsets([...PARTS, "messages"])) {
+    if (faults.length > 1 && !process.env.CONSENT_STEPS) continue;
+    test(`${STEPS} steps in any order, ${faults.join(", ") || "nothing"} fails: the last click counts in every tab`, () => {
+      const wrong = [];
+      let played = 0;
+      const walk = (before) => {
+        for (const action of ACTIONS) {
+          const steps = [...before, action];
+          const state = play(faults, steps);
+          if (!state) continue;
+          const { browser, broken, last } = state;
+          for (let i = 0; i < 2; i++) { browser.settle(); sending(browser); }
+          browser.settle();
+          browser.open(); // the next start
+          const sent = sending({ tabs: browser.tabs.filter((tab) => tab !== broken || last === "denied" || !faults.length) });
+          if (last && !sent.every((one) => one === (last === "granted"))) wrong.push(`${last}: ${steps.map((step) => step.join(" ")).join("; ")}`);
+          played++;
+          if (steps.length < STEPS) walk(steps);
+        }
+      };
+      walk([]);
+      assert.deepEqual(wrong.slice(0, 5), [], `${wrong.length} of ${played}`);
+      assert.ok(played > 300, String(played));
+    });
+  }
+
   /** Small and repeatable, so that a failure names the round to play again. */
   const dice = (seed) => () => {
     seed = (seed + 0x6d2b79f5) | 0;
@@ -196,7 +318,7 @@ describe("the order of choices", () => {
   for (const [world, { faults, jumps, arrives }] of Object.entries(WORLDS)) {
     test(`${ROUNDS} random rounds in which ${world}: no withdrawal is ever undone`, () => {
       const count = { denied: 0, granted: 0, notAccepted: 0, silentTabs: 0 };
-      const actions = ["agree", "refuse", "enter", "enter", "storage", "message", "open", "close"];
+      const actions = ["agree", "refuse", "enter", "enter", "storage", "cookie", "message", "later", "open", "open unseen", "close"];
       if (faults) actions.push("refuse", "fault", "fault", "repair");
       if (jumps) actions.push("clock");
       for (let seed = 1; seed <= ROUNDS; seed++) {
@@ -217,7 +339,7 @@ describe("the order of choices", () => {
           log.push(`${at} ${what}`);
           browser.now += Math.floor(random() * 3000);
           if (what === "agree" || what === "refuse") {
-            if (arrives) tab.receive("storage");
+            if (arrives) tab.receive("storage", "cookie");
             if (what === "agree") {
               tab.agree();
               if (tab.answer === "granted" && tab.problem === null) [last, allowed] = ["granted", ++clicks];
@@ -235,13 +357,19 @@ describe("the order of choices", () => {
             }
           } else if (what === "enter") {
             if (tab.enter()) assert.ok(!(tab.refused > allowed), round("nobody has allowed it since it was refused here"));
-          } else if (what === "storage" || what === "message") tab.receive(what);
+          } else if (["storage", "cookie", "message"].includes(what)) tab.receive(what);
+          else if (what === "later") {
+            if (arrives) tab.receive("storage", "cookie");
+            tab.later();
+          }
           else if (what === "fault") tab.faults.add(pick([...PARTS, "messages"]));
           else if (what === "repair") tab.repair();
-          else if (what === "open") {
-            if (browser.tabs.length < 4) browser.open(faults && random() < 0.3 ? [pick(PARTS)] : []);
+          else if (what.startsWith("open")) {
+            const unseen = what === "open unseen" ? pick(["storage", "cookie"]) : null;
+            if (browser.tabs.length < 4) browser.open(faults && random() < 0.3 ? [pick(PARTS)] : [], 0, unseen);
           } else if (what === "close") {
-            tab.receive("storage");
+            tab.receive("storage", "cookie");
+            tab.later();
             // One that has said that its refusal may not last, or cannot know that, has to stay.
             if (browser.tabs.length > 1 && !tab.warned && !tab.stuck) tab.close();
           } else if (random() < 0.5) browser.now -= Math.floor(random() * 2 * HOUR);

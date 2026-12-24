@@ -338,13 +338,15 @@ describe("the stored choice", () => {
   test("how late a grant is dated is known also where it does not count", () => {
     save(granted(5));
     broken.add("read cookie"); // there may be a refusal in it
-    assert.deepEqual(readDecision(), { answer: null, revision: 5, certain: false, blind: false });
+    assert.deepEqual(readDecision(), { answer: null, revision: 5, certain: false, blind: false, undated: false });
     broken.add("get");
-    assert.deepEqual(readDecision(), { ...UNANSWERED, certain: false, blind: true });
+    assert.deepEqual(readDecision(), { ...UNANSWERED, certain: false, blind: true, undated: false });
     broken.clear();
-    assert.deepEqual(readDecision(), { ...granted(5), certain: true, blind: false });
+    assert.deepEqual(readDecision(), { ...granted(5), certain: true, blind: false, undated: false });
     cookie = "fathaker-analytics-refused=1";
-    assert.deepEqual(readDecision(), { ...denied(5), certain: true, blind: false });
+    assert.deepEqual(readDecision(), { ...denied(5), certain: true, blind: false, undated: true });
+    kept.set(choice.CONSENT_KEY, "denied:6");
+    assert.deepEqual(readDecision(), { ...denied(6), certain: true, blind: false, undated: false });
   });
 
   test("a grant counts only if it can be read back", () => {
@@ -396,6 +398,18 @@ describe("the stored choice", () => {
 
   test("the cookie, which the server sees, says no more than that there was a refusal", () => {
     save(granted(5));
+  test("a refusal made now sets the cookie again, because a grant in another tab may just be removing it", () => {
+    save(granted(5));
+    for (const part of ["set", "remove"]) broken.add(part);
+    let written = 0;
+    const { get, set } = Object.getOwnPropertyDescriptor(document, "cookie");
+    Object.defineProperty(document, "cookie", { get, set: (text) => { written++; set(text); } });
+    for (const [chosen, wanted] of [[true, 1], [false, 1], [true, 2]]) {
+      assert.equal(save(denied(6), chosen), true);
+      assert.equal(written, wanted, "and one that is only repeated relies on it");
+    }
+  });
+
     for (const part of ["set", "remove"]) broken.add(part);
     save(denied(1766530000123));
     assert.equal(cookie, "fathaker-analytics-refused=1");

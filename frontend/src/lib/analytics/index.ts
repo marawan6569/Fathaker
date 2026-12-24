@@ -44,6 +44,8 @@ export const consent = writable<Consent>(null);
 /** The choice could not be stored: a grant was not accepted, or a refusal may be gone after a restart. */
 export const consentProblem = writable<"grant" | "denial" | null>(null);
 
+/** Milliseconds, more than it takes until every page has heard of a choice. */
+const MOMENT = 300;
 /** The choice this page goes by. */
 let latest: Decision = UNANSWERED;
 /** The highest revision this page has come across, also of choices it did not go by. The visitor's next one is higher. */
@@ -134,8 +136,8 @@ function adopt(next: Decision): void {
 }
 
 /** The visitor is told if the next start may not know of it. */
-function storeRefusal(): void {
-  if (!saveDecision(latest) && !heldNatively) consentProblem.set("denial");
+function storeRefusal(chosen = false): void {
+  if (!saveDecision(latest, chosen) && !heldNatively) consentProblem.set("denial");
   else if (get(consentProblem) === "denial") consentProblem.set(null);
 }
 
@@ -148,19 +150,25 @@ function look(): Stored {
 /**
  * Compares this page with the storage, which another tab may have changed. True if events may be sent.
  *
- * A stored refusal counts whatever its revision: whoever refused may not have known how late the grant is dated.
+ * A stored refusal counts whatever its revision: whoever refused may not have known how late the grant is dated. One that
+ * only a cookie tells of ends the choice this page goes by, and no later one: while a grant is being stored, the cookie
+ * of the refusal before it is still there for a moment.
  * Nothing in here writes a grant, only the visitor's click does, so that none can come back over a refusal. And only
- * a page that is entrusted with it writes a refusal: another one may just not see yet what has been chosen since.
+ * a page that is entrusted with it writes a refusal: another one may just not see yet what has been chosen since. For
+ * the same reason it does so a moment later, `mayStore`.
  */
-function sync(): boolean {
+function sync(mayStore = false): boolean {
   const kept = look();
   const refused = kept.answer === "denied";
-  if (refused && latest.answer !== "denied") adopt(kept);
+  if (refused && latest.answer !== "denied") adopt(kept.undated ? { ...latest, answer: "denied" } : kept);
   else if (kept.blind) return false;
   else if (latest.answer === "denied" && (kept.revision < latest.revision || (kept.revision === latest.revision && !refused))) {
-    if (entrusted && toldGrant <= latest.revision) storeRefusal();
+    if (entrusted && toldGrant <= latest.revision) {
+      if (mayStore) storeRefusal();
+      else storeAfter(MOMENT);
+    }
   } else if (refused) {
-    latest = kept;
+    if (!kept.undated) latest = kept;
     if (get(consentProblem) === "denial") consentProblem.set(null); // another tab could store it
   } else if (!kept.certain) return false;
   else if (kept.answer === "granted") {
@@ -168,6 +176,8 @@ function sync(): boolean {
   } else if (latest.answer === "granted") apply({ ...latest, answer: null }); // it is gone
   return latest.answer === "granted";
 }
+
+const storeAfter = (delay: number) => void setTimeout(() => safely(() => sync(true)), delay);
 
 function safely(work: () => void): void {
   try {
@@ -202,18 +212,28 @@ export function startAnalytics(): boolean {
           adopt({ answer: "denied", revision });
           entrusted = !data.stored;
         }
-        // If it is stored, the storage tells that by itself. What is to be read there now may still be older.
-        if (!data.stored) sync();
+        // If it is stored, the storage tells that by itself. If not, this page does it, and soon: the visitor may leave.
+        // But first it hears what else is waiting. After some time asleep that may be a later choice.
+        if (!data.stored) storeAfter(0);
       });
     }
     // A page that was frozen has heard neither.
     window.addEventListener("pageshow", () => safely(sync));
     document.addEventListener("visibilitychange", () => safely(sync));
     const kept = look();
-    if (kept.answer || kept.certain) latest = kept;
+    if (kept.undated) latest = { ...latest, answer: "denied" }; // as in `sync`
+    else if (kept.answer || kept.certain) latest = kept;
     consent.set(latest.answer);
     adapter.setConsent(latest.answer, false);
-    if (latest.answer === "denied" && !kept.blind) saveDecision(latest); // the cookie alone would end one day
+    // The cookie alone would end one day. It may also just be about to go, because it was allowed again elsewhere.
+    if (kept.undated) setTimeout(() => safely(() => {
+      sync();
+      const still = look();
+      if (still.undated && !still.blind && still.revision >= latest.revision) {
+        latest = still;
+        storeRefusal();
+      }
+    }), MOMENT);
   });
   return adapter !== null;
 }
@@ -227,7 +247,7 @@ export function setConsent(choice: "granted" | "denied"): void {
     apply(decide("denied", seen, blind), true); // stop first: storing may fail, and so may cleaning up
     consentProblem.set(null);
     safely(() => {
-      storeRefusal();
+      storeRefusal(true);
       const kept = look();
       stored = kept.answer === "denied" && kept.revision === latest.revision; // and not only an earlier one
     });
@@ -235,7 +255,7 @@ export function setConsent(choice: "granted" | "denied"): void {
     safely(sync);
     const next = decide("granted", seen);
     seen = next.revision; // for a moment it is there for the other tabs, even if it has to be removed again
-    stored = saveDecision(next);
+    stored = saveDecision(next, true);
     if (!stored) return safely(() => void (sync() || consentProblem.set("grant")));
     apply(next, true);
     consentProblem.set(null);

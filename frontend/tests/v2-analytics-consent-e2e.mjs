@@ -111,6 +111,7 @@ describe("consent and attribution", { concurrency: 6 }, () => {
       await app.go("/verses/search/");
       await settle();
       assert.deepEqual([app.requests.length, await app.frames()], [sent, 0], "after a restart, although the old grant is still there");
+      await eventually(() => stored(app.page), (kept) => kept === "denied", "which is now replaced: the cookie would end one day");
       await app.settings();
       await app.choose("مسموح");
       await app.go("/radio/");

@@ -31,6 +31,8 @@ export interface Stored extends Decision {
   readonly certain: boolean;
   /** Not even the revision can be read. */
   readonly blind: boolean;
+  /** A refusal of which only the cookie tells, which does not say when. The revision is that of a grant beside it, if any. */
+  readonly undated: boolean;
 }
 /** Later than any clock. */
 const FAR_AHEAD = 1e14;
@@ -66,10 +68,11 @@ export function readDecision(): Stored {
   const storage = attempt(() => ({ answer, revision } = parse(localStorage.getItem(CONSENT_KEY))));
   const cookies = attempt(() => (refused = document.cookie.split("; ").includes(REFUSED)));
   const certain = storage && cookies;
+  const undated = refused && answer !== "denied";
   // The cookie overrules whatever could not be overwritten beside it.
   if (refused) [answer, revision] = ["denied", Math.max(revision, 0)];
   else if (answer === "granted" && !certain) answer = null;
-  return { answer, revision, certain, blind: !storage };
+  return { answer, revision, certain, blind: !storage, undated };
 }
 
 /** True if the next start will find this grant. Otherwise nothing of it stays behind. */
@@ -85,23 +88,26 @@ function saveGrant(text: string): boolean {
   return false;
 }
 
-/** True if the next start will not find a grant. */
-function saveDenial(text: string): boolean {
+/**
+ * True if the next start will not find a grant. A refusal made just now does not rely on a cookie that is already there:
+ * another tab, in which it was allowed again, may be removing it.
+ */
+function saveDenial(text: string, chosen: boolean): boolean {
   const safe = () => {
-    const { answer, certain } = readDecision();
-    return answer === "denied" || (certain && answer === null);
+    const { answer, certain, undated } = readDecision();
+    return answer === "denied" ? !(undated && chosen) : certain && answer === null;
   };
   const written = attempt(() => localStorage.setItem(CONSENT_KEY, text));
   if (safe()) return true;
   if (!written || !readDecision().blind) forgetDecision(); // what was written, but cannot be read back, may be there
   if (safe()) return true;
   refusedCookie(400 * 24 * 60 * 60);
-  return safe();
+  return readDecision().answer === "denied";
 }
 
-/** A grant is only stored when the visitor gives it, never to restore one. */
-export const saveDecision = ({ answer, revision }: Decision): boolean =>
-  (answer === "granted" ? saveGrant : saveDenial)(`${answer}:${revision}`);
+/** `chosen`: the visitor has just answered. A grant is only ever stored then, never to restore one. */
+export const saveDecision = ({ answer, revision }: Decision, chosen = false): boolean =>
+  answer === "granted" ? saveGrant(`granted:${revision}`) : saveDenial(`denied:${revision}`, chosen);
 
 export const forgetDecision = (): void => void attempt(() => localStorage.removeItem(CONSENT_KEY));
 /** A tab that still runs an earlier version sees its answer disappear, and stops as well. */
