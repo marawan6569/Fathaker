@@ -274,20 +274,39 @@ For the release phase. Automated tests do not prove legal compliance; the texts 
 
 ## 13. Cost
 
-| Compressed with gzip | Before 6E.2 | R1, production | R2, analytics off | R2, production website |
+| Compressed with gzip | Before 6E.2 | R2, production website | R3, analytics off | R3, production website |
 |---|---|---|---|---|
-| All JavaScript of the site | 216.8 KB | 226.1 KB | 228.2 KB | 231.1 KB |
-| JavaScript of the radio page | 125.9 KB | 133.0 KB | 130.6 KB | 133.5 KB |
-| Frame | none | 1.3 KB | none | 1.4 KB, after consent |
+| All JavaScript of the site | 216.8 KB | 231.1 KB | 230.4 KB | 233.3 KB |
+| JavaScript of the radio page | 125.9 KB | 133.5 KB | 130.9 KB | 133.8 KB |
+| Frame | none | 1.4 KB | none | 1.4 KB, after consent |
 | Google's tag, from Google | none | 183 KB | none | 183 KB, after consent |
 
-R2 added about 5 KB, mostly the privacy filter, the policy page and the safer consent.
+R2 added about 5 KB to R1, mostly the privacy filter, the policy page and the safer consent. R3 adds the order of the choices and the new rules of the filter. It has no new dependency.
 
 - **Loading**, measured before R1: the radio page in Chromium on a workstation, median of 10: first paint 52 ms in both cases; ready after 391 ms without analytics and 441 ms with it and consent. The tag came from the same machine, so a real network adds its own time, but nothing waits for it.
-- **Android, debug APK:** 8,050,947 bytes with analytics off, 8,053,883 with the debug collector, 10,071,947 with Firebase. The SDK adds about 2.0 MB before any shrinking.
+- **Android, debug APK:** 8,053,659 bytes with analytics off, 8,056,719 with the debug collector, 10,074,823 with Firebase. The SDK adds about 2.0 MB before any shrinking.
 - **While listening:** one short timer every 15 seconds. It runs only while a station plays. Battery use was not measured.
 
 ## 14. Evidence
+
+**R3:** commit `ae4836ea278b0a59873ce556d4ea85bef9cde7a0`, tree `ad4e41a6e557970056a360886478a466984e8e20`, in clean clones on 2026-12-24. Later commits only change documentation.
+
+| Check | Result |
+|---|---|
+| Type check, `npm test` | pass; 205 passed |
+| Built website in Chromium with a stand-in tag | 42 passed |
+| The same with Google's real tag, without a way out of the computer | 42 passed |
+| Android 12 emulator with the real Firebase SDK and an invented configuration: every kind of start watched throughout, storage faults, page views, playback service, 48 searches | pass, judged by the SDK's log and the events it stored |
+| The same start probe on the APK of R2 | finds the fault F3, as it should |
+| Search filter against 975,556 phrases of the Quran | none with a letter withheld |
+| The same emulator with debug analytics: radio with the screen off and the app swiped away, search, Mushaf | pass |
+| Radio counters end to end, their queue, first installation | 26, 39 and 7 passed |
+| Whole product with all 604 pages: search, Mushaf, playback, offline | pass |
+| Website of V1 | builds |
+
+Not repeated, because R3 does not touch them: backend, PostgreSQL and security suites, delivery, fail-closed, V1 PWA, Phase 6B and 6C.
+
+Two earlier runs are not used. `b351901` was stopped after five failed checks; one of them was the defect of our own in §17. In `165fcb6` four of 21 checks failed: a browser test that did not wait for the tag (twice), a case of the Android check that did not create a new activity, and the radio counters while other browser suites ran on the same computer. Alone, the counters passed on the same commit. **The check of R2 "activity destroyed and created again" had not created a new activity either;** it does now.
 
 **R2:** commit `9c33dfba10a7fa4177f412a9d81a2250af780f27`, tree `20a05f7f7b00621cbcff77f55ad688c1a8e3f790`, in clean clones on 2026-12-24. Later commits only change documentation.
 
