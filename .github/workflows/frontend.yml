@@ -47,6 +47,7 @@ jobs:
       - run: npm run test:first-install
       - run: npm run test:radio
       - run: npm run test:analytics-e2e
+      - run: npm run test:search-e2e
       - run: SLOW_INSTALL=1 npm run test:pwa
       - run: WEB_LOCKS=1 npm run test:pwa
 

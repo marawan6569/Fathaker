@@ -89,18 +89,23 @@ const sites = {};
 export const ports = {};
 const servers = [];
 
-/** Builds and serves the named sites. */
+/**
+ * Builds and serves the named sites, and returns the repository of their content: two ayahs, unless `corpus` changes
+ * the packs, or a `published` repository of the private channel.
+ */
 export async function start(...wanted) {
+  const { corpus = () => {}, published } = typeof wanted.at(-1) === "object" ? wanted.pop() : {};
   tmp = createDisposableDir("fathaker-analytics-e2e-");
   const key = makeEd25519Key("syn-private-k1", "private_development");
   const station = (id, name) => ({ id, name, slug: name.replaceAll(" ", "-"), image: null, rank: id, likesCount: 0, viewsCount: 0 });
-  const { repoDir } = buildSyntheticRepo(tmp, {
+  const repoDir = published ?? buildSyntheticRepo(tmp, {
     trustDomain: "private_development", publicationMode: "private_development", channelName: "private-dev", signingKeys: [key], mutashabihatMutator: approvedMutashabihat(),
     packMutator: (packs) => {
       for (const [name, pack] of Object.entries(packs)) packs[name] = JSON.parse(JSON.stringify(pack).replaceAll("هنا", "العلم"));
       packs["radio-catalog"].stations = [station(1, "إذاعة القرآن"), station(2, "إذاعة ثانية")];
+      corpus(packs);
     },
-  });
+  }).repoDir;
   execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2", "-subj", "/CN=recorder.test", "-keyout", path.join(tmp, "tls.key"), "-out", path.join(tmp, "tls.crt")], { stdio: "pipe" });
   tls = { key: fs.readFileSync(path.join(tmp, "tls.key")), cert: fs.readFileSync(path.join(tmp, "tls.crt")) };
   const media = path.join(tmp, "media");
@@ -115,10 +120,12 @@ export async function start(...wanted) {
   };
   await Promise.all(wanted.map(async (name) => {
     sites[name] = path.join(tmp, "sites", name);
-    assertBuilt(await buildSite(cleanCheckout(tmp), { out: sites[name], repo: repoDir, media, mode: "private_development", roots: [key.trustRoot], env: { FATHAKER_RADIO_API: "same-origin", ...settings[name] } }));
+    const content = published ? { bundle: false, entry: "channels/private-dev.json" } : { roots: [key.trustRoot] };
+    assertBuilt(await buildSite(cleanCheckout(tmp), { out: sites[name], repo: repoDir, media, mode: "private_development", ...content, env: { FATHAKER_RADIO_API: "same-origin", ...settings[name] } }));
     servers.push(spawn(process.execPath, [path.resolve(import.meta.dirname, "../../scripts/serve-v2-product.mjs"), sites[name], repoDir, String(ports[name])], { stdio: ["ignore", "ignore", "inherit"] }));
     await eventually(() => fetch(`http://127.0.0.1:${ports[name]}/`).then((r) => r.ok, () => false), Boolean, "the site did not start");
   }));
+  return repoDir;
 }
 export async function stop() {
   for (const child of servers) child.kill();

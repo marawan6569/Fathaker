@@ -270,10 +270,13 @@ export function permit(): Permit | null {
   return allowed ? (`${performance.timeOrigin}/${generation}` as Permit) : null;
 }
 
-/** True if the event was handed over. With a permit, only if consent has not been interrupted since. */
+/**
+ * True if the event was handed over. With a permit, only if consent has not been interrupted since. Parameters that
+ * take work are given as a function. It is only called when the event may be sent, and no failure of it gets out.
+ */
 export function track<N extends EventName>(
   name: N,
-  params: EventParams<N>,
+  params: EventParams<N> | (() => EventParams<N>),
   since: { permit?: Permit | null; route?: RouteLabel } = {},
 ): boolean {
   if (!CONFIG) return false;
@@ -281,7 +284,8 @@ export function track<N extends EventName>(
   safely(() => {
     const now = permit();
     if (!now || (since.permit !== undefined && since.permit !== now)) return;
-    const wire = wireParams(name, params, { route: since.route ?? route, app_mode: appMode() });
+    const given = typeof params === "function" ? params() : params;
+    const wire = wireParams(name, given, { route: since.route ?? route, app_mode: appMode() });
     if (wire) sent = adapter!.send(name, wire);
     else if (CONFIG.environment === "debug") console.error("[analytics] not in the catalog:", name);
   });
