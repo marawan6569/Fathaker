@@ -85,7 +85,7 @@ const IN_ENGLISH = phrase(`road|rd|st|dr|drive|ln|court|ct|circle|cir|way|loop|t
 const ADDRESS = [
   phrase(`و?شارع|عنوان(?:ي|ه|ها|نا)|${THE}عنوان ${THE}(?:منزل|بيت|سكن|شقه|عمل|شركه|مكتب|بريد)${MY}|(?:home|my|mailing|postal) address`),
   phrase(`${THE}صندوق ${THE}بريد|${THE}رمز ${THE}بريدي|ص ب \\d+|p ?o box|zip ?code|(?:${HOUSE.slice(HOUSE.indexOf("street"))})`),
-  phrase(`(?:${HOUSE}|${PLACE.replace("|حي", "")})(?: رقم)? \\d+|\\d+ (?:${HOUSE}|${PLACE.replace("|حي", "")})`),
+  phrase(`(?:${PLACE.replace("|حي", "")})(?: رقم)? \\d+|\\d+ (?:${PLACE.replace("|حي", "")})`),
 ];
 const PLACES = new RegExp(` ${THE}(${HOUSE}|${PLACE})${MY}(?= )`, "gu");
 const HOUSES = phrase(`${THE}(?:${HOUSE})${MY}`);
@@ -118,7 +118,8 @@ function isAddress(term: string, words: string): boolean {
   const isStreet = number || PLACE_NAME.test(words) || /(?<!\p{L})ش[.:]/u.test(term) || (parts.length > 1 && parts.some((part) => /^ ?ش \p{L}{2}/u.test(part)));
   const text = isStreet ? words.replace(/ ش (?=\p{L}{2}|\d)/gu, " شارع ") : words;
   if (ADDRESS.some((pattern) => names(text, pattern))) return true;
-  if (number && IN_ENGLISH.test(text)) return true;
+  // An ordinary word needs its number right beside it, as above. With these it may stand anywhere.
+  if (number && (IN_ENGLISH.test(text) || (HOUSES.test(text) && !REFERENCE.test(text)))) return true;
   const named = text.split(" ").some(isName);
   if ((CONTACT.test(text) && (number || named)) || (HOUSES.test(text) && named)) return true;
   const places = new Set([...text.matchAll(PLACES)].map(([, place]) => place)).size;

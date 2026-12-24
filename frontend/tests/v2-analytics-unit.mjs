@@ -200,6 +200,7 @@ describe("the text of a search", () => {
     "a number with its street and place": [
       "17 canary circle, testville, ca", "17 canary cir", "17 canary gardens, testville", "17 canary holm, testville", "testville; 17 canary holm", "17 canary holm - testville",
       "١٧ ش الكناري، الزهور، مدينة التجربة", "١٧ ش. الكناري", "١٧ ش: الكناري", "ش الكناري ١٧", "ق ٣ ش ١٢ م ٥", "١٧ ط الكناري", "ش. الكناري", "ش الكناري، الزهور", "حي الزهور ش الكناري",
+      "ميدان الكناري ١٧، الزهور", "ميدان الكناري ١٧", "عمارة الزهور ١٢", "١٢ الزهور، عمارة الكناري", "فيلا الكناري رقم ١٧", "شقة الكناري ٥", "بلوك الزهور ٣ مدينة التجربة",
     ],
     "a number that is called a code": ["رمز المصادقة ٣٤ ٥٦", "رمز المصادقه: 34-56", "كود المصادقة 34", "المصادقة 34 56", "للتحقق 34 56", "الرمز المؤقت ٣٤ ٥٦", "٣٤ ٥٦ الرمز", "رمز التوثيق كناري", "الرقم الشخصي ٣٤ ٥٦", "my code is 34 56"],
   };
@@ -232,6 +233,7 @@ describe("the text of a search", () => {
       "Al-Baqarah 255", "Al-Baqarah, Ayah 255", "Al-'Asr", "Al-'Asr 3", "Aal-Imran 5", "An-Nisa", "Ya-Sin", "Ta-Ha", "Surah Al-Kahf, Ayah 10", "Musa and Isa",
       "the heights 46", "walk humbly 25:63", "two gardens 55", "secret of surah 18", "18 a journey", "18 الكهف، موسى", "7 سماوات، الأرض", "للتحقق من الآية 5",
       "شكر", "ش كر", "ما ش الله", "كل ش يء", "كل ش،يء", "الصبر، الصلاة", "التحقق", "رمزا",
+      "عنوان السورة ١٨", "آية ٤٢ بعدت عليهم الشقة",
     ]) for (const found of [0, 3]) assert.equal(status(typed, found), "sent", `${typed} ${found}`);
   });
 
@@ -241,7 +243,7 @@ describe("the text of a search", () => {
       "2 255 الحي القيوم", "الشارع الحكيم", "عنوان السورة", "البقرة 2 255", "العنكبوت 29:41", "سورة 18 آية 10", "صفحة 604", "أحمد", "مريم", "هدى", "نور على نور", "دينا قيما", "يا عيسى ابن مريم", "إبراهيم وإسماعيل",
       "ك ه ي ع ص", "الرحماان", "بر الوالدين", "أصحاب الكهف", "Surah Al Baqarah", "the straight way", "password",
     ]) for (const found of [0, 3]) assert.equal(status(typed, found), "sent", `${typed} ${found}`);
-    for (const typed of ["عمارة المسجد الحرام", "موسى نورا", "بعدت عليهم الشقة"]) assert.equal(status(typed, 1), "sent", typed);
+    for (const typed of ["عمارة المسجد الحرام", "سورة التوبة آية ١٩ عمارة المسجد الحرام", "موسى نورا", "بعدت عليهم الشقة"]) assert.equal(status(typed, 1), "sent", typed);
   });
 
   test("full names and personal stories are held back if the Quran does not have the words", () => {
@@ -396,8 +398,6 @@ describe("the stored choice", () => {
     }
   });
 
-  test("the cookie, which the server sees, says no more than that there was a refusal", () => {
-    save(granted(5));
   test("a refusal made now sets the cookie again, because a grant in another tab may just be removing it", () => {
     save(granted(5));
     for (const part of ["set", "remove"]) broken.add(part);
@@ -410,6 +410,8 @@ describe("the stored choice", () => {
     }
   });
 
+  test("the cookie, which the server sees, says no more than that there was a refusal", () => {
+    save(granted(5));
     for (const part of ["set", "remove"]) broken.add(part);
     save(denied(1766530000123));
     assert.equal(cookie, "fathaker-analytics-refused=1");
