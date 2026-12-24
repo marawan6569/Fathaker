@@ -203,7 +203,7 @@ describe("consent and attribution", { concurrency: 6 }, () => {
         await app.go("/radio/");
         await problem(pages.a).waitFor({ state: "detached" });
       }
-      assert.equal(await stored(pages.a), wanted);
+      await eventually(() => stored(pages.a), (kept) => kept === wanted, "the storage has the later choice");
       const sent = app.requests.length;
       await pages.a.reload();
       await app.go("/verses/search/");
@@ -502,6 +502,7 @@ describe("consent and attribution", { concurrency: 6 }, () => {
     const entry = await app.page.evaluate(() => JSON.stringify({ ...sessionStorage }));
     assert.ok(entry.includes("SynthPrivate@Example.invalid"), "the search itself can be shown again");
     assert.ok(!entry.includes("synthprivate"), "but only as it was typed");
+    await app.page.locator('#status[data-ready="true"]').waitFor({ state: "attached" }); // before that "back" goes unnoticed
     await app.page.goBack();
     await app.page.locator("#search-text").waitFor();
     await hit(app, "search", all.length);

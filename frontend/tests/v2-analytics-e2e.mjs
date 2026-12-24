@@ -41,7 +41,7 @@ describe("website analytics", { concurrency: 6 }, () => {
     await app.page.reload();
     await use();
     assert.equal(await notice.count(), 0, "it is asked once");
-    assert.equal(await app.page.evaluate((key) => localStorage.getItem(key), KEY), "denied");
+    assert.equal(await app.page.evaluate((key) => localStorage.getItem(key)?.split(":")[0], KEY), "denied");
     assert.ok((await app.hook("getRadioState")).queued >= 2, "the station counters do not depend on analytics");
     assert.deepEqual(app.errors, []);
   });
