@@ -25,6 +25,8 @@ import { approvedMutashabihat, buildSyntheticRepo, makeEd25519Key } from "./synt
 const ID = "G-STAGING01";
 export const KEY = CONSENT_KEY;
 export const REAL_TAG = Boolean(process.env.GTAG_JS);
+/** Part of the names of the suites, so that a log says which one it was. */
+export const TAG_NAME = REAL_TAG ? "Google's tag" : "a stand-in tag";
 /** Names a website below another one, to see what cookies of the parent domain do. */
 const PREVIEW = "preview.example.test";
 export const COOKIES = ["fathaker_staging_ga", "fathaker_staging_ga_STAGING01"];

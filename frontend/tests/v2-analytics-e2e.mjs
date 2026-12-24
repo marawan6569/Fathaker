@@ -8,13 +8,13 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { assertCatalog, assertPrivate, COOKIES, eventually, hit, KEY, REAL_TAG, start, stop, visit, wait } from "./support/analytics-browser.mjs";
+import { assertCatalog, assertPrivate, COOKIES, eventually, hit, KEY, REAL_TAG, start, stop, TAG_NAME, visit, wait } from "./support/analytics-browser.mjs";
 import { corpusOf } from "./support/search-corpus.mjs";
 import { PLANTED, TYPED } from "./support/search-phrases.mjs";
 
 const SHOTS = process.env.SCREENSHOT_DIR;
 
-describe("website analytics", { concurrency: 6 }, () => {
+describe(`website analytics with ${TAG_NAME}`, { concurrency: 6 }, () => {
   before(() => start("staging", "debug", "off", { corpus: corpusOf(["كلمة أولى العلم", "كلمة ثانية العلم", ...PLANTED].map((ayah) => ayah.split(" "))) }));
   after(stop);
 
@@ -171,8 +171,10 @@ describe("website analytics", { concurrency: 6 }, () => {
     await app.page.locator("#search-text").waitFor();
     await hit(app, "page_view", 2); // until the frame is there, only 20 events wait for it
     const shown = [];
-    for (const [typed] of TYPED) {
+    for (const [i, [typed]] of TYPED.entries()) {
       await app.search(typed);
+      // Google's tag passes on 20 events at once and then five a second. Nobody searches that fast, but this test would.
+      if (i % 15 === 14) await hit(app, "search", i + 1);
       shown.push(await app.page.evaluate(() => [Number(document.querySelector("#results").dataset.count), document.querySelectorAll("article.ds-result").length, document.querySelector("#search-text").value]));
     }
     assert.deepEqual(shown, TYPED.map(([typed, found]) => [found, found, typed]), "the search and its field do not know of the filter");

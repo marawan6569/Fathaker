@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
-import { assertCatalog, assertPrivate, COOKIES, eventually, hit, KEY, REAL_TAG, start, stop, visit, wait } from "./support/analytics-browser.mjs";
+import { assertCatalog, assertPrivate, COOKIES, eventually, hit, KEY, REAL_TAG, start, stop, TAG_NAME, visit, wait } from "./support/analytics-browser.mjs";
 
 const SHOTS = process.env.SCREENSHOT_DIR;
 /** Longer than any event is on its way. The real tag sends in groups. */
@@ -44,7 +44,7 @@ const lateMessages = () => {
 const problem = (page) => page.getByTestId("analytics-problem");
 const frames = (page) => page.locator('iframe[src^="/analytics/"]').count();
 
-describe("consent and attribution", { concurrency: 6 }, () => {
+describe(`consent and attribution with ${TAG_NAME}`, { concurrency: 6 }, () => {
   before(() => start("staging", "preview"));
   after(stop);
 
