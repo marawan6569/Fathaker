@@ -80,7 +80,7 @@ Same place, tab **Custom metrics**, scope Event, unit **Seconds**. 50 places. Al
 
 ## D. Events and parameters
 
-The [table in the contract](phase6e2-unified-analytics.md) (§2) is the only list, and a test compares it with the code. On Android `page_view` arrives as `screen_view`, or as `route_view` in the visit in which someone agrees. `search` and `page_view` are standard names of GA4, all others are our own. GA4 adds `session_start`, `first_visit` or `first_open`, `user_engagement`, and on Android updates and removals.
+The [table in the contract](phase6e2-unified-analytics.md) (§2) is the only list, and a test compares it with the code. On Android `page_view` arrives as `screen_view`, and as `route_view` after every start of the app, until it has been left and opened again. `search` and `page_view` are standard names of GA4, all others are our own. GA4 adds `session_start`, `first_visit` or `first_open`, `user_engagement`, and on Android updates and removals.
 
 ## E. Descriptions
 
@@ -92,9 +92,9 @@ The names and descriptions of B and C can be copied into the forms. Keep a list 
 
 | Topic | Report | Made from | Dimension | Metrics | Filter |
 |---|---|---|---|---|---|
-| Use | Pages on both platforms | Pages and screens | Page title and screen name | Views, active users | none |
+| Use | Pages by name. **On Android without `route_view`, so far too low** | Pages and screens | Page title and screen name | Views, active users | none |
 | | Tab, installed, Android | Events | App mode | Active users, event count | Event name = `page_view`, `screen_view`, `route_view` |
-| | All pages, first Android visits included | Events | Page | Event count | the same three |
+| | **All pages on all platforms** | Events | Page | Event count | the same three |
 | Radio | Stations heard | Events | Station | Listening time, background part, active users | `radio_listen` |
 | | Stations opened and played | Events | Station, second: event name | Event count, active users | `radio_open`, `radio_request`, `radio_play` |
 | | Faults | Events | Station, second: playback error | Event count | `radio_error` |
@@ -113,6 +113,7 @@ Build each once in the staging property and check there that GA4 offers the cust
 
 | Question | Calculation |
 |---|---|
+| Pages opened, in all or by page or app mode | count of `page_view` + `screen_view` + `route_view`. Not "Views", which leaves out `route_view`, and do not add the two |
 | Completed searches | count of `search` |
 | Success rate | count of `search` with results other than 0 ÷ count of `search` |
 | Zero-result rate | count of `search` with results = 0 ÷ count of `search` |
@@ -133,6 +134,7 @@ Build each once in the staging property and check there that GA4 offers the cust
 
 - **A `radio_listen` is a part and not a session.** GA4's average of `listen_seconds` is the length of a part. Listening per start is not the length of a session either: a pause and return adds time without a new start, and listening that ran when someone agreed has no start.
 - **Library ready counts people, not events.** Someone who had no library in the morning and had it in the evening is in both groups, so the two together can exceed the number of users. For a clean figure take one day or the newest week.
+- **"Views", views per user, screen paths and time per screen leave out `route_view`.** That is most of the Android use, because it follows every start. Use the event report by "Page" instead. Our own times (`reading_seconds`, `listen_seconds`) are not affected.
 - **Counts and rates answer different questions.** Show the count beside each rate. Below about 100 events a rate says little.
 - **Nobody can say how much is missing.** Only those who agreed are counted, blockers and lost events reduce the numbers, and GA4 estimates users.
 
@@ -157,6 +159,8 @@ Limits: 20 dimensions and 20 metrics, 10 filters per tab, sampling above 10 mill
 Three are enough, of 30 possible: `radio_play`, `mushaf_reading` (a stretch of at least 5 seconds) and `search_result_open`. They stand for the three uses of Fathaker. Use them for reports only, never for advertising.
 
 ## I. Retention and privacy
+
+This is what is to be set up. Nothing of it has been configured yet, in neither property.
 
 | Setting | Production | Staging |
 |---|---|---|
@@ -191,7 +195,8 @@ In the staging property only. Staging web builds send `debug_mode`. For Android:
 - [ ] A search for الرحمة and one for a misspelled word appear in "Search term". A made-up telephone number arrives as `search` with `withheld` and without a text.
 - [ ] A phrase of 20, 50 and 100 Arabic letters arrives whole. Google does not say how it counts them.
 - [ ] No event has an address with `?` or `#`, or a page number. Arabic text is only in `search_term`.
-- [ ] Android: `route_view` in the visit in which one agrees, `screen_view` after leaving and returning. Never both for one page.
+- [ ] Android: `route_view` after every start, `screen_view` after leaving and returning. Never both for one page. The moment of the change may differ; that every page has exactly one is what matters.
+- [ ] `search` with `withheld`, `too_long` and `no_text`, so without `search_term`, is counted. Google describes the parameter as required for this event.
 - [ ] `page_view` and `screen_view` meet in one row of "Page title and screen name".
 - [ ] After withdrawal nothing more arrives, also after a restart and after being offline.
 - [ ] The production property shows nothing of this.
@@ -224,7 +229,8 @@ See the [guide for comparing Ramadan seasons](phase6e2-ramadan-reporting.md).
 | Without a connection | Events are lost | Kept and sent later. Google ignores those that are too old, about three days |
 | Listening with the screen off | Measured while the browser keeps playing | Measured by the playback service |
 | End of a listening | Usually lost when the tab closes, typically since the last part (1, 2, 4, 8, then 10 minutes) | Lost only when the system ends the app |
-| Page views | `page_view` | `screen_view`. `route_view` in the visit in which someone agrees, which GA4's "Views" does not count |
+| Page views | `page_view` | `route_view` after every start, `screen_view` once the app has been left and opened again. GA4's "Views" counts only the second |
+| Time in front, as GA4 measures it | From the consent or the start | Only from the first return to the app |
 | Page of an event | The page it happened on | The same; `/background/` for radio after the app was closed |
 | Users | Per browser. A cleared browser is a new user | Per installation |
 | Offline at the start, `offline` errors | Never reported | Reported |
