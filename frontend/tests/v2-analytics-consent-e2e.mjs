@@ -295,6 +295,174 @@ describe(`consent and attribution with ${TAG_NAME}`, { concurrency: 6 }, () => {
     });
   }
 
+  // Such a tab does not know what its refusal has to be later than, and only a tab that can read is able to find out.
+  const cannotRead = () => {
+    const { getItem, setItem, removeItem } = Storage.prototype;
+    const blocked = () => { throw new DOMException("blocked", "SecurityError"); };
+    const except = (method) => function (key, ...rest) { return key.startsWith("fathaker-analytics-consent") ? blocked() : method.call(this, key, ...rest); };
+    Object.assign(Storage.prototype, { getItem: except(getItem), setItem: except(setItem), removeItem: except(removeItem) });
+    Object.defineProperty(document, "cookie", { configurable: true, get: blocked, set: blocked });
+    window.repair = () => { Object.assign(Storage.prototype, { getItem, setItem, removeItem }); delete document.cookie; };
+  };
+  const setBack = (ms) => { const now = Date.now; Date.now = () => now() - ms; };
+  const cannotTell = () => { delete window.BroadcastChannel; };
+  /** Allows it at the very moment in which this tab is told of a refusal, before the app has heard of that. */
+  const allowAtOnce = () => {
+    window.first = new BroadcastChannel("fathaker-analytics");
+    window.first.onmessage = ({ data }) => { if (window.atOnce && data.answer === "denied") { window.atOnce = false; document.querySelector('[data-analytics-choice="granted"]').click(); } };
+  };
+  const scripts = (...all) => all.map(([script, ...args]) => `(${script})(${args.map((arg) => JSON.stringify(arg)).join()});`).join("\n");
+  const go = (page, address) => page.locator(`header nav a[href="${address}"]`).first().click();
+  const library = async (page) => {
+    await page.locator('a[href="/المكتبة/"]').first().evaluate((link) => link.click());
+    await page.getByTestId("settings-analytics").waitFor();
+  };
+  const search = async (page, text) => {
+    await go(page, "/verses/search/");
+    await page.locator("#search-text").fill(text);
+    await page.locator("#search-btn").click();
+    await page.waitForFunction(() => document.querySelector("#results")?.dataset.seq);
+  };
+  /** What a visitor sees in the settings of a tab, and whether Google's tag is in it. */
+  const shown = (page) => page.evaluate(() => ({
+    chosen: document.querySelector('[data-analytics-choice][aria-pressed="true"]')?.dataset.analyticsChoice,
+    warned: Boolean(document.querySelector('[data-testid="analytics-problem"]')),
+    frames: document.querySelectorAll('iframe[src^="/analytics/"]').length,
+  }));
+  const OFF = { chosen: "denied", warned: false, frames: 0 };
+  const mentions = (app, text) => app.requests.filter((request) => { try { return decodeURIComponent(decodeURIComponent(request)).includes(text); } catch { return request.includes(encodeURIComponent(text)); } }).length;
+
+  for (const [name, clocks] of [["15 seconds", [15_000]], ["an hour", [3_600_000]], ["again and again", [15_000, 0, 3_600_000]]]) {
+    test(`it is refused in a tab that cannot read what is stored, allowed again and refused once more, clock set back ${name}`, async (t) => {
+      const app = await visit(t, "staging", { at: "/المكتبة/" });
+      const a = app.page;
+      const revision = () => a.evaluate((key) => Number(localStorage.getItem(key).split(":")[1]), KEY);
+      await app.choose("مسموح");
+      let refusing = await app.open("/المكتبة/", scripts([cannotRead]));
+      await app.choose("غير مسموح", refusing);
+      await wait(1000);
+      assert.deepEqual([await stored(a), await app.frames(), await frames(refusing)], ["denied", 0, 0], "the first time");
+      let back = 0;
+      for (const [n, clock] of clocks.entries()) {
+        await refusing.close();
+        const views = () => app.named("page_view").filter(({ params }) => params.route === "/radio/").length;
+        const before = views();
+        await app.choose("مسموح");
+        await app.go("/radio/");
+        await eventually(views, (count) => count > before, "it is allowed again and reported");
+        await app.settings();
+        const grant = await revision();
+        await a.evaluate(setBack, clock);
+        refusing = await app.open("/المكتبة/", scripts([cannotRead], [setBack, (back += clock)]));
+        await app.choose("غير مسموح", refusing);
+        await wait(1000);
+        const sent = app.requests.length;
+        await refusing.evaluate(() => window.repair()); // without a reload
+        await search(refusing, "مريم");
+        await app.go("/verses/mushaf/");
+        await settle();
+        for (const page of [a, refusing]) await library(page);
+        assert.deepEqual(
+          { later: (await revision()) > grant, stored: await stored(a), a: await shown(a), refusing: await shown(refusing), requests: app.requests.length - sent, term: mentions(app, "مريم") },
+          { later: true, stored: "denied", a: OFF, refusing: OFF, requests: 0, term: 0 }, `refusal ${n + 2}`,
+        );
+      }
+      const sent = app.requests.length;
+      await a.reload();
+      await search(a, "مريم");
+      await settle();
+      assert.deepEqual([app.requests.length, await app.frames()], [sent, 0], "after a restart");
+      await app.settings();
+      await app.choose("مسموح");
+      for (const page of [a, refusing]) await search(page, "مريم");
+      await hit(app, "search", 2);
+      assert.deepEqual([await app.frames(), await frames(refusing)], [1, 1], "it can be allowed again, and every tab hears of it");
+      assert.deepEqual(app.errors, []);
+      assertPrivate(app);
+      assertCatalog(app);
+    });
+  }
+
+  /** What becomes of such a refusal in `c` while `a`, where it is allowed, is slow, closed or not to be reached. */
+  const UNSETTLED = {
+    "and gets no answer": ["denied", async ({ a, c, refuse }) => {
+      await a.evaluate(() => (window.hold = true));
+      await refuse();
+      await problem(c).waitFor();
+    }],
+    "and the other tab is closed before it has stored that": ["denied", async ({ a, c, refuse }) => {
+      await a.evaluate(() => (window.hold = true));
+      await refuse();
+      await problem(c).waitFor();
+      await a.close();
+    }],
+    "and that arrives after it was allowed again": ["granted", async ({ a, refuse, allow }) => {
+      await a.evaluate(() => (window.hold = true));
+      await refuse();
+      await wait(1000);
+      await allow();
+      await a.evaluate(() => window.deliver());
+    }],
+    "and that arrives after it was allowed again, when nobody can say any more which was first": ["denied", async ({ a, c, refuse, allow }) => {
+      await a.evaluate(() => (window.hold = true));
+      await refuse();
+      await wait(1000);
+      await allow();
+      await c.close();
+      await a.evaluate(() => window.deliver());
+    }],
+    "while it is allowed elsewhere": ["denied", async ({ a, refuse }) => {
+      await a.evaluate(() => (window.atOnce = true));
+      await refuse();
+      await eventually(() => a.evaluate(() => window.atOnce), (waiting) => waiting === false, "both at once");
+    }],
+    "nor tell anybody": ["denied", async ({ c, refuse }) => {
+      await refuse();
+      await problem(c).waitFor();
+      await wait(1000);
+      assert.equal(await frames(c), 0, "at least it holds there");
+    }, cannotTell],
+  };
+  for (const [name, [wanted, act, also]] of Object.entries(UNSETTLED)) {
+    test(`a tab that cannot read what is stored refuses it ${name}`, async (t) => {
+      const app = await visit(t, "staging", { at: "/المكتبة/", init: lateMessages });
+      const a = app.page;
+      await a.addInitScript(allowAtOnce);
+      await a.reload();
+      await a.getByTestId("settings-analytics").waitFor();
+      await app.choose("مسموح");
+      const c = await app.open("/المكتبة/", scripts([cannotRead], ...(also ? [[also]] : [])));
+      await act({ a, c, refuse: () => app.choose("غير مسموح", c), allow: () => app.choose("مسموح", a) });
+      if (!c.isClosed()) {
+        await c.evaluate(() => window.repair());
+        await search(c, "مريم");
+      }
+      const open = [a, c].filter((page) => !page.isClosed());
+      await eventually(() => stored(open[0]), (kept) => kept === wanted, "the storage has it");
+      await wait(1000); // until everybody has heard of it
+      if (!a.isClosed()) {
+        await a.evaluate(() => window.deliver());
+        await search(a, "مريم");
+      }
+      await settle();
+      const granted = wanted === "granted";
+      const state = granted ? { chosen: "granted", warned: false, frames: 1 } : OFF;
+      for (const page of open) await library(page);
+      assert.deepEqual([await stored(open[0]), ...(await Promise.all(open.map(shown)))], [wanted, ...open.map(() => state)]);
+      const reported = () => app.hits.filter(({ params }) => params.route === "/verses/search/").length;
+      if (granted) assert.equal(app.named("search").length, open.length, "every tab reports again");
+      else assert.deepEqual([mentions(app, "مريم"), reported()], [0, 0]);
+      const before = reported();
+      for (const page of open) await page.close();
+      await search(await app.open("/radio/"), "مريم");
+      await settle();
+      assert.equal(reported() > before, granted, "after a restart");
+      assert.deepEqual(app.errors, []);
+      assertPrivate(app);
+      assertCatalog(app);
+    });
+  }
+
   test("a withdrawal that nothing can store holds, warns, and is stored as soon as that works", async (t) => {
     const app = await visit(t, "staging", { choice: "granted" });
     await hit(app, "page_view");
