@@ -27,12 +27,12 @@ const SCENARIOS = JSON.parse(read("fixtures/listening.json"));
 const HERE = { route: "/verses/search/", app_mode: "browser" };
 const line = (name, params) => [name, ...Object.keys(params).sort().map((key) => `${key}=${params[key]}`)].join(" ");
 
-/** Compiles plain classes of the app together with a small program of `support/`, and runs it. */
-function java(program, classes, input) {
+/** Compiles classes of the app together with a small program, by default one of `support/`, and runs it. */
+function java(program, classes, input, sources = [`${program}.java`]) {
   const dir = createDisposableDir("fathaker-java-");
   try {
     const main = path.resolve(import.meta.dirname, "../android/app/src/main/java/com/fathaker/app");
-    execFileSync("javac", ["-encoding", "UTF-8", "-d", dir, ...classes.map((name) => path.join(main, `${name}.java`)), path.resolve(import.meta.dirname, `support/${program}.java`)], { stdio: "pipe" });
+    execFileSync("javac", ["-encoding", "UTF-8", "-d", dir, ...classes.map((name) => path.join(main, `${name}.java`)), ...sources.map((file) => path.resolve(import.meta.dirname, "support", file))], { stdio: "pipe" });
     return execFileSync("java", ["-Dfile.encoding=UTF-8", "-cp", dir, `com.fathaker.app.${program}`], { input, encoding: "utf8" });
   } finally {
     removeDisposableDir(dir);
@@ -179,6 +179,36 @@ describe("the text of a search", () => {
     ]) for (const found of [0, 3]) assert.equal(status(typed, found), "withheld", `${typed} ${found}`);
   });
 
+  // Every name, address and secret here is invented.
+  const IDENTIFYING = {
+    "a postal address": [
+      "Zelvia Quillcrest, 17 Canary Lane, Testville", "zelvia quillcrest 17 canary lane", "17 Canary Lane, Testville, CA", "17 canary rd", "canary lane testville", "flat 4 canary house",
+      "P O Box 12", "zip code 12", "my address is canary", "عنوان المنزل 12 طريق الكناري مدينة التجربة", "عنوان المنزل ١٢ طريق الكناري مدينة التجربة", "الطريق ١٢ بناية الكناري مدينة التجربة",
+      "شارع الكناري", "٧ شارع الكناري", "شقة 5 الدور 3", "عمارة ١٢", "بيت رقم ۷", "عنواني مدينة التجربة", "فيلا الكناري مدينة التجربة", "ص ب ١٢", "الرمز البريدي ١٢", "منزل ١٢، مدينة التجربة",
+    ],
+    "a secret with its name": [
+      "كلمة مرور كناري بنفسجي", "كلمة المرور: كناري", "كلمةالمرور كناري", "كلمه السر كناري", "کلمه مرور کناری", "وكلمة  المرور – كناري".replace("–", "-"), "كَلِمَةُ مُرُورٍ كناري", "الباسورد كناري", "باس وورد كناري",
+      "رمز التحقق 12 34", "رمز التحقق ١٢ ٣٤", "رمز التحقق ۱۲-۳۴", "رمز التحقق واحد اثنان ثلاثة", "الرقم السري 12 34", "رقمي السري كناري", "الرمز ١٢ ٣٤", "كود التفعيل كناري", "رقم ١٢ ٣٤", "رقم الحساب ١٢ ٣٤",
+      "password blue canary", "passwordcanary", "pass word canary", "p a s s w o r d canary", "pass\u3164word canary", "PIN: 12 34", "verification code 12 34", "otp 12 34", "Bearer cobaltcanary", "user name canary",
+    ],
+    "a number in groups or another script": ["1 2 3 4", "12-3-4", "98 765", "९ ८", "\u0430bc xyz"],
+    "a name, alone or with a way to reach it": ["أحمد محمود", "أحمد محمود ١٧ طريق الكناري", "Zelvia Quillcrest", "أحمد موبايل", "بناية أحمد", "هاتف 12 34"],
+  };
+  for (const [what, all] of Object.entries(IDENTIFYING)) {
+    test(`${what} is held back, whatever was found`, () => {
+      for (const typed of all) for (const found of [0, 3]) assert.deepEqual(searchTerm(typed, found), { term_status: "withheld" }, `${typed} ${found}`);
+    });
+  }
+
+  test("the words of an address, a secret or a name are ordinary words as well", () => {
+    for (const typed of [
+      "كلمة", "كلمة طيبة", "كلمة سواء", "السر وأخفى", "يعلم السر", "كلمة السر", "رمزا", "الطريق", "بيت العنكبوت", "البيت العتيق", "بيت الله الحرام", "المدينة المنورة", "أهل القرية", "دار السلام", "الحي القيوم",
+      "2 255 الحي القيوم", "الشارع الحكيم", "عنوان السورة", "البقرة 2 255", "العنكبوت 29:41", "سورة 18 آية 10", "صفحة 604", "أحمد", "مريم", "هدى", "نور على نور", "دينا قيما", "يا عيسى ابن مريم", "إبراهيم وإسماعيل",
+      "ك ه ي ع ص", "الرحماان", "بر الوالدين", "أصحاب الكهف", "Surah Al Baqarah", "the straight way", "password",
+    ]) for (const found of [0, 3]) assert.equal(status(typed, found), "sent", `${typed} ${found}`);
+    for (const typed of ["عمارة المسجد الحرام", "موسى نورا", "بعدت عليهم الشقة"]) assert.equal(status(typed, 1), "sent", typed);
+  });
+
   test("full names and personal stories are held back if the Quran does not have the words", () => {
     for (const typed of [
       "أحمد محمد علي", "سارة أحمد", "محمد علي", "محمد إبراهيم", "عبد الله محمد", "عبدالرحمن السيد", "خالد الفقي", "أبو محمد", "فلان بن فلان", "Jane Doe", "ahmed samir",
@@ -236,53 +266,129 @@ describe("the stored choice", () => {
     };
     globalThis.location = { protocol: "https:" };
     globalThis.document = {
-      get cookie() { return cookie; },
-      set cookie(text) { if (!broken.has("cookie")) cookie = text.includes("max-age=0") ? "" : text.split(";")[0]; },
+      get cookie() { return part("read cookie", () => cookie)(); },
+      set cookie(text) { part("cookie", () => (cookie = text.includes("max-age=0") ? "" : text.split(";")[0]))(); },
     };
   });
   afterEach(() => { for (const name of ["localStorage", "location", "document"]) delete globalThis[name]; });
 
-  test("a grant counts only if it can be read back", () => {
-    assert.equal(choice.readConsent(), null);
-    assert.equal(choice.saveGrant(), true);
-    assert.equal(choice.readConsent(), "granted");
-    kept.clear();
-    broken.add("set");
-    assert.equal(choice.saveGrant(), false);
-    assert.equal(choice.readConsent(), null);
-    broken.add("get");
-    assert.deepEqual([choice.saveGrant(), choice.readConsent()], [false, "unreadable"]);
+  const [granted, denied] = ["granted", "denied"].map((answer) => (revision) => ({ answer, revision }));
+  const { readDecision: now, saveDecision: save, supersedes, UNANSWERED } = choice;
+
+  test("the later choice counts, whatever it is, and of the same moment the refusal", () => {
+    const later = (a, b) => assert.deepEqual([supersedes(a, b), supersedes(b, a)], [true, false]);
+    later(granted(2), denied(1));
+    later(denied(2), granted(1));
+    later(granted(2), granted(1)); // said again
+    later(denied(1), granted(1));
+    later(denied(0), UNANSWERED);
+    assert.deepEqual([supersedes(denied(1), denied(1)), supersedes(granted(1), granted(1))], [false, false]);
+    const ahead = Date.now() + 1e9;
+    assert.deepEqual(choice.decide("denied", granted(ahead)), denied(ahead + 1), "although the clock was put back");
+    assert.ok(choice.decide("granted", UNANSWERED).revision >= Date.now() - 1000);
   });
 
-  test("a refusal replaces the grant, or removes it, or outranks it", () => {
-    for (const [faults, now, next] of [
-      [[], "denied", "denied"], [["set"], null, null], [["set", "remove"], "denied", "denied"], [["set", "remove", "get"], "denied", "denied"], [["get"], "denied", "denied"],
-    ]) {
-      broken.clear(); kept.clear(); cookie = "";
-      choice.saveGrant();
-      for (const fault of faults) broken.add(fault);
-      assert.equal(choice.saveDenial(), true, faults.join());
-      assert.equal(choice.readConsent(), now, faults.join());
-      broken.clear(); // the next start, with a storage that works again
-      assert.equal(choice.readConsent(), next, faults.join());
-      assert.equal(choice.saveGrant(), true, "and it can be allowed again");
-      assert.equal(choice.readConsent(), "granted");
-      assert.equal(cookie, "");
+  test("a grant counts only if it can be read back", () => {
+    assert.deepEqual(now(), UNANSWERED);
+    assert.equal(save(granted(5)), true);
+    assert.deepEqual(now(), granted(5));
+    kept.clear();
+    broken.add("set");
+    assert.equal(save(granted(6)), false);
+    assert.deepEqual(now(), UNANSWERED);
+    broken.add("get");
+    assert.deepEqual([save(granted(7)), now()], [false, "unreadable"]);
+    for (const part of ["read cookie", "get"]) { // it was written, but nobody can tell
+      broken.clear(); kept.clear();
+      broken.add(part);
+      assert.equal(save(granted(8)), false, part);
+      broken.clear();
+      assert.deepEqual(now(), UNANSWERED, "and does not turn up later");
     }
   });
 
+  test("a grant that cannot be stored leaves an earlier refusal alone", () => {
+    save(granted(5));
+    for (const part of ["set", "remove"]) broken.add(part);
+    save(denied(6));
+    assert.deepEqual([save(granted(7)), now().answer], [false, "denied"], "which only a cookie holds");
+    broken.clear(); kept.clear(); cookie = "";
+    save(denied(6));
+    broken.add("set");
+    assert.deepEqual([save(granted(7)), now()], [false, denied(6)]);
+  });
+
+  test("a refusal replaces the grant, or removes it, or outranks it", () => {
+    for (const [faults, next] of [
+      [[], denied(6)], [["set"], UNANSWERED], [["set", "remove"], denied(5)], [["set", "remove", "get"], denied(5)], [["get"], denied(0)],
+      [["cookie"], denied(6)], [["read cookie"], denied(6)], [["cookie", "read cookie"], denied(6)],
+    ]) {
+      broken.clear(); kept.clear(); cookie = "";
+      save(granted(5));
+      for (const fault of faults) broken.add(fault);
+      assert.equal(save(denied(6)), true, faults.join());
+      if (!faults.includes("get")) assert.deepEqual(now(), next, faults.join());
+      broken.clear(); // the next start, with a storage that works again
+      assert.deepEqual(now(), next, faults.join());
+      assert.equal(save(granted(7)), true, "and it can be allowed again");
+      assert.deepEqual([now(), cookie], [granted(7), ""]);
+    }
+  });
+
+  test("the cookie, which the server sees, says no more than that there was a refusal", () => {
+    save(granted(5));
+    for (const part of ["set", "remove"]) broken.add(part);
+    save(denied(1766530000123));
+    assert.equal(cookie, "fathaker-analytics-refused=1");
+  });
+
   test("a refusal that nothing can hold is not called stored", () => {
-    choice.saveGrant();
+    save(granted(5));
     for (const fault of ["set", "remove", "cookie"]) broken.add(fault);
-    assert.equal(choice.saveDenial(), false);
+    assert.equal(save(denied(6)), false);
+    broken.delete("cookie");
+    broken.add("read cookie");
+    assert.equal(save(denied(6)), false);
+  });
+
+  test("what an earlier version stored is older than any new choice, and anything else is no answer", () => {
+    kept.set(choice.CONSENT_KEY, "granted");
+    assert.deepEqual(now(), granted(0));
+    cookie = "fathaker-analytics-refused=1";
+    assert.deepEqual(now(), denied(0));
+    cookie = "";
+    for (const text of ["granted:", "granted:x", "granted:-1", "granted:1e9", "granted:99999999999999999999", "yes", "", " granted"]) {
+      kept.set(choice.CONSENT_KEY, text);
+      assert.deepEqual(now(), UNANSWERED, text);
+    }
   });
 
   test("answers to earlier questions are removed and never read", () => {
     for (const key of ["fathaker-analytics-consent", "fathaker-analytics-consent-2"]) kept.set(key, "granted");
-    assert.equal(choice.readConsent(), null);
+    assert.deepEqual(now(), UNANSWERED);
     choice.forgetObsoleteAnswers();
     assert.equal(kept.size, 0);
   });
+});
+
+test("in the Android app nothing exists before the page has said that it is allowed", () => {
+  const CASES = [
+    ["a new user agrees", "start; page unanswered; view; radio; page chosen; view; stored?", "(not allowed); created; off; on; (allowed); route_view /radio/; grant"],
+    ["a start with a stored grant", "stored; start; front; view; radio; page granted; view; radio; page granted", "created; on; (allowed); route_view /radio/; radio_request /radio/; (allowed)"],
+    ["away and back", "stored; start; front; page granted; view; back; front; view", "created; on; (allowed); route_view /radio/; screen_view /radio/"],
+    ["only the radio runs, then the page opens", "stored; start; radio; radio; page granted; radio", "created; on; (allowed); radio_request /"],
+    ["a refusal that could not be stored here", "start; page unanswered; page chosen; disk fails; page refused; view; radio; stored?; start; front; radio; view; page refused; disk works; start; radio; page refused; stored?",
+      "(not allowed); created; off; on; (allowed); off; (not allowed, not saved); grant; (not allowed, not saved); (not allowed); nothing"],
+    ["neither side could store the refusal, and the page is loaded again", "stored; start; page granted; disk fails; page refused; page granted; view", "created; on; (allowed); off; (not allowed, not saved); off; (not allowed, not saved)"],
+    ["only the page has lost the refusal", "stored; start; page granted; page refused; start; page granted; view", "created; on; (allowed); off; (not allowed); (not allowed)"],
+    ["a grant that cannot be stored", "start; page unanswered; disk fails; page chosen; view", "(not allowed); (not allowed, not saved)"],
+    ["an answer to an earlier question", "stored earlier contract; start; radio; page granted; view; stored?", "(not allowed); nothing"],
+    ["a page that asks something else", "start; page chosen other contract; view", "(not allowed)"],
+    ["refused and allowed again", "stored; start; page granted; page refused; view; page chosen; view", "created; on; (allowed); off; (not allowed); on; (allowed); route_view /radio/"],
+  ];
+  const doubles = fs.readdirSync(path.resolve(import.meta.dirname, "support/android")).map((file) => `android/${file}`);
+  const seen = java("ConsentCases", ["Analytics", "AnalyticsCatalog"], CASES.map(([, steps]) => steps).join("\n"), doubles).split("\n");
+  CASES.forEach(([name, , wanted], i) => assert.equal(seen[i], wanted, name));
 });
 
 describe("reading time", () => {

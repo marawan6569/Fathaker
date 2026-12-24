@@ -28,6 +28,19 @@ const hideable = () => {
   Object.defineProperty(document, "hidden", { get: () => hidden });
   window.setHidden = (value) => { hidden = value; document.dispatchEvent(new Event("visibilitychange")); };
 };
+/** The answer in the storage of this browser. */
+const stored = (page) => page.evaluate((key) => localStorage.getItem(key)?.split(":")[0] ?? null, KEY);
+/** Messages between tabs are kept in `window.late` while `window.hold` is set, as by a tab that is frozen or busy. */
+const lateMessages = () => {
+  const Channel = window.BroadcastChannel;
+  window.late = [];
+  window.BroadcastChannel = class extends Channel {
+    set onmessage(listener) {
+      super.onmessage = (event) => (window.hold && this.name === "fathaker-analytics" ? window.late.push(() => listener(event)) : listener(event));
+    }
+  };
+  window.deliver = () => { window.hold = false; for (const run of window.late.splice(0)) run(); };
+};
 const problem = (page) => page.getByTestId("analytics-problem");
 const frames = (page) => page.locator('iframe[src^="/analytics/"]').count();
 
@@ -112,21 +125,124 @@ describe("consent and attribution", { concurrency: 6 }, () => {
     window.repair = () => { Object.assign(Storage.prototype, { setItem, removeItem }); delete document.cookie; };
   };
 
-  test("a tab that heard of an unstored withdrawal does not undo a later grant", async (t) => {
+  test("a withdrawal that this tab cannot store is stored by another", async (t) => {
     const app = await visit(t, "staging", { choice: "granted" });
     await hit(app, "page_view");
     const other = await app.open("/radio/");
     await app.settings();
     await app.page.evaluate(breakEverything);
     await app.choose("غير مسموح");
-    await problem(other).waitFor();
+    await problem(app.page).waitFor({ state: "detached" });
+    assert.equal(await stored(other), "denied");
     await app.page.evaluate(() => window.repair());
     await app.choose("مسموح");
-    await problem(other).waitFor({ state: "detached" });
     await other.locator("a.station-title").first().click();
     await hit(app, "radio_open");
-    assert.equal(await app.page.evaluate((key) => localStorage.getItem(key), KEY), "granted");
+    assert.deepEqual([await stored(other), await problem(app.page).count(), await problem(other).count()], ["granted", 0, 0]);
   });
+
+  /** What two tabs do, `a` with its messages held, before the last message arrives in `a`. Then what has to hold. */
+  const LATE = {
+    "an earlier grant does not end a later withdrawal": [async ({ a, b, choose, breakAll }) => {
+      await choose("b", "مسموح");
+      await eventually(() => a.locator('[data-analytics-choice="granted"]').getAttribute("aria-pressed"), (pressed) => pressed === "true", "the storage told it");
+      await eventually(() => a.evaluate(() => window.late.length), Boolean, "and the message waits");
+      await b.close(); // it would store the withdrawal
+      await breakAll("a");
+      await choose("a", "غير مسموح");
+      await problem(a).waitFor();
+    }, "denied", true],
+    "an earlier withdrawal that could not be stored does not end a later grant": [async ({ choose, breakAll }) => {
+      await choose("a", "مسموح");
+      await breakAll("b");
+      await choose("b", "غير مسموح");
+      await choose("a", "غير مسموح");
+      await choose("a", "مسموح");
+    }, "granted"],
+    "nor a grant that was only said again": [async ({ choose, breakAll }) => {
+      await choose("a", "مسموح");
+      await breakAll("b");
+      await choose("b", "غير مسموح");
+      await wait(5);
+      await choose("a", "مسموح");
+    }, "granted"],
+    "a later withdrawal ends an earlier grant however late it is heard of": [async ({ choose, breakAll }) => {
+      await choose("a", "مسموح");
+      await choose("a", "مسموح");
+      await breakAll("b");
+      await choose("b", "غير مسموح");
+    }, "denied"],
+    "a later grant ends a withdrawal that could not be stored": [async ({ a, choose, breakAll }) => {
+      await choose("a", "مسموح");
+      await breakAll("a");
+      await choose("a", "غير مسموح");
+      await a.evaluate(() => window.repair());
+      await choose("b", "غير مسموح");
+      await choose("b", "مسموح");
+    }, "granted"],
+  };
+  for (const [name, [act, wanted, warned = false]] of Object.entries(LATE)) {
+    test(`messages that arrive late: ${name}`, async (t) => {
+      const app = await visit(t, "staging", { at: "/المكتبة/", init: lateMessages });
+      const pages = { a: app.page, b: await app.open("/المكتبة/") };
+      await pages.a.evaluate(() => (window.hold = true));
+      await act({ ...pages, choose: (tab, answer) => app.choose(answer, pages[tab]), breakAll: (tab) => pages[tab].evaluate(breakEverything) });
+      await eventually(() => pages.a.evaluate(() => window.late.length), Boolean, "a message is waiting");
+      await wait(300);
+      await pages.b.close();
+      const before = app.requests.length;
+      await pages.a.evaluate(() => window.deliver());
+      assert.equal(await problem(pages.a).count(), warned ? 1 : 0);
+      await app.go("/verses/mushaf/");
+      await settle();
+      assert.equal(await app.frames(), wanted === "granted" ? 1 : 0);
+      if (wanted === "granted") assert.ok(app.requests.length > before);
+      else assert.deepEqual(app.hits.filter(({ params }) => params.route === "/verses/mushaf/"), []);
+      if (warned) { // it is stored as soon as that works, and then holds after a restart
+        await pages.a.evaluate(() => window.repair());
+        await app.go("/radio/");
+        await problem(pages.a).waitFor({ state: "detached" });
+      }
+      assert.equal(await stored(pages.a), wanted);
+      const sent = app.requests.length;
+      await pages.a.reload();
+      await app.go("/verses/search/");
+      await settle();
+      assert.equal(app.requests.length > sent, wanted === "granted", "after a restart");
+    });
+  }
+
+  for (const [name, parts, warned] of [["written", ["set"]], ["read", ["get"]], ["read or written", ["get", "set"]], ["written, nor the storage", ["set", "storage"], true]]) {
+    test(`a withdrawal is stored and holds although cookies cannot be ${name}`, async (t) => {
+      const app = await visit(t, "staging", { choice: "granted" });
+      const other = await app.open("/radio/");
+      await hit(app, "page_view", 2);
+      await app.settings();
+      await app.page.evaluate((broken) => {
+        const native = Object.getOwnPropertyDescriptor(Document.prototype, "cookie");
+        const fail = () => { throw new DOMException("blocked", "SecurityError"); };
+        Object.defineProperty(document, "cookie", {
+          get: broken.includes("get") ? fail : () => native.get.call(document),
+          set: broken.includes("set") ? fail : (text) => native.set.call(document, text),
+        });
+        if (broken.includes("storage")) Storage.prototype.setItem = Storage.prototype.removeItem = () => { throw new DOMException("full", "QuotaExceededError"); };
+      }, parts);
+      if (warned) await other.close();
+      await app.choose("غير مسموح");
+      assert.equal(await app.page.evaluate(() => document.querySelectorAll('iframe[src^="/analytics/"]').length), 0, "at once");
+      assert.deepEqual([await problem(app.page).count(), await stored(app.page)], warned ? [1, "granted"] : [0, "denied"]);
+      if (!warned) await eventually(() => frames(other), (n) => n === 0, "the other tab was told");
+      const sent = app.requests.length;
+      await app.go("/verses/mushaf/");
+      await settle();
+      assert.deepEqual([app.requests.length, await app.frames()], [sent, 0], "and an event does not bring it back");
+      if (warned) return; // nothing is left that a restart could find
+      await app.page.reload();
+      await app.go("/radio/");
+      await settle();
+      assert.deepEqual([app.requests.length, await app.frames()], [sent, 0], "nor a restart");
+    });
+  }
 
   test("a withdrawal that nothing can store holds, warns, and is stored as soon as that works", async (t) => {
     const app = await visit(t, "staging", { choice: "granted" });
@@ -145,7 +261,7 @@ describe("consent and attribution", { concurrency: 6 }, () => {
     await app.page.evaluate(() => window.repair());
     await app.go("/verses/search/");
     await problem(app.page).waitFor({ state: "detached" });
-    assert.equal(await app.page.evaluate((key) => localStorage.getItem(key), KEY), "denied");
+    assert.equal(await stored(app.page), "denied");
   });
 
   test("a grant that cannot be stored is not used", async (t) => {
@@ -172,7 +288,7 @@ describe("consent and attribution", { concurrency: 6 }, () => {
     await app.settings();
     for (const answer of ["مسموح", "غير مسموح", "مسموح", "غير مسموح", "مسموح"]) await app.choose(answer);
     await wait(300);
-    assert.equal(await app.page.evaluate((key) => localStorage.getItem(key), KEY), "granted", "the other tab did not undo it");
+    assert.equal(await stored(app.page), "granted", "the other tab did not undo it");
     await other.locator("a.station-title").first().click();
     await hit(app, "radio_open");
     await app.choose("غير مسموح");
@@ -250,9 +366,9 @@ describe("consent and attribution", { concurrency: 6 }, () => {
     await settle();
     await begin("موسى"); // withdrawn and allowed again meanwhile
     for (const choice of ["denied", "granted"]) await app.page.evaluate(([key, value]) => {
-      const oldValue = localStorage.getItem(key); // as another tab does it
-      localStorage.setItem(key, value);
-      window.dispatchEvent(new StorageEvent("storage", { key, oldValue, newValue: value }));
+      const newValue = `${value}:${Date.now() + (value === "granted" ? 1 : 0)}`; // as another tab does it
+      localStorage.setItem(key, newValue);
+      window.dispatchEvent(new StorageEvent("storage", { key, newValue }));
     }, [KEY, choice]);
     await shown();
     await slowly(0);
@@ -310,6 +426,93 @@ describe("consent and attribution", { concurrency: 6 }, () => {
     await hit(app, "search_result_open", 4);
     assert.deepEqual(app.named("search_result_open").map(({ params }) => params.selection), ["first", "further", "first", "uncounted"]);
     assert.equal(app.named("search").length, 2, "shown again is not searched again");
+  });
+
+  for (const [name, first, wanted] of [
+    ["found nothing", "noluck", [["noluck", "0"]]],
+    ["had results", "العلم", [["العلم", "2_10"]]],
+  ]) {
+    test(`a search still running when the visitor leaves does not take over the one before it, which ${name}`, async (t) => {
+      const app = await visit(t, "staging", { choice: "granted", at: "/verses/search/", init: slowSearch });
+      await app.search(first);
+      await app.page.evaluate(() => (window.searchDelay = 60_000));
+      await app.page.locator("#search-text").fill("كلمة");
+      await app.page.locator("#search-btn").click();
+      await app.page.evaluate(() => (window.searchDelay = 0));
+      await app.go("/radio/");
+      await app.page.locator("a.station-title").first().waitFor();
+      await app.page.goBack();
+      const results = app.page.locator(".ds-result-open");
+      await results.first().waitFor();
+      assert.equal(await app.page.locator("#search-text").inputValue(), "كلمة", "the later search is shown again");
+      await results.first().click();
+      await app.page.waitForURL(/mushaf/);
+      await app.page.goBack();
+      await results.nth(1).click();
+      await app.page.waitForURL(/mushaf/);
+      await app.page.goBack();
+      await results.first().waitFor();
+      await app.page.locator("#search-btn").click(); // searched again, and from now on counted
+      await hit(app, "search", 2);
+      await results.first().click();
+      await hit(app, "search_result_open", 3);
+      await settle();
+      assert.deepEqual(app.named("search").map(({ params }) => [params.search_term, params.results]), [...wanted, ["كلمة", "2_10"]], "shown again is not searched again");
+      assert.deepEqual(app.named("search").map(({ params }) => params.search_step), ["first", "repeated"]);
+      assert.deepEqual(app.named("search_result_open").map(({ params }) => params.selection), ["uncounted", "uncounted", "first"]);
+    });
+  }
+
+  test("a result belongs to the search it is shown for, while another runs or after one failed", async (t) => {
+    const app = await visit(t, "staging", { choice: "granted", at: "/verses/search/", init: () => {
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (message, ...rest) {
+        if (message?.kind !== "search" || !window.trouble) return post.call(this, message, ...rest);
+        if (window.trouble === "error") queueMicrotask(() => this.onmessage({ data: { kind: "error", seq: message.seq, error: "x" } }));
+      };
+    } });
+    const trouble = (kind) => app.page.evaluate((value) => (window.trouble = value), kind);
+    const again = async (n) => { await app.page.locator(".ds-result-open").nth(n).click(); await app.page.waitForURL(/mushaf/); await app.page.goBack(); await app.page.locator(".ds-result-open").first().waitFor(); };
+    await app.search("العلم");
+    for (const kind of ["silent", "error"]) {
+      await trouble(kind);
+      await app.page.locator("#search-text").fill("كلمة");
+      await app.page.locator("#search-btn").click();
+      await wait(200);
+      await trouble("");
+      if (kind === "silent") await again(0); // العلم is still on the screen
+    }
+    await app.search("العلم");
+    await again(0);
+    await again(1);
+    await hit(app, "search_result_open", 3);
+    await settle();
+    assert.deepEqual(app.named("search").map(({ params }) => [params.search_term, params.results]), [["العلم", "2_10"], ["العلم", "2_10"]]);
+    assert.deepEqual(app.named("search_result_open").map(({ params }) => params.selection), ["first", "first", "further"]);
+  });
+
+  test("text that is held back is sent nowhere, and the statistics keep no copy of it", async (t) => {
+    const app = await visit(t, "staging", { choice: "granted", at: "/verses/search/" });
+    // All invented.
+    const all = ["Zelvia Quillcrest, 17 Canary Lane, Testville", "عنوان المنزل ١٢ طريق الكناري مدينة التجربة", "كلمة مرور كناري بنفسجي", "رمز التحقق ١٢ ٣٤", "الرقم السري 12 34", "SynthPrivate@Example.invalid"];
+    for (const text of all) await app.search(text);
+    await app.go("/radio/");
+    await app.page.locator("a.station-title").first().waitFor();
+    await app.page.reload();
+    const entry = await app.page.evaluate(() => JSON.stringify({ ...sessionStorage }));
+    assert.ok(entry.includes("SynthPrivate@Example.invalid"), "the search itself can be shown again");
+    assert.ok(!entry.includes("synthprivate"), "but only as it was typed");
+    await app.page.goBack();
+    await app.page.locator("#search-text").waitFor();
+    await hit(app, "search", all.length);
+    await settle();
+    assert.deepEqual(app.named("search").map(({ params }) => [params.search_term, params.term_status, params.results]), all.map(() => [undefined, "withheld", "0"]));
+    for (let text of app.requests) for (let i = 0; i < 4; i++) {
+      assert.doesNotMatch(text, /zelvia|quillcrest|canary|testville|synthprivate|كناري|التحقق|السري|مرور|12[ +]34/i);
+      try { text = decodeURIComponent(text); } catch { break; }
+    }
+    assertPrivate(app);
+    assertCatalog(app);
   });
 
   test("a search from before the consent has no first selection", async (t) => {
