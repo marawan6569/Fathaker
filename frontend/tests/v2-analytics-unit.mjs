@@ -20,6 +20,7 @@ import { searchTerm } from "../src/lib/analytics/search-term.ts";
 import { webAdapter } from "../src/lib/analytics/web.ts";
 import { assertBuilt, buildSite, cleanCheckout, packageAndroid, syntheticEnv } from "./support/disposable-build.mjs";
 import { createDisposableDir, removeDisposableDir } from "./support/disposable-dir.mjs";
+import { TYPED } from "./support/search-phrases.mjs";
 import { buildSyntheticRepo, makeEd25519Key, rejects } from "./support/synthetic-release.mjs";
 
 const read = (file) => fs.readFileSync(path.resolve(import.meta.dirname, file), "utf8");
@@ -192,13 +193,47 @@ describe("the text of a search", () => {
       "password blue canary", "passwordcanary", "pass word canary", "p a s s w o r d canary", "pass\u3164word canary", "PIN: 12 34", "verification code 12 34", "otp 12 34", "Bearer cobaltcanary", "user name canary",
     ],
     "a number in groups or another script": ["1 2 3 4", "12-3-4", "98 765", "९ ८", "\u0430bc xyz"],
-    "a name, alone or with a way to reach it": ["أحمد محمود", "أحمد محمود ١٧ طريق الكناري", "Zelvia Quillcrest", "أحمد موبايل", "بناية أحمد", "هاتف 12 34"],
+    "a name, alone or with a way to reach it": [
+      "أحمد محمود", "أحمد، محمود", "أحمد محمود ١٧ طريق الكناري", "أحمد موبايل", "بناية أحمد", "هاتف 12 34",
+      "Zelvia Quillcrest", "Quillcrest, Zelvia", "Zelvia Q. Quillcrest", "Zelvia J. Q. Quillcrest", "Zelvia-Quillcrest", "Zelvia. Quillcrest", "ZELVIA QUILLCREST", "Zelvia O'Quill", "Zelvia Al-Quillcrest",
+    ],
+    "a number with its street and place": [
+      "17 canary circle, testville, ca", "17 canary cir", "17 canary gardens, testville", "17 canary holm, testville", "testville; 17 canary holm", "17 canary holm - testville",
+      "١٧ ش الكناري، الزهور، مدينة التجربة", "١٧ ش. الكناري", "١٧ ش: الكناري", "ش الكناري ١٧", "ق ٣ ش ١٢ م ٥", "١٧ ط الكناري", "ش. الكناري", "ش الكناري، الزهور", "حي الزهور ش الكناري",
+    ],
+    "a number that is called a code": ["رمز المصادقة ٣٤ ٥٦", "رمز المصادقه: 34-56", "كود المصادقة 34", "المصادقة 34 56", "للتحقق 34 56", "الرمز المؤقت ٣٤ ٥٦", "٣٤ ٥٦ الرمز", "رمز التوثيق كناري", "الرقم الشخصي ٣٤ ٥٦", "my code is 34 56"],
   };
   for (const [what, all] of Object.entries(IDENTIFYING)) {
     test(`${what} is held back, whatever was found`, () => {
       for (const typed of all) for (const found of [0, 3]) assert.deepEqual(searchTerm(typed, found), { term_status: "withheld" }, `${typed} ${found}`);
     });
   }
+
+  test("no decision depends on which spaces or digits are typed, or on how many spaces", () => {
+    const spaces = ["  ", "     ", "\u00a0", "\u202f", "\u2009", "\u2007", "\u3000", "\t", "\n", "\u00a0 ", " \u200b", "\u200f \u200e", " \u2060"];
+    const digits = (text, zero) => text.replace(/[0-9٠-٩]/g, (digit) => String.fromCharCode(zero + (digit.charCodeAt(0) & 15)));
+    const texts = [...Object.values(IDENTIFYING).flat(), ...TYPED.map(([typed]) => typed), "البقرة ٢٥٥", "الصبر والصلاة", "sura 2 255", "الحمد لله رب العالمين"];
+    for (const text of texts) for (const found of [0, 3]) {
+      const wanted = searchTerm(text, found);
+      for (const space of spaces) assert.deepEqual(searchTerm(` ${text} `.replaceAll(" ", space), found), wanted, JSON.stringify([text, space, found]));
+      for (const zero of [0x30, 0x660, 0x6f0, 0xff10]) assert.deepEqual(searchTerm(digits(text, zero), found), wanted, `${text} ${zero}`);
+    }
+  });
+
+  test("the searches of the browser and Android tests are decided in the same way with and without a result", () => {
+    for (const [typed, , term] of TYPED) for (const found of [0, 3]) {
+      assert.deepEqual(searchTerm(typed, found), term === undefined ? { term_status: "withheld" } : { search_term: term, term_status: "sent" }, `${typed} ${found}`);
+    }
+  });
+
+  test("a reference to the Quran is no address, no code and no name, however it is written", () => {
+    for (const typed of [
+      "سورة 2، آية 255", "آية رقم 255", "رقم السورة 2 رقم الآية 255", "الآية 255 من سورة البقرة", "البقرة 5 و 6", "2 ق 5", "50 ق والقرآن المجيد", "38 ص", "ص 5", "جزء 30، سورة النبأ", "البقرة، 255", "سورة البقرة - آية 5",
+      "Al-Baqarah 255", "Al-Baqarah, Ayah 255", "Al-'Asr", "Al-'Asr 3", "Aal-Imran 5", "An-Nisa", "Ya-Sin", "Ta-Ha", "Surah Al-Kahf, Ayah 10", "Musa and Isa",
+      "the heights 46", "walk humbly 25:63", "two gardens 55", "secret of surah 18", "18 a journey", "18 الكهف، موسى", "7 سماوات، الأرض", "للتحقق من الآية 5",
+      "شكر", "ش كر", "ما ش الله", "كل ش يء", "كل ش،يء", "الصبر، الصلاة", "التحقق", "رمزا",
+    ]) for (const found of [0, 3]) assert.equal(status(typed, found), "sent", `${typed} ${found}`);
+  });
 
   test("the words of an address, a secret or a name are ordinary words as well", () => {
     for (const typed of [
@@ -228,6 +263,20 @@ describe("the text of a search", () => {
     assert.equal(long.length, 99);
     assert.equal(searchTerm(long, 1).search_term, long);
     assert.equal(status(long + " ثم", 1), "too_long");
+  });
+
+  test("what is far too long for a term is not even looked at", () => {
+    assert.equal(status("الصبر" + "\u064e".repeat(1000)), "sent");
+    assert.equal(status("الصبر" + "\u064e".repeat(2000)), "too_long", "although little would be left of it");
+    let read = 0;
+    const { normalize } = String.prototype;
+    String.prototype.normalize = function (form) { read = Math.max(read, this.length); return normalize.call(this, form); };
+    try {
+      assert.equal(status("\ufdfa ".repeat(500_000), 3), "too_long");
+    } finally {
+      String.prototype.normalize = normalize;
+    }
+    assert.ok(read > 0 && read <= 2000, `${read} characters were read`);
   });
 });
 

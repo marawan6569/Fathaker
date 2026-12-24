@@ -14,16 +14,20 @@ import { isPlainTerm, TERM_MAX, type EventParams } from "./events.ts";
 
 /** Marks, invisible signs, tatweel and the small letters and signs of the Uthmani script. */
 const ORNAMENT = /[\p{M}\p{Cf}\p{DI}\u0640\u06dd\u06de\u06e5\u06e6\u06e9]/gu;
-/** The letters stay as typed, so that spelling mistakes can be told apart in the reports. */
-export const tidy = (typed: string): string =>
+/** Far more than a term with all its marks. What is longer is not looked at. */
+const LONGEST = 20 * TERM_MAX;
+/** Every check is made on this form, or on `tidy`, which only has no capitals. The letters stay as typed. */
+const clean = (typed: string): string =>
   typed
+    .slice(0, LONGEST)
     .normalize("NFKC")
     .replace(ORNAMENT, "")
     .replaceAll("ٱ", "ا")
     .replace(/[٠-٩۰-۹]/g, (digit) => String(digit.charCodeAt(0) & 15))
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
+    .replace(/\s+/g, " ") // of any kind and number
+    .trim();
+/** As it is sent. Spelling mistakes can still be told apart in the reports. */
+export const tidy = (typed: string): string => clean(typed).toLowerCase();
 
 /** One spelling for letters that are often confused, or typed on a Persian or Urdu keyboard. Only for the lists below. */
 const fold = (word: string) => word.replace(/[أإآ]/g, "ا").replace(/[ىیے]/g, "ي").replace(/[ةہھۀ]/g, "ه").replace(/[کڪ]/g, "ك");
@@ -41,7 +45,7 @@ const WORDS_AND_NAMES = list(`علي حسن حمد سعيد سعد صلاح شر
 const QURAN_NAMES = list(`محمد موسى عيسى إبراهيم إسماعيل إسحاق يعقوب يوسف هارون داود سليمان أيوب يونس نوح آدم إدريس زكريا يحيى إلياس لوط
   هود صالح شعيب مريم لقمان عمران`);
 /** Someone writing about themselves, or about how to reach a person. One of these words alone says nothing. */
-const PRIVATE = list(`اسمي اسمه اسمها رقم رقمي رقمه جوالي هاتفي موبايلي تليفوني تلفوني محمولي واتساب واتس ايميل ايميلي بريدي عنواني جيميل
+const PRIVATE = list(`اسمي اسمه اسمها جوالي هاتفي موبايلي تليفوني تلفوني محمولي واتساب واتس ايميل ايميلي بريدي عنواني جيميل
   ساكن ساكنة أسكن شارع عمارة شقة حسابي هويتي بطاقتي باسورد الباسورد زوجي زوجتي طليقي طليقتي خطيبي خطيبتي ابني ابنتي بنتي أختي أخي أمي أبي
   والدتي والدي جاري مديري مرضي مريض مريضة عندي عمري my name password passcode pin login email mail gmail hotmail yahoo outlook phone mobile address dot`);
 const NUMBERS = list(`صفر واحد اثنان اثنين اتنين ثلاثة تلاتة أربعة خمسة ستة سبعة ثمانية تمانية تسعة
@@ -53,15 +57,22 @@ const MAX_WORDS_WITHOUT_RESULT = 8;
 const THE = "(?:[وفبكل]?(?:ال)?|لل)";
 const MY = "(?:ي|ك|ه|ها|نا|كم|هم)?";
 const phrase = (pattern: string) => new RegExp(` (?:${pattern})(?= )`, "u");
+/** With a number this is a code, whatever kind of code it is called. */
+const CODE = phrase(`${THE}(?:رمز|رموز|كود|اكواد|شفره|شيفره)${MY}|codes?|passcode`);
+/** With a number in groups so are these, unless they say where something is in the Quran. */
+const NUMBER = phrase(`${THE}(?:رقم|ارقام)${MY}`);
+const CHECK = phrase(`${THE}(?:تحقق|مصادقه|تفعيل)|verification|authentication`);
+/** Where something is in the Quran. */
+const REFERENCES = "surah?|surat|ayah?|ayat|verses?|chapter|juz|hizb|page";
+const REFERENCE = phrase(`${THE}(?:سوره|سور|ايه|ايات|صفحه|صفحات|جزء|حزب|ربع)|${REFERENCES}`);
 /** What a secret or an account is called. Somebody who types more than this may type the secret itself. */
 const SECRET = phrase(`${THE}(?:كلمه|كلمات|كلمت)${MY} ?${THE}(?:مرور|سر|سريه|دخول|عبور)${MY}
-  |${THE}(?:رمز|رموز|كود|اكواد|شفره|شيفره|رقم|ارقام)${MY} ?${THE}(?:سر|سري|سريه|مرور|دخول|تحقق|تفعيل|تاكيد|امان|حمايه|استرداد|تعريف
+  |${THE}(?:رمز|رموز|كود|اكواد|شفره|شيفره|رقم|ارقام)${MY} ?${THE}(?:سر|سري|سريه|مرور|دخول|تحقق|تفعيل|تاكيد|مصادقه|توثيق|امان|حمايه|استرداد|تعريف
     |بطاقه|بطاقت|حساب|هويه|هويت|جواز|اقامه|اقامت|هاتف|تليفون|تلفون|جوال|موبايل|محمول|واتس|واتساب|قومي|وطني|ضريبي)${MY}
   |${THE}(?:باس ?و+رد|باس ?و+رت|بن كود|يوزر ?نيم|ايبان)${MY}
-  |${THE}(?:رمز|كود|شفره|شيفره) \\d+|${THE}رقم \\d+ \\d+
   |pass ?(?:word|code|phrase|key)s?|passwd|pwd|pin|otp|cvv2?|cvc|iban|ssn|credentials?|user ?name|token
   |(?:verification|security|access|secret|activation|confirmation|login|sms|auth|authentication|recovery|backup|reset) (?:code|key|number)
-  |(?:api|private) ?key|(?:card|account|phone|mobile|passport|id) (?:number|no)|(?:code|secret|key) \\d+`.replace(/\n\s*/g, ""));
+  |(?:api|private) ?key|(?:card|account|phone|mobile|passport|id) (?:number|no)|(?:secret|key) \\d+`.replace(/\n\s*/g, ""));
 /** Written together with what follows, or as a header is. */
 const SECRET_START = / (?:و?(?:ال)?باسو+رد|password)\p{L}| bearer \S+ $/u;
 
@@ -69,7 +80,8 @@ const SECRET_START = / (?:و?(?:ال)?باسو+رد|password)\p{L}| bearer \S+ $
 const HOUSE = "شارع|عنوان|بنايه|عماره|شقه|فيلا|بلوك|طابق|ميدان|كمبوند|كومباوند|street|avenue|ave|boulevard|blvd|lane|apartment|apt|highway|postcode";
 /** Ordinary words: the way, the house, the city. */
 const PLACE = "طريق|بيت|منزل|دار|برج|دور|حي|مدينه|قريه|حاره|محافظه|منطقه|قطعه|مبني";
-const IN_ENGLISH = phrase("road|rd|st|dr|drive|ln|court|ct|way|place|pl|square|sq|close|crescent|terrace|parkway|building|bldg|block|house|floor|flat|suite|unit|villa");
+const IN_ENGLISH = phrase(`road|rd|st|dr|drive|ln|court|ct|circle|cir|way|loop|trail|alley|place|pl|plaza|square|sq|close|crescent|terrace|grove|mews|quay
+  |parkway|building|bldg|block|house|floor|flat|suite|unit|villa`.replace(/\n\s*/g, ""));
 const ADDRESS = [
   phrase(`و?شارع|عنوان(?:ي|ه|ها|نا)|${THE}عنوان ${THE}(?:منزل|بيت|سكن|شقه|عمل|شركه|مكتب|بريد)${MY}|(?:home|my|mailing|postal) address`),
   phrase(`${THE}صندوق ${THE}بريد|${THE}رمز ${THE}بريدي|ص ب \\d+|p ?o box|zip ?code|(?:${HOUSE.slice(HOUSE.indexOf("street"))})`),
@@ -77,10 +89,11 @@ const ADDRESS = [
 ];
 const PLACES = new RegExp(` ${THE}(${HOUSE}|${PLACE})${MY}(?= )`, "gu");
 const HOUSES = phrase(`${THE}(?:${HOUSE})${MY}`);
+const PLACE_NAME = phrase(`${THE}(?:${HOUSE}|${PLACE})${MY}`);
 const CONTACT = phrase(`${THE}(?:هاتف|تليفون|تلفون|جوال|موبايل|محمول|واتس|واتساب|ايميل)${MY}|e ?mail|phone|mobile|whats ?app`);
 const isName = (word: string) => NAMES.has(word) || /^عبدال./.test(word);
 
-/** The words of a text between single spaces, with a space at both ends. */
+/** The words of a text between single spaces, with a space at both ends, and one spelling for each letter. */
 const plain = (term: string) =>
   ` ${fold(term).replace(/(^| )عبد (?=ال)/g, "$1عبد").split(/[^\p{L}\p{Nd}]+/u).filter(Boolean).join(" ")} `
     .replace(/(?<= )(?:\p{L} ){3,}\p{L}(?= )/gu, (spelled) => spelled.replaceAll(" ", "")); // p a s s w o r d
@@ -92,9 +105,19 @@ const names = (text: string, pattern: RegExp) => {
 };
 
 /** How to reach somebody. */
-function isAddress(text: string): boolean {
+function isAddress(term: string, words: string): boolean {
+  const number = /\d/.test(words);
+  const parts = term.split(/[,،;؛]| - /).filter((part) => /[\p{L}\d]/u.test(part));
+  if (!REFERENCE.test(words)) {
+    // The number of a house, a street of two words, and beside them a place: whatever their names are.
+    if (parts.some((part) => /^\P{L}*\d+ \p{L}+ \p{L}/u.test(part)) && parts.some((part) => !/\d/.test(part))) return true;
+    // 17 ش الكناري. But "and" is one letter too, and so are the names of three surahs.
+    if (/ \d+ (?![وصقن])\p{Script=Arabic} \p{L}{2}/u.test(words)) return true;
+  }
+  // With a point, a number or another place this letter is a street. Otherwise it may be a piece of a word.
+  const isStreet = number || PLACE_NAME.test(words) || /(?<!\p{L})ش[.:]/u.test(term) || (parts.length > 1 && parts.some((part) => /^ ?ش \p{L}{2}/u.test(part)));
+  const text = isStreet ? words.replace(/ ش (?=\p{L}{2}|\d)/gu, " شارع ") : words;
   if (ADDRESS.some((pattern) => names(text, pattern))) return true;
-  const number = /\d/.test(text);
   if (number && IN_ENGLISH.test(text)) return true;
   const named = text.split(" ").some(isName);
   if ((CONTACT.test(text) && (number || named)) || (HOUSES.test(text) && named)) return true;
@@ -102,8 +125,13 @@ function isAddress(text: string): boolean {
   return places > 2 || (places === 2 && (number || HOUSES.test(text)));
 }
 
-function isFullName(typed: string, text: string, found: number): boolean {
-  if (/\p{Lu}\p{Ll}+ \p{Lu}\p{Ll}+/u.test(typed) && !/^ (?:surah?|surat|ayah?|ayat|juz|quran) /.test(text)) return true; // Jane Doe
+/** Two capitalised words with nothing but spaces, signs or initials between them. */
+const CAPITALISED = /\p{Lu}\p{L}+(?:[^\p{L}\d]+\p{Lu})*[^\p{L}\d]+\p{Lu}\p{L}+/u;
+/** With a capital, but no part of a name: Al-Baqarah, Al-'Asr, Aal-Imran, Ya-Sin, Ayah 5. */
+const NO_NAME = new RegExp(`(?<!\\p{L})(?:(?:a?a[ln]|a[drstz]h?|el|[ty]a)-\\P{L}?|(?:${REFERENCES})(?!\\p{L}))`, "giu");
+
+function isFullName(cased: string, text: string, found: number): boolean {
+  if (CAPITALISED.test(cased.replace(NO_NAME, "")) && !/^ (?:surah?|surat|ayah?|ayat|juz|quran) /.test(text)) return true;
   // In the Quran, but also with another spelling of "son" and "daughter".
   const list = text.replace(/ عيسي (?:بن|ابن) مريم | مريم (?:بنت|ابنه|ابنت) عمران /g, " ").split(" ").filter(Boolean);
   const known = (word: string) => isName(word) || WORDS_AND_NAMES.has(word) || QURAN_NAMES.has(word);
@@ -122,13 +150,16 @@ function isFullName(typed: string, text: string, found: number): boolean {
 
 function isPrivateStory(text: string): boolean {
   const list = text.trim().split(" ");
-  return list.length > 1 && (list.length > MAX_WORDS_WITHOUT_RESULT || list.some((word) => PRIVATE.has(word)));
+  if (list.length < 2) return false;
+  return list.length > MAX_WORDS_WITHOUT_RESULT || list.some((word) => PRIVATE.has(word)) || (NUMBER.test(text) && !REFERENCE.test(text));
 }
 
-function isCode(typed: string, term: string): boolean {
+function isCode(cased: string, term: string, text: string): boolean {
   const words = term.split(" ");
   return (
-    /\p{Ll}\p{Lu}/u.test(typed) || // capitals inside a word
+    (/\d/.test(text) && CODE.test(text)) ||
+    (/ \d+ \d+ /.test(text) && (NUMBER.test(text) || CHECK.test(text)) && !REFERENCE.test(text)) ||
+    /\p{Ll}\p{Lu}/u.test(cased) || // capitals inside a word
     words.some((word) => /\p{L}/u.test(word) && /\p{Nd}/u.test(word)) || // letters and digits in one word
     words.some((word) => word.length > 20) ||
     words.filter((word) => NUMBERS.has(fold(word))).length > 4 || // a number read aloud
@@ -142,11 +173,12 @@ function isCode(typed: string, term: string): boolean {
 /** `typed` is what was searched for, `found` the number of results. */
 export function searchTerm(typed: string, found: number): Pick<EventParams<"search">, "search_term" | "term_status"> {
   if (!typed.trim()) return { term_status: "no_text" };
-  const term = tidy(typed);
-  if (term.length > TERM_MAX) return { term_status: "too_long" };
+  const cased = clean(typed);
+  const term = cased.toLowerCase();
+  if (typed.length > LONGEST || term.length > TERM_MAX) return { term_status: "too_long" };
   const text = plain(term);
   const safe =
-    isPlainTerm(term) && !isCode(typed, term) && !names(text, SECRET) && !SECRET_START.test(text) &&
-    !isAddress(text) && !isFullName(typed, text, found) && (found > 0 || !isPrivateStory(text));
+    isPlainTerm(term) && !isCode(cased, term, text) && !names(text, SECRET) && !SECRET_START.test(text) &&
+    !isAddress(term, text) && !isFullName(cased, text, found) && (found > 0 || !isPrivateStory(text));
   return safe ? { search_term: term, term_status: "sent" } : { term_status: "withheld" };
 }

@@ -9,11 +9,13 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
 import { assertCatalog, assertPrivate, COOKIES, eventually, hit, KEY, REAL_TAG, start, stop, visit, wait } from "./support/analytics-browser.mjs";
+import { corpusOf } from "./support/search-corpus.mjs";
+import { PLANTED, TYPED } from "./support/search-phrases.mjs";
 
 const SHOTS = process.env.SCREENSHOT_DIR;
 
 describe("website analytics", { concurrency: 6 }, () => {
-  before(() => start("staging", "debug", "off"));
+  before(() => start("staging", "debug", "off", { corpus: corpusOf(["كلمة أولى العلم", "كلمة ثانية العلم", ...PLANTED].map((ayah) => ayah.split(" "))) }));
   after(stop);
 
   test("nothing is loaded, stored or sent before the choice or after a refusal", async (t) => {
@@ -161,6 +163,25 @@ describe("website analytics", { concurrency: 6 }, () => {
     assertCatalog(app);
     const stored = await app.page.evaluate(() => JSON.stringify([Object.keys(localStorage), document.cookie]));
     assert.doesNotMatch(stored, /[\u0600-\u06ff]|1:2/);
+  });
+
+  test("names, addresses and codes are found by the search and not reported, whatever the library has", async (t) => {
+    const app = await visit(t, "staging", { choice: "granted" });
+    await app.go("/verses/search/");
+    await app.page.locator("#search-text").waitFor();
+    const shown = [];
+    for (const [typed] of TYPED) {
+      await app.search(typed);
+      shown.push(await app.page.evaluate(() => [Number(document.querySelector("#results").dataset.count), document.querySelectorAll("article.ds-result").length, document.querySelector("#search-text").value]));
+    }
+    assert.deepEqual(shown, TYPED.map(([typed, found]) => [found, found, typed]), "the search and its field do not know of the filter");
+    await hit(app, "search", TYPED.length);
+    assert.deepEqual(app.named("search").map(({ params }) => [params.results, params.term_status, params.search_term]), TYPED.map(([, found, term]) => [String(found), term === undefined ? "withheld" : "sent", term]));
+    const sent = app.requests.map((text) => decodeURIComponent(text.replaceAll("+", " ")).toLowerCase()).join("\n");
+    assert.doesNotMatch(sent, /zelvia|quill|canary|circle|testville|الكناري|الزهور|التجربة|المصادق|34.56|٣٤|(?<![\p{L}\d])1[79] /u);
+    assertPrivate(app);
+    assertCatalog(app);
+    assert.deepEqual(app.errors, []);
   });
 
   test("a refusal later ends it in every tab and removes the identifier", async (t) => {
