@@ -273,19 +273,29 @@ describe("the stored choice", () => {
   afterEach(() => { for (const name of ["localStorage", "location", "document"]) delete globalThis[name]; });
 
   const [granted, denied] = ["granted", "denied"].map((answer) => (revision) => ({ answer, revision }));
-  const { readDecision: now, saveDecision: save, supersedes, UNANSWERED } = choice;
+  const { readDecision, saveDecision: save, UNANSWERED } = choice;
+  const now = () => (({ answer, revision }) => ({ answer, revision }))(readDecision());
 
-  test("the later choice counts, whatever it is, and of the same moment the refusal", () => {
-    const later = (a, b) => assert.deepEqual([supersedes(a, b), supersedes(b, a)], [true, false]);
-    later(granted(2), denied(1));
-    later(denied(2), granted(1));
-    later(granted(2), granted(1)); // said again
-    later(denied(1), granted(1));
-    later(denied(0), UNANSWERED);
-    assert.deepEqual([supersedes(denied(1), denied(1)), supersedes(granted(1), granted(1))], [false, false]);
+  test("a new choice is later than all that are known, whatever the clock says", () => {
     const ahead = Date.now() + 1e9;
-    assert.deepEqual(choice.decide("denied", granted(ahead)), denied(ahead + 1), "although the clock was put back");
-    assert.ok(choice.decide("granted", UNANSWERED).revision >= Date.now() - 1000);
+    assert.deepEqual(choice.decide("denied", ahead), denied(ahead + 1), "although the clock was put back");
+    assert.ok(Math.abs(choice.decide("granted", UNANSWERED.revision).revision - Date.now()) < 1000);
+    const unseen = choice.decide("denied", UNANSWERED.revision, true);
+    assert.ok(unseen.revision > ahead, "and a refusal is later than a grant that cannot be seen");
+    assert.equal(save(unseen), true);
+    assert.deepEqual(now(), unseen);
+  });
+
+  test("how late a grant is dated is known also where it does not count", () => {
+    save(granted(5));
+    broken.add("read cookie"); // there may be a refusal in it
+    assert.deepEqual(readDecision(), { answer: null, revision: 5, certain: false, blind: false });
+    broken.add("get");
+    assert.deepEqual(readDecision(), { ...UNANSWERED, certain: false, blind: true });
+    broken.clear();
+    assert.deepEqual(readDecision(), { ...granted(5), certain: true, blind: false });
+    cookie = "fathaker-analytics-refused=1";
+    assert.deepEqual(readDecision(), { ...denied(5), certain: true, blind: false });
   });
 
   test("a grant counts only if it can be read back", () => {
@@ -297,7 +307,7 @@ describe("the stored choice", () => {
     assert.equal(save(granted(6)), false);
     assert.deepEqual(now(), UNANSWERED);
     broken.add("get");
-    assert.deepEqual([save(granted(7)), now()], [false, "unreadable"]);
+    assert.deepEqual([save(granted(7)), now()], [false, UNANSWERED]);
     for (const part of ["read cookie", "get"]) { // it was written, but nobody can tell
       broken.clear(); kept.clear();
       broken.add(part);
@@ -320,7 +330,7 @@ describe("the stored choice", () => {
 
   test("a refusal replaces the grant, or removes it, or outranks it", () => {
     for (const [faults, next] of [
-      [[], denied(6)], [["set"], UNANSWERED], [["set", "remove"], denied(5)], [["set", "remove", "get"], denied(5)], [["get"], denied(0)],
+      [[], denied(6)], [["set"], UNANSWERED], [["set", "remove"], denied(5)], [["set", "remove", "get"], denied(5)], [["get"], denied(6)],
       [["cookie"], denied(6)], [["read cookie"], denied(6)], [["cookie", "read cookie"], denied(6)],
     ]) {
       broken.clear(); kept.clear(); cookie = "";

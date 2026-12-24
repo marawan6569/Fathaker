@@ -8,8 +8,8 @@
 import { get, writable } from "svelte/store";
 import { android } from "../platform";
 import {
-  CONSENT_CONTRACT, CONSENT_KEY, decide, forgetDecision, forgetObsoleteAnswers, readDecision, saveDecision, supersedes, UNANSWERED,
-  type Consent, type Decision,
+  CONSENT_CONTRACT, CONSENT_KEY, decide, forgetDecision, forgetObsoleteAnswers, readDecision, saveDecision, UNANSWERED,
+  type Consent, type Decision, type Stored,
 } from "./consent.ts";
 import {
   routeLabel, wireParams, type EventContext, type EventName, type EventParams, type RouteLabel, type WireParams,
@@ -44,8 +44,14 @@ export const consent = writable<Consent>(null);
 /** The choice could not be stored: a grant was not accepted, or a refusal may be gone after a restart. */
 export const consentProblem = writable<"grant" | "denial" | null>(null);
 
-/** The latest choice this page knows of. What the storage or another tab says only counts if it is later. */
+/** The choice this page goes by. */
 let latest: Decision = UNANSWERED;
+/** The highest revision this page has come across, also of choices it did not go by. The visitor's next one is higher. */
+let seen = UNANSWERED.revision;
+/** The latest grant that another tab has told of. It may not be to be seen in the storage here yet. */
+let toldGrant = UNANSWERED.revision;
+/** This page has to see to it that its refusal is stored: it was given here, or in a tab that could not write it down. */
+let entrusted = false;
 /** The Android app has stored the refusal. */
 let heldNatively = false;
 let generation = 0;
@@ -108,6 +114,8 @@ function nativeAnswer(asked: number, granted: boolean, saved: boolean): void {
 function apply(next: Decision, chosen = false): void {
   const changed = next.answer !== latest.answer;
   latest = next;
+  entrusted = chosen && next.answer === "denied";
+  seen = Math.max(seen, next.revision);
   if (changed) {
     generation++;
     heldNatively = false;
@@ -118,29 +126,46 @@ function apply(next: Decision, chosen = false): void {
   if (changed) for (const run of onChange) safely(run);
 }
 
-/** A later choice from elsewhere. Between two grants there may have been a refusal that was not heard of here. */
+/** A choice from elsewhere. Between two grants there may have been a refusal that was not heard of here. */
 function adopt(next: Decision): void {
   if (latest.answer === "granted" && next.answer === "granted") apply({ ...next, answer: null });
   apply(next);
   consentProblem.set(null);
 }
 
+/** The visitor is told if the next start may not know of it. */
 function storeRefusal(): void {
   if (!saveDecision(latest) && !heldNatively) consentProblem.set("denial");
   else if (get(consentProblem) === "denial") consentProblem.set(null);
 }
 
-/** Compares this page with the storage, which another tab may have changed. True if events may be sent. */
-function sync(): boolean {
+function look(): Stored {
   const kept = readDecision();
-  if (kept === "unreadable") return false;
-  if (supersedes(kept, latest)) adopt(kept);
-  else if (latest.answer === "denied") {
-    if (kept.answer !== "denied" || get(consentProblem)) storeRefusal(); // perhaps another tab could
-  } else if (latest.answer === "granted" && kept.revision !== latest.revision) {
-    // Overwritten by a tab that was behind, or gone, or refused by something that does not know when.
-    if (kept.revision <= 0 || !saveDecision(latest)) apply({ ...latest, answer: null });
-  }
+  seen = Math.max(seen, kept.revision);
+  return kept;
+}
+
+/**
+ * Compares this page with the storage, which another tab may have changed. True if events may be sent.
+ *
+ * A stored refusal counts whatever its revision: whoever refused may not have known how late the grant is dated.
+ * Nothing in here writes a grant, only the visitor's click does, so that none can come back over a refusal. And only
+ * a page that is entrusted with it writes a refusal: another one may just not see yet what has been chosen since.
+ */
+function sync(): boolean {
+  const kept = look();
+  const refused = kept.answer === "denied";
+  if (refused && latest.answer !== "denied") adopt(kept);
+  else if (kept.blind) return false;
+  else if (latest.answer === "denied" && (kept.revision < latest.revision || (kept.revision === latest.revision && !refused))) {
+    if (entrusted && toldGrant <= latest.revision) storeRefusal();
+  } else if (refused) {
+    latest = kept;
+    if (get(consentProblem) === "denial") consentProblem.set(null); // another tab could store it
+  } else if (!kept.certain) return false;
+  else if (kept.answer === "granted") {
+    if (latest.answer !== "granted" || kept.revision !== latest.revision) adopt(kept);
+  } else if (latest.answer === "granted") apply({ ...latest, answer: null }); // it is gone
   return latest.answer === "granted";
 }
 
@@ -168,21 +193,27 @@ export function startAnalytics(): boolean {
     // about. A grant is only taken from the storage.
     if (typeof BroadcastChannel === "function") {
       tabs = new BroadcastChannel("fathaker-analytics");
-      tabs.onmessage = ({ data }) => {
-        const refusal: Decision | null =
-          data?.answer === "denied" && Number.isSafeInteger(data.revision) ? { answer: "denied", revision: data.revision } : null;
-        if (refusal && supersedes(refusal, latest)) safely(() => adopt(refusal));
-        safely(sync);
-      };
+      tabs.onmessage = ({ data }) => safely(() => {
+        const revision = Number(data?.revision);
+        if (!Number.isSafeInteger(revision)) return;
+        seen = Math.max(seen, revision);
+        if (data.answer === "granted") toldGrant = Math.max(toldGrant, revision);
+        else if (data.answer === "denied" && revision >= latest.revision) {
+          adopt({ answer: "denied", revision });
+          entrusted = !data.stored;
+        }
+        // If it is stored, the storage tells that by itself. What is to be read there now may still be older.
+        if (!data.stored) sync();
+      });
     }
     // A page that was frozen has heard neither.
     window.addEventListener("pageshow", () => safely(sync));
     document.addEventListener("visibilitychange", () => safely(sync));
-    const kept = readDecision();
-    if (kept !== "unreadable") latest = kept;
+    const kept = look();
+    if (kept.answer || kept.certain) latest = kept;
     consent.set(latest.answer);
     adapter.setConsent(latest.answer, false);
-    if (latest.answer === "denied") saveDecision(latest); // the cookie alone would end one day
+    if (latest.answer === "denied" && !kept.blind) saveDecision(latest); // the cookie alone would end one day
   });
   return adapter !== null;
 }
@@ -190,20 +221,26 @@ export function startAnalytics(): boolean {
 /** The visitor has answered. Each answer is a new choice, also if it is the same as the last. */
 export function setConsent(choice: "granted" | "denied"): void {
   if (!adapter) return;
-  safely(sync);
-  const next = decide(choice, latest);
+  let stored = false;
   if (choice === "denied") {
-    apply(next, true); // stop first: storing may fail, and so may cleaning up
-    safely(storeRefusal);
-  } else if (saveDecision(next)) {
+    const { blind } = look();
+    apply(decide("denied", seen, blind), true); // stop first: storing may fail, and so may cleaning up
+    consentProblem.set(null);
+    safely(() => {
+      storeRefusal();
+      const kept = look();
+      stored = kept.answer === "denied" && kept.revision === latest.revision; // and not only an earlier one
+    });
+  } else {
+    safely(sync);
+    const next = decide("granted", seen);
+    seen = next.revision; // for a moment it is there for the other tabs, even if it has to be removed again
+    stored = saveDecision(next);
+    if (!stored) return safely(() => void (sync() || consentProblem.set("grant")));
     apply(next, true);
     consentProblem.set(null);
-  } else {
-    if (latest.answer !== "granted") consentProblem.set("grant");
-    safely(sync);
-    return;
   }
-  safely(() => tabs?.postMessage(next));
+  safely(() => tabs?.postMessage({ ...latest, stored }));
 }
 
 /** Whoever measures something over time starts again from nothing, whenever consent is given or withdrawn. */

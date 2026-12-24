@@ -244,6 +244,56 @@ describe("consent and attribution", { concurrency: 6 }, () => {
     });
   }
 
+  // There the grant does not count, because it may have been refused since. What its tab knows of it still has to.
+  const NEVER_READ = {
+    cookies: () => Object.defineProperty(document, "cookie", { get: () => { throw new DOMException("blocked", "SecurityError"); }, set: () => {} }),
+    "the choice itself": () => {
+      const { getItem } = Storage.prototype;
+      Storage.prototype.getItem = function (key) {
+        if (key.startsWith("fathaker-analytics-consent")) throw new DOMException("blocked", "SecurityError");
+        return getItem.call(this, key);
+      };
+    },
+  };
+  for (const [name, fault] of Object.entries(NEVER_READ)) {
+    test(`a withdrawal ends the grant although its tab could never read ${name} and its clock was set back`, async (t) => {
+      const app = await visit(t, "staging", { at: "/المكتبة/", init: lateMessages });
+      const first = app.page;
+      const reported = (route) => app.hits.filter(({ params }) => params.route === route).length;
+      await app.choose("مسموح");
+      await app.go("/radio/");
+      await hit(app, "page_view");
+      await first.evaluate(() => (window.hold = true));
+      const other = await app.open("/المكتبة/", `(${fault})(); { const now = Date.now; Date.now = () => now() - 3_600_000; }`);
+      assert.equal(await frames(other), 0, "nothing is sent from there");
+      await app.choose("غير مسموح", other);
+      await eventually(app.frames, (n) => n === 0, "the storage has told the first tab");
+      await settle();
+      const sent = app.requests.length;
+      await app.go("/verses/mushaf/");
+      await eventually(() => first.evaluate(() => window.late.length), Boolean, "a message is waiting");
+      await first.evaluate(() => window.deliver());
+      await app.go("/verses/search/");
+      await settle();
+      assert.deepEqual([app.requests.length, await app.frames(), await frames(other), await stored(first)], [sent, 0, 0, "denied"]);
+      assert.equal(await problem(other).count(), 0, "it is stored");
+      await other.close();
+
+      await first.reload();
+      await app.go("/verses/mushaf/");
+      await settle();
+      assert.deepEqual([app.requests.length, await app.frames(), await stored(first)], [sent, 0, "denied"], "after a restart, when everything can be read");
+      assert.deepEqual([reported("/verses/mushaf/"), reported("/verses/search/")], [0, 0]);
+      const third = await app.open("/radio/");
+      await app.settings();
+      await app.choose("مسموح");
+      await app.go("/verses/search/");
+      await third.locator("a.station-title").first().click();
+      await hit(app, "radio_open");
+      await eventually(() => reported("/verses/search/"), Boolean, "it can be allowed again, and every tab hears of it");
+    });
+  }
+
   test("a withdrawal that nothing can store holds, warns, and is stored as soon as that works", async (t) => {
     const app = await visit(t, "staging", { choice: "granted" });
     await hit(app, "page_view");

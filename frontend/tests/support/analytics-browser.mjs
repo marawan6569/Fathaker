@@ -163,8 +163,9 @@ export async function visit(t, site, { choice, key = KEY, host = "127.0.0.1", ta
   }
   if (choice) await context.addInitScript(([key, value]) => localStorage.getItem(key) ?? localStorage.setItem(key, value), [key, choice]);
   if (init) await context.addInitScript(init);
-  app.open = async (address) => {
+  app.open = async (address, first) => {
     const page = await context.newPage();
+    if (first) await page.addInitScript(first);
     page.setDefaultTimeout(15_000);
     page.on("pageerror", (error) => app.errors.push(error.message));
     page.on("console", (m) => /Content.Security.Policy|refused to frame/i.test(m.text()) && !/inline event handler/.test(m.text()) && app.errors.push(m.text()));
