@@ -81,7 +81,7 @@ export const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export async function eventually(read, check, label, timeout = 20_000) {
   let value;
   for (const end = Date.now() + timeout; Date.now() < end; await wait(50)) if (check((value = await read()))) return value;
-  assert.fail(`${label}: ${JSON.stringify(value)}`);
+  assert.fail(`${typeof label === "function" ? label() : label}: ${JSON.stringify(value)}`);
 }
 
 let tmp, tls;
@@ -200,7 +200,7 @@ export async function visit(t, site, { choice, key = KEY, host = "127.0.0.1", ta
   };
   return app;
 }
-export const hit = (app, name, count = 1) => eventually(() => app.named(name).length, (n) => n >= count, `${count} × ${name}, got ${app.names()}`);
+export const hit = (app, name, count = 1) => eventually(() => app.named(name).length, (n) => n >= count, () => `${count} × ${name}, got ${app.names()}`);
 
 /** Apart from the search term, no Arabic letter, verse, page, query or address of the app was sent, however encoded. */
 export function assertPrivate(app) {

@@ -496,6 +496,7 @@ describe("consent and attribution", { concurrency: 6 }, () => {
     // All invented.
     const all = ["Zelvia Quillcrest, 17 Canary Lane, Testville", "عنوان المنزل ١٢ طريق الكناري مدينة التجربة", "كلمة مرور كناري بنفسجي", "رمز التحقق ١٢ ٣٤", "الرقم السري 12 34", "SynthPrivate@Example.invalid"];
     for (const text of all) await app.search(text);
+    await hit(app, "search", all.length); // the tag sends in groups, and a reload loses what still waits
     await app.go("/radio/");
     await app.page.locator("a.station-title").first().waitFor();
     await app.page.reload();
@@ -505,7 +506,6 @@ describe("consent and attribution", { concurrency: 6 }, () => {
     await app.page.locator('#status[data-ready="true"]').waitFor({ state: "attached" }); // before that "back" goes unnoticed
     await app.page.goBack();
     await app.page.locator("#search-text").waitFor();
-    await hit(app, "search", all.length);
     await settle();
     assert.deepEqual(app.named("search").map(({ params }) => [params.search_term, params.term_status, params.results]), all.map(() => [undefined, "withheld", "0"]));
     for (let text of app.requests) for (let i = 0; i < 4; i++) {
