@@ -2,17 +2,18 @@
  * Decides on the device whether a search may be reported with its text. Google forbids personal data, and
  * names search boxes as a place where people type it: names, numbers, addresses, private stories.
  *
- * There is no list of allowed words. What is held back:
- *  - anything that is not plain words: addresses, links, handles, tokens, codes, long or spelled-out numbers;
- *  - a text without a result that reads like a person's full name, or like someone writing about themselves.
- *    With a result, these words stand in the Quran.
+ * There is no list of allowed words. What is held back, whatever the search found:
+ *  - anything that is not plain words: links, handles, tokens, codes, long, grouped or spelled-out numbers;
+ *  - the name of a secret or of an account with anything beside it: "password", "verification code";
+ *  - a postal address, and what reads like a person's full name. Without a result the name may be less clear.
+ * And only without a result, because the Quran has such words too: someone writing about themselves, and long texts.
  * This lowers the risk. It cannot recognise every personal text, and nothing here claims that it does.
  * It changes nothing about the search itself.
  */
 import { isPlainTerm, TERM_MAX, type EventParams } from "./events.ts";
 
 /** Marks, invisible signs, tatweel and the small letters and signs of the Uthmani script. */
-const ORNAMENT = /[\p{M}\p{Cf}\u0640\u06dd\u06de\u06e5\u06e6\u06e9]/gu;
+const ORNAMENT = /[\p{M}\p{Cf}\p{DI}\u0640\u06dd\u06de\u06e5\u06e6\u06e9]/gu;
 /** The letters stay as typed, so that spelling mistakes can be told apart in the reports. */
 export const tidy = (typed: string): string =>
   typed
@@ -24,18 +25,18 @@ export const tidy = (typed: string): string =>
     .trim()
     .toLowerCase();
 
-/** One spelling for letters that are often confused. Only for the lists below. */
-const fold = (word: string) => word.replace(/[أإآ]/g, "ا").replaceAll("ى", "ي").replaceAll("ة", "ه");
+/** One spelling for letters that are often confused, or typed on a Persian or Urdu keyboard. Only for the lists below. */
+const fold = (word: string) => word.replace(/[أإآ]/g, "ا").replace(/[ىیے]/g, "ي").replace(/[ةہھۀ]/g, "ه").replace(/[کڪ]/g, "ك");
 const list = (words: string) => new Set(words.split(/\s+/).map(fold));
 
 /** Given names that are hardly searched as words. Alone they may be sent; with another word they may be a full name. */
 const NAMES = list(`أحمد محمود حامد خالد عمر حسين حسام سعود سلمان سامي سمير طارق عامر عثمان عصام عماد عمرو فارس فهد فيصل ماجد مازن
   مصطفى نايف وليد وائل ياسر أيمن أشرف أنس بلال تامر حاتم حمزة رامي زياد شادي عمار معاذ هاني هشام إيهاب مروان بندر تركي فاطمة عائشة خديجة
-  زينب سارة أميرة أمينة حنان دينا رانيا رحاب رشا ريم ريهام سلمى سمية سميرة شيماء عبير عفاف غادة لمياء ليلى مروة منال مها نادية نجلاء نهى
-  نورا نوال هالة هبة هند ياسمين يسرا ahmed ahmad mohamed mohammed muhammad mahmoud khaled omar ali hassan hussein sara sarah fatima aisha`);
+  زينب سارة أميرة أمينة حنان رانيا رحاب رشا ريم ريهام سلمى سمية سميرة شيماء عبير عفاف غادة لمياء ليلى مروة منال مها نادية نجلاء نهى
+  نوال هالة هبة هند ياسمين يسرا ahmed ahmad mohamed mohammed muhammad mahmoud khaled omar ali hassan hussein sara sarah fatima aisha`);
 /** Given names that are also ordinary words: على, حسن الظن, جمال الخلق. They count only after another name. */
 const WORDS_AND_NAMES = list(`علي حسن حمد سعيد سعد صلاح شريف سيد عادل سالم ناصر منصور كريم كمال جمال رضا طه ياسين سلطان فرح وفاء صفاء منى ندى
-  أمل إيمان أسماء جميلة دعاء هدى نور`);
+  أمل إيمان أسماء جميلة دعاء هدى نور نورا دينا`);
 /** People the Quran speaks of. Searched with other words, but hardly two in a row without "and". */
 const QURAN_NAMES = list(`محمد موسى عيسى إبراهيم إسماعيل إسحاق يعقوب يوسف هارون داود سليمان أيوب يونس نوح آدم إدريس زكريا يحيى إلياس لوط
   هود صالح شعيب مريم لقمان عمران`);
@@ -48,34 +49,93 @@ const NUMBERS = list(`صفر واحد اثنان اثنين اتنين ثلاث�
 /** A story takes more words than a phrase someone looks for. */
 const MAX_WORDS_WITHOUT_RESULT = 8;
 
-const wordsOf = (term: string) =>
-  fold(term).replace(/(^| )عبد (?=ال)/g, "$1عبد").split(/[^\p{L}\p{Nd}]+/u).filter(Boolean);
+/** Arabic words may begin with "and", "with", "for" and "the", and end with whose it is. */
+const THE = "(?:[وفبكل]?(?:ال)?|لل)";
+const MY = "(?:ي|ك|ه|ها|نا|كم|هم)?";
+const phrase = (pattern: string) => new RegExp(` (?:${pattern})(?= )`, "u");
+/** What a secret or an account is called. Somebody who types more than this may type the secret itself. */
+const SECRET = phrase(`${THE}(?:كلمه|كلمات|كلمت)${MY} ?${THE}(?:مرور|سر|سريه|دخول|عبور)${MY}
+  |${THE}(?:رمز|رموز|كود|اكواد|شفره|شيفره|رقم|ارقام)${MY} ?${THE}(?:سر|سري|سريه|مرور|دخول|تحقق|تفعيل|تاكيد|امان|حمايه|استرداد|تعريف
+    |بطاقه|بطاقت|حساب|هويه|هويت|جواز|اقامه|اقامت|هاتف|تليفون|تلفون|جوال|موبايل|محمول|واتس|واتساب|قومي|وطني|ضريبي)${MY}
+  |${THE}(?:باس ?و+رد|باس ?و+رت|بن كود|يوزر ?نيم|ايبان)${MY}
+  |${THE}(?:رمز|كود|شفره|شيفره) \\d+|${THE}رقم \\d+ \\d+
+  |pass ?(?:word|code|phrase|key)s?|passwd|pwd|pin|otp|cvv2?|cvc|iban|ssn|credentials?|user ?name|token
+  |(?:verification|security|access|secret|activation|confirmation|login|sms|auth|authentication|recovery|backup|reset) (?:code|key|number)
+  |(?:api|private) ?key|(?:card|account|phone|mobile|passport|id) (?:number|no)|(?:code|secret|key) \\d+`.replace(/\n\s*/g, ""));
+/** Written together with what follows, or as a header is. */
+const SECRET_START = / (?:و?(?:ال)?باسو+رد|password)\p{L}| bearer \S+ $/u;
 
-function looksPersonal(typed: string, term: string): boolean {
-  const words = wordsOf(term);
-  if (words.length < 2) return false;
-  if (words.length > MAX_WORDS_WITHOUT_RESULT || words.some((word) => PRIVATE.has(word))) return true;
-  if (/^\s*\p{Lu}\p{Ll}+(?: \p{Lu}\p{Ll}+)+\s*$/u.test(typed)) return true; // Jane Doe
-  // In the Quran, but with another spelling of "son" and "daughter".
-  if (/^(?:عيسي (?:بن|ابن) مريم|مريم (?:بنت|ابنه|ابنت) عمران)$/.test(words.join(" "))) return false;
-  const name = (word: string) => NAMES.has(word) || /^عبدال./.test(word);
-  return words.slice(1).some((word, i) => {
-    const before = words[i]!;
+/** Hardly a word of the Quran, or in it only with "the". */
+const HOUSE = "شارع|عنوان|بنايه|عماره|شقه|فيلا|بلوك|طابق|ميدان|كمبوند|كومباوند|street|avenue|ave|boulevard|blvd|lane|apartment|apt|highway|postcode";
+/** Ordinary words: the way, the house, the city. */
+const PLACE = "طريق|بيت|منزل|دار|برج|دور|حي|مدينه|قريه|حاره|محافظه|منطقه|قطعه|مبني";
+const IN_ENGLISH = phrase("road|rd|st|dr|drive|ln|court|ct|way|place|pl|square|sq|close|crescent|terrace|parkway|building|bldg|block|house|floor|flat|suite|unit|villa");
+const ADDRESS = [
+  phrase(`و?شارع|عنوان(?:ي|ه|ها|نا)|${THE}عنوان ${THE}(?:منزل|بيت|سكن|شقه|عمل|شركه|مكتب|بريد)${MY}|(?:home|my|mailing|postal) address`),
+  phrase(`${THE}صندوق ${THE}بريد|${THE}رمز ${THE}بريدي|ص ب \\d+|p ?o box|zip ?code|(?:${HOUSE.slice(HOUSE.indexOf("street"))})`),
+  phrase(`(?:${HOUSE}|${PLACE.replace("|حي", "")})(?: رقم)? \\d+|\\d+ (?:${HOUSE}|${PLACE.replace("|حي", "")})`),
+];
+const PLACES = new RegExp(` ${THE}(${HOUSE}|${PLACE})${MY}(?= )`, "gu");
+const HOUSES = phrase(`${THE}(?:${HOUSE})${MY}`);
+const CONTACT = phrase(`${THE}(?:هاتف|تليفون|تلفون|جوال|موبايل|محمول|واتس|واتساب|ايميل)${MY}|e ?mail|phone|mobile|whats ?app`);
+const isName = (word: string) => NAMES.has(word) || /^عبدال./.test(word);
+
+/** The words of a text between single spaces, with a space at both ends. */
+const plain = (term: string) =>
+  ` ${fold(term).replace(/(^| )عبد (?=ال)/g, "$1عبد").split(/[^\p{L}\p{Nd}]+/u).filter(Boolean).join(" ")} `
+    .replace(/(?<= )(?:\p{L} ){3,}\p{L}(?= )/gu, (spelled) => spelled.replaceAll(" ", "")); // p a s s w o r d
+
+/** The name of a thing alone says nothing. With a number, or with other words beside it, it may. */
+const names = (text: string, pattern: RegExp) => {
+  const found = pattern.exec(text)?.[0].trim();
+  return found !== undefined && (found !== text.trim() || /\d/.test(found));
+};
+
+/** How to reach somebody. */
+function isAddress(text: string): boolean {
+  if (ADDRESS.some((pattern) => names(text, pattern))) return true;
+  const number = /\d/.test(text);
+  if (number && IN_ENGLISH.test(text)) return true;
+  const named = text.split(" ").some(isName);
+  if ((CONTACT.test(text) && (number || named)) || (HOUSES.test(text) && named)) return true;
+  const places = new Set([...text.matchAll(PLACES)].map(([, place]) => place)).size;
+  return places > 2 || (places === 2 && (number || HOUSES.test(text)));
+}
+
+function isFullName(typed: string, text: string, found: number): boolean {
+  if (/\p{Lu}\p{Ll}+ \p{Lu}\p{Ll}+/u.test(typed) && !/^ (?:surah?|surat|ayah?|ayat|juz|quran) /.test(text)) return true; // Jane Doe
+  // In the Quran, but also with another spelling of "son" and "daughter".
+  const list = text.replace(/ عيسي (?:بن|ابن) مريم | مريم (?:بنت|ابنه|ابنت) عمران /g, " ").split(" ").filter(Boolean);
+  const known = (word: string) => isName(word) || WORDS_AND_NAMES.has(word) || QURAN_NAMES.has(word);
+  return list.slice(1).some((word, i) => {
+    const before = list[i]!;
+    // A phrase of the Quran can have two of these words side by side, but not with a name that it does not know.
+    if (found > 0) return (isName(before) && known(word)) || (isName(word) && known(before));
     return (
-      name(before) || word === "بن" || word === "بنت" ||
-      (name(word) && (WORDS_AND_NAMES.has(before) || QURAN_NAMES.has(before) || before === "ابو" || before === "ام")) ||
+      isName(before) || word === "بن" || word === "بنت" ||
+      (isName(word) && (WORDS_AND_NAMES.has(before) || QURAN_NAMES.has(before) || before === "ابو" || before === "ام")) ||
       (QURAN_NAMES.has(word) && (QURAN_NAMES.has(before) || before === "ابو" || before === "ام")) ||
       (WORDS_AND_NAMES.has(word) && QURAN_NAMES.has(before))
     );
   });
 }
 
-function isCode(typed: string, words: string[]): boolean {
+function isPrivateStory(text: string): boolean {
+  const list = text.trim().split(" ");
+  return list.length > 1 && (list.length > MAX_WORDS_WITHOUT_RESULT || list.some((word) => PRIVATE.has(word)));
+}
+
+function isCode(typed: string, term: string): boolean {
+  const words = term.split(" ");
   return (
     /\p{Ll}\p{Lu}/u.test(typed) || // capitals inside a word
     words.some((word) => /\p{L}/u.test(word) && /\p{Nd}/u.test(word)) || // letters and digits in one word
     words.some((word) => word.length > 20) ||
-    words.filter((word) => NUMBERS.has(fold(word))).length > 4 // a number read aloud
+    words.filter((word) => NUMBERS.has(fold(word))).length > 4 || // a number read aloud
+    // A surah with an ayah is two groups of digits, and no number in the Quran is above that of its last page.
+    /\d+[^\p{L}\d]+\d+[^\p{L}\d]+\d/u.test(term) || (term.match(/\d+/g) ?? []).some((number) => Number(number) > 604) ||
+    /[^\P{Nd}0-9]/u.test(term) || // digits of a script that is not expected here
+    words.some((word) => /\p{Script=Latin}/u.test(word) && /[\p{Script=Cyrillic}\p{Script=Greek}]/u.test(word)) // look-alikes
   );
 }
 
@@ -84,6 +144,9 @@ export function searchTerm(typed: string, found: number): Pick<EventParams<"sear
   if (!typed.trim()) return { term_status: "no_text" };
   const term = tidy(typed);
   if (term.length > TERM_MAX) return { term_status: "too_long" };
-  const safe = isPlainTerm(term) && !isCode(typed, term.split(" ")) && (found > 0 || !looksPersonal(typed, term));
+  const text = plain(term);
+  const safe =
+    isPlainTerm(term) && !isCode(typed, term) && !names(text, SECRET) && !SECRET_START.test(text) &&
+    !isAddress(text) && !isFullName(typed, text, found) && (found > 0 || !isPrivateStory(text));
   return safe ? { search_term: term, term_status: "sent" } : { term_status: "withheld" };
 }
