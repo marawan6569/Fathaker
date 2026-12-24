@@ -14,7 +14,9 @@ public class SharedPreferences {
         private final Map<String, Object> next = new HashMap<>(memory);
         public Editor putBoolean(String key, boolean value) { next.put(key, value); return this; }
         public Editor putInt(String key, int value) { next.put(key, value); return this; }
+        public Editor remove(String key) { next.remove(key); return this; }
         public Editor clear() { next.clear(); return this; }
+        public void apply() { commit(); }
         /** The memory changes even if the disk fails. */
         public boolean commit() {
             memory = next;

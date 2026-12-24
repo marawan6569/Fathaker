@@ -373,16 +373,18 @@ describe("the stored choice", () => {
 
 test("in the Android app nothing exists before the page has said that it is allowed", () => {
   const CASES = [
-    ["a new user agrees", "start; page unanswered; view; radio; page chosen; view; stored?", "(not allowed); created; off; on; (allowed); route_view /radio/; grant"],
+    ["a new user agrees", "start; page unanswered; view; radio; page chosen; view; stored?", "(not allowed); created; on; (allowed); route_view /radio/; grant"],
     ["a start with a stored grant", "stored; start; front; view; radio; page granted; view; radio; page granted", "created; on; (allowed); route_view /radio/; radio_request /radio/; (allowed)"],
     ["away and back", "stored; start; front; page granted; view; back; front; view", "created; on; (allowed); route_view /radio/; screen_view /radio/"],
     ["only the radio runs, then the page opens", "stored; start; radio; radio; page granted; radio", "created; on; (allowed); radio_request /"],
     ["a refusal that could not be stored here", "start; page unanswered; page chosen; disk fails; page refused; view; radio; stored?; start; front; radio; view; page refused; disk works; start; radio; page refused; stored?",
-      "(not allowed); created; off; on; (allowed); off; (not allowed, not saved); grant; (not allowed, not saved); (not allowed); nothing"],
+      "(not allowed); created; on; (allowed); off; (not allowed, not saved); grant; (not allowed, not saved); (not allowed); reset"],
     ["neither side could store the refusal, and the page is loaded again", "stored; start; page granted; disk fails; page refused; page granted; view", "created; on; (allowed); off; (not allowed, not saved); off; (not allowed, not saved)"],
     ["only the page has lost the refusal", "stored; start; page granted; page refused; start; page granted; view", "created; on; (allowed); off; (not allowed); (not allowed)"],
     ["a grant that cannot be stored", "start; page unanswered; disk fails; page chosen; view", "(not allowed); (not allowed, not saved)"],
-    ["an answer to an earlier question", "stored earlier contract; start; radio; page granted; view; stored?", "(not allowed); nothing"],
+    ["an answer to an earlier question: Firebase still has its identifier, so it is reset before a new one counts", "stored earlier contract; start; radio; page granted; view; stored?; page chosen; view; start; page granted; view",
+      "(not allowed); reset; created; off; on; (allowed); route_view /radio/; created; on; (allowed); route_view /radio/"],
+    ["Firebase has heard of the refusal, so it is not reset again", "stored; start; page granted; page refused; stored?; start; page refused; page chosen; view", "created; on; (allowed); off; (not allowed); nothing; (not allowed); created; on; (allowed); route_view /radio/"],
     ["a page that asks something else", "start; page chosen other contract; view", "(not allowed)"],
     ["refused and allowed again", "stored; start; page granted; page refused; view; page chosen; view", "created; on; (allowed); off; (not allowed); on; (allowed); route_view /radio/"],
   ];

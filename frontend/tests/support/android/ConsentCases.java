@@ -43,7 +43,7 @@ public final class ConsentCases {
             case "back": Analytics.setInFront(false); break;
             case "view": Analytics.log(CONTEXT, "page_view", Map.of("route", "/radio/", "app_mode", "android")); break;
             case "radio": Analytics.logPlayback(CONTEXT, "radio_request", Map.of("station_id", 1)); break;
-            case "stored?": FirebaseSink.said.add(Context.disk.isEmpty() ? "nothing" : "grant"); break;
+            case "stored?": FirebaseSink.said.add(Context.disk.containsKey("granted") ? "grant" : Context.disk.isEmpty() ? "nothing" : String.join(" ", Context.disk.keySet())); break;
             default: throw new IllegalArgumentException(step);
         }
     }

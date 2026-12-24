@@ -75,10 +75,10 @@ final class Analytics {
                 if (wanted && contract == CONSENT_CONTRACT && (chosen || known)) {
                     result[1] = known || grant(context);
                     answer = result[1];
-                    if (answer) sink(context, !known);
+                    if (answer) start(context, !known);
                 } else {
                     answer = false;
-                    result[1] = !store(context).getBoolean("granted", false) || forget(context);
+                    result[1] = !store(context).getBoolean("granted", false) || forget(context, sink == null);
                     if (sink != null) safely(() -> sink.setEnabled(false));
                 }
                 result[0] = granted(context);
@@ -90,12 +90,15 @@ final class Analytics {
 
     private static boolean grant(Context context) {
         if (store(context).edit().putBoolean("granted", true).putInt("contract", CONSENT_CONTRACT).commit()) return true;
-        forget(context); // in memory it would look granted
+        forget(context, false); // in memory it would look granted
         return false;
     }
 
-    private static boolean forget(Context context) {
-        return store(context).edit().clear().commit() || context.getApplicationContext().deleteSharedPreferences(STORE);
+    /** `unheard`: Firebase does not run and so cannot be told. It is, if the user agrees again. */
+    private static boolean forget(Context context, boolean unheard) {
+        SharedPreferences.Editor next = store(context).edit().clear();
+        if (unheard) next.putBoolean("reset", true);
+        return next.commit() || context.getApplicationContext().deleteSharedPreferences(STORE);
     }
 
     static boolean visible() { return visible; }
@@ -136,11 +139,17 @@ final class Analytics {
         log(context, name, all);
     }
 
-    /** Only called with consent. A new choice of the user begins with a new identifier. */
-    private static void sink(Context context, boolean chosen) {
+    /**
+     * Only called with consent. A withdrawal has reset Firebase already. It is not done again here without need:
+     * Google Play services, if just started, carry out a reset after the events that follow it, and delete them.
+     */
+    private static void start(Context context, boolean chosen) {
         boolean created = sink == null;
         if (created) sink = create(context);
-        if (created && chosen) sink.setEnabled(false); // an earlier process may have left something behind
+        if (created && store(context).getBoolean("reset", false)) {
+            sink.setEnabled(false);
+            store(context).edit().remove("reset").apply();
+        }
         if (created || chosen) sink.setEnabled(true);
     }
 
