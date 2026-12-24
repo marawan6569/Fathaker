@@ -2,7 +2,44 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
-## Priority 25 · Phase 6E.2-R3 — Final analytics remediation (IMPLEMENTED — PENDING INDEPENDENT VERIFICATION)
+## Priority 26 · Phase 6E.2-R4 — Focused acceptance remediation (IMPLEMENTED — PENDING INDEPENDENT VERIFICATION)
+
+**Status:** **PHASE 6E.1 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.2-R4 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION** · **PHASE 6E.3 — NOT STARTED**.
+
+It corrects the three findings of the audit of Priority 25 and a few defects in the same code that we found on the way. Still local, nothing pushed, no Google setting changed, no event sent to Google. Matrix: [contract](docs/v2/phase6e2-unified-analytics.md), §18.
+
+- **Search page (R3-C):** heading, total, rows and "more results" now belong to one search (`frontend/src/lib/v2/search-session.ts`). Before, two quick clicks could mix the results of two searches, or replace the whole page by "500 Internal Error" if both had an ayah in common. This was a defect of the product and did not need analytics.
+- **Consent (R3-A):** a refusal is always later than every choice its tab has come across, also one that it could not use. Only the visitor's click writes a consent. While testing this we found and corrected a defect of our own: another open tab could miss a new consent and report nothing until it was loaded again.
+- **Search terms (R3-B):** names, addresses and codes are judged in one tidied form, whatever spaces, digits and abbreviations were typed. The filter is no guarantee; its limits are in §6.
+
+Checked on `cc419f473984afaaa1879c2981738e1e03edc864` (tree `cfb707ae9fcad251a46b7d2a459165ceb6e22a27`), in clean clones:
+
+| Check | Result |
+|---|---|
+| Type check, `npm test` | pass; 245 passed |
+| Order of choices in several tabs: 288 cases of failing parts, every order of four events with all 32 combinations of faults, 300,000 random courses | in every order the last click counts; no refusal undone in any course |
+| Search page in Chromium with the real worker: neutral words, and the whole Quran. Every row is compared with the expected ayah | 14 and 15 passed |
+| Built website in Chromium with a stand-in tag | 45 passed |
+| The same with Google's real tag, without a way out of the computer | 45 passed |
+| The scripts of the audit that found R3-A to R3-C, unchanged, and a judgement of what they print | right |
+| Search filter: 975,556 phrases of the Quran, as found and as not found | decided as in R3; none with a letter withheld among those found |
+| Search filter: names, addresses and codes in 798 variants, 98,673 references, the 84 texts of the audits, time | as the contract says |
+| Android 12 emulator with the real Firebase SDK and an invented configuration: every kind of start watched throughout, storage faults, page views, playback service, 122 searches with and without real results, two searches and "more" at once | pass, judged by the SDK's log and the events it stored |
+| The same two search checks on an APK of R3 | find R3-B and R3-C, as they should |
+| The same emulator with debug analytics: radio with the screen off and the app swiped away, search, Mushaf | pass |
+| Whole product with all 604 pages and analytics off: search, Mushaf, playback, offline | pass |
+| First installation; offline reliability (6B); browser security (6C); refusal of unsigned content | 9 passed; pass |
+| Website of V1, whose search page is in the same file | builds; its two browser tests pass |
+
+**Correction to Priorities 22 to 25:** their check "with a stand-in tag" was a second run with Google's real tag, because a setting applied to the whole qualification. The stand-in had only run during development. R4 is the first qualification that includes it.
+
+**Owner to decide:** as in Priorities 24 and 25: the open points of the policy, the data safety form, whether the short notice should name listening in the background, and whether the limits of the search filter are acceptable.
+
+**Not executed:** anything that reaches Google; a physical device; Safari, Firefox, iOS.
+
+**Next action:** independent verification of R4. Phase 6E.3 starts only after owner acceptance.
+
+## Priority 25 · Phase 6E.2-R3 — Final analytics remediation (AUDITED: BLOCKED — CORRECTED BY PRIORITY 26)
 
 **Status:** **PHASE 6E.1 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.2-R3 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION** · **PHASE 6E.3 — NOT STARTED**.
 
@@ -32,7 +69,7 @@ Checked on `ae4836ea278b0a59873ce556d4ea85bef9cde7a0` (tree `ad4e41a6e557970056a
 
 **Not executed:** anything that reaches Google; a physical device; Safari, Firefox, iOS.
 
-**Next action:** independent verification of R3. Phase 6E.3 starts only after owner acceptance.
+**Next action:** see Priority 26.
 
 ## Priority 24 · Phase 6E.2-R2 — Audit remediation and search terms (AUDITED: BLOCKED — CORRECTED BY PRIORITY 25)
 

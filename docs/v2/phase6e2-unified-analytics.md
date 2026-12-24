@@ -1,8 +1,8 @@
 # Phase 6E.2 — Unified analytics
 
-**Status:** PHASE 6E.2-R3 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION. Nothing is deployed, no Google resource was created, and no event has reached Google.
+**Status:** PHASE 6E.2-R4 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION. Nothing is deployed, no Google resource was created, and no event has reached Google.
 
-Usage statistics are optional. They are off in every build that does not ask for them, and in a build that has them nothing starts before the visitor agrees. This document is the contract. Code comments explain the details. The settings in Google Analytics are in the [GA4 blueprint](phase6e2-ga4-blueprint.md), the comparison of Ramadan seasons in [its own guide](phase6e2-ramadan-reporting.md). R2 corrects the findings of the independent audit of R1 (§16), R3 those of the audit of R2 (§17).
+Usage statistics are optional. They are off in every build that does not ask for them, and in a build that has them nothing starts before the visitor agrees. This document is the contract. Code comments explain the details. The settings in Google Analytics are in the [GA4 blueprint](phase6e2-ga4-blueprint.md), the comparison of Ramadan seasons in [its own guide](phase6e2-ramadan-reporting.md). R2 corrects the findings of the independent audit of R1 (§16), R3 those of the audit of R2 (§17), R4 those of the audit of R3 (§18).
 
 | Part | Where |
 |---|---|
@@ -14,7 +14,8 @@ Usage statistics are optional. They are off in every build that does not ask for
 | Notice, settings, privacy policy | `frontend/src/lib/ui/Analytics{Notice,Settings,Disclosure,Problem}.svelte`, `src/routes/الخصوصية/` |
 | Build rules | `frontend/scripts/analytics-config.mjs`, `v2-product-site.mjs`, `android-toolchain/build-debug.sh`, `android/app/build.gradle` |
 | Android | `Analytics.java`, `AnalyticsCatalog.java` (written by `scripts/android-catalog.mjs`), `FathakerAnalytics.java`, `ListeningMeter.java`, `PlaybackService.java`, `src/firebase/` |
-| Tests | `frontend/tests/v2-analytics-{unit,e2e,consent-e2e}.mjs`, `tests/fixtures/listening.json`, `tests/support/android/` (doubles of Android classes) |
+| Tests | `frontend/tests/v2-analytics-{unit,e2e,consent-e2e}.mjs`, `v2-consent-order.mjs` (simulated tabs), `tests/fixtures/listening.json`, `tests/support/android/` (doubles of Android classes) |
+| What the search page shows, which the events of the search describe | `frontend/src/lib/v2/search-session.ts`, `tests/v2-search-{session,e2e}.mjs` |
 
 ## 1. Decisions
 
@@ -101,20 +102,37 @@ All events need consent. "Class" is **U** for general use, **S** for use of a st
 
 **The number of the question** is `CONSENT_CONTRACT`, now 3, on both sides. An answer to an earlier question is deleted and never read. On Android the SDK is not started for it; what the SDK kept is reset when the user agrees again (§8).
 
-**Which choice counts: the latest.** Every press of a button is a choice of its own, also if it repeats the last answer. It gets a revision: the time in milliseconds, or one more than the latest known revision if the clock says less. Everything that speaks about a choice names its revision, and only a later one changes anything. Of the same revision the refusal counts. The revision is stored on the device and passed between the tabs of one browser. It is never sent, and it is no identifier of a visitor.
+**Which choice counts: the latest.** Every press of a button is a choice of its own, also if it repeats the last answer. It gets a revision: the time in milliseconds, or one more than the highest revision that its page has come across, if the clock says less. The page remembers that highest number for itself, whether or not the choice counted there. A grant that is not used because the cookies cannot be read is still a grant that a refusal has to end. A page that cannot read the storage at all dates its refusal later than any clock. The revision is stored on the device and passed between the tabs of one browser. It is never sent, and it is no identifier of a visitor.
 
 **The page is the authority,** on the website and in the Android app. It keeps the latest choice in the browser storage (`fathaker-analytics-consent-3`, as `granted:<revision>`), and compares itself with it before every event, on every message and whenever it comes back to the front.
 
-| What a page hears | What it does |
+| What a page finds | What it does |
 |---|---|
-| A later refusal, by message or from the storage | Stops, and stores it if that has not been done |
-| A later grant | Takes it only if it can be read in the storage. A message alone grants nothing. Time measured before it is dropped, because there may have been a refusal in between |
-| Anything older, however late it arrives | Nothing |
-| The storage holds an older answer than the page knows | Writes the later one again. If that fails: a refusal holds in this page, a grant ends |
-| The stored grant has disappeared, or the storage cannot be read | Sends nothing |
+| A refusal in the storage, whatever its revision | Stops. Whoever refused may not have known how late the grant is dated |
+| The cookie of a refusal beside a grant | Stops, and does not go by that grant while the cookie is there. If the cookie goes, a grant later than its own choice counts: while one is being stored, the cookie of the refusal before it is still there for a moment |
+| A message about a refusal that is not older than its own choice | Stops. If the sender could not store the refusal, this page does |
+| A message about a grant | Nothing but remembering the revision. A grant is only taken from the storage |
+| A stored grant, while the page has no answer, an older refusal or another grant | Takes it. Time measured before it is dropped, because there may have been a refusal in between |
+| A stored grant that is not later than its own refusal | Stays off. If the refusal was given here, or left to this page by a message, it is written again a moment later, unless the page has heard of a later grant by then |
+| Its grant has disappeared | Stops |
+| The storage or the cookies cannot be read | Sends nothing until they can, and keeps what it knows |
+
+**Only the visitor's click writes a grant.** Until R3 a page wrote its own grant again when it found something older, and that could undo a refusal.
+
+**When parts of the browser fail.** One tab holds a grant, another refuses. Reading the storage, writing it, reading cookies and writing them fail in that second tab in every combination, from its start or only later, with its clock right, an hour behind or an hour ahead, and its messages arrive in time, late or never: 288 cases, in `tests/v2-consent-order.mjs`.
+
+| In the tab of the refusal | Its messages arrive, however late | They never arrive |
+|---|---|---|
+| The storage or the cookies can still be written | Every tab stops and stays off, also after a restart | The same |
+| Neither can be written | The same. Another open tab stores the refusal | The refusal holds in its own tab, which says that it may not last. The others go on. **Nothing can know of it once that tab is closed** |
+
+In all of them the visitor can agree again afterwards. Two more tests are not limited to cases that somebody thought of:
+
+- **Every order of events.** Two tabs and up to two that open later refuse, agree, report, and see the storage, the cookies and the messages in any order, while something fails in the second tab. All sequences of up to three steps with each fault run with every `npm test`, all 506,618 of up to four steps with all 32 combinations of faults in the qualification. Somebody clicks in a tab only after it has heard what was clicked before. Then the last click counts in every tab. The fault leaves two exceptions. After a consent, its tab may send nothing, because it sends only what it can check. And a choice that this tab can neither save nor pass on does not reach the others; the tab says so.
+- **Random courses** with up to four tabs, clocks that jump, and parts that break and recover. No refusal is ever undone, also when somebody clicks faster than anything arrives.
 
 - **Agreeing counts only if it can be read back.** Otherwise analytics stays off and a message says so.
-- **A refusal counts at once, in memory.** Storing it, stopping the tag, deleting cookies, telling the app, the other tabs and the meters are separate steps, and none can prevent another by failing. If the refusal cannot be written, the old answer is removed. If that fails too, a cookie outranks it. The website's server sees that cookie, so it holds only the fact (`fathaker-analytics-refused=1`) and no time. If nothing works, analytics stays off for this page, other open tabs try to store it, saving is tried again with every event, and a message says that the old choice may return after a restart. The message disappears once any of them has stored it.
+- **A refusal counts at once, in memory.** Storing it, stopping the tag, deleting cookies, telling the app, the other tabs and the meters are separate steps, and none can prevent another by failing. If the refusal cannot be written, the old answer is removed. If that fails too, a cookie outranks it. The website's server sees that cookie, so it holds only the fact (`fathaker-analytics-refused=1`) and no time. The cookie would end after 400 days, so 0.3 seconds after the next start the refusal is written down properly, if that works again by then. If nothing works, analytics stays off for this page, other open tabs try to store it, saving is tried again with every event, and a message says that the old choice may return after a restart. The message disappears once any of them has stored it, or with a new choice.
 - **On Android two locks have to be open.** The app keeps a copy of a grant in its own settings. That copy can prevent and never allow: in every process Firebase is created only after the page has said that consent is given and the copy agrees. A copy that could not be deleted is therefore harmless, and so is a page that has lost a refusal which the app has stored. A page that only starts cannot grant anything. Only a pressed button can. If the two disagree, the visitor is asked again.
 - **While only the playback service runs** and no page has spoken in that process, nothing is measured. The radio does not depend on it. When the app is swiped away while the radio plays, the process and its consent live on, and listening is counted as before.
 
@@ -163,18 +181,26 @@ The owner asked which words, Surahs and Ayahs are used most, and in R2 for the w
 | One word, names included: الرحمن، محمد، نور، الطلاق، زينب | the text |
 | Several words that the Quran has | the text |
 | Several words without a result, misspelled ones included | the text, unless it looks personal |
-| **Whatever was found:** the name of a secret or an account with anything beside it (كلمة المرور …، رمز التحقق …، الرقم السري …، password, PIN, verification code) | `withheld` |
-| **Whatever was found:** a postal address (شارع …، عنوان المنزل …، شقة 5، 17 Canary Lane, P O Box), a telephone or e-mail word with a number or a name | `withheld` |
-| **Whatever was found:** two clear given names in a row, two capitalised Latin words in a row | `withheld` |
-| Without a result: a given name with another word after it, فلان بن فلان, «اسمي …», «رقم …», «زوجي …», more than 8 words | `withheld` |
+| **Whatever was found:** the name of a secret or an account with anything beside it (كلمة المرور …، رمز التحقق …، رمز المصادقة …، الرقم السري …، password, PIN, verification code) | `withheld` |
+| **Whatever was found:** رمز، كود or "code" with any number; رقم، التحقق or المصادقة with a number in groups, unless a Surah, Ayah, page or Juz is named | `withheld` |
+| **Whatever was found:** a postal address: a number anywhere beside a word for a street, a house or a box (شقة 5، ميدان الكناري 17، 17 Canary Circle, P O Box), شارع …، عنوان المنزل …; the abbreviation ش with a point, a number or another place (١٧ ش الكناري); or a number with a street of two words and, after a comma, a place (17 canary holm, testville) | `withheld` |
+| **Whatever was found:** a telephone or e-mail word with a number or a name | `withheld` |
+| **Whatever was found:** two clear given names in a row; two capitalised Latin words with nothing but spaces, signs or initials between them (Quillcrest, Zelvia). Surah, Ayah and the article of Al-Baqarah do not count as such words | `withheld` |
+| Without a result: a given name with another word after it, فلان بن فلان, «اسمي …», «زوجي …», «رقم …» unless it is that of a Surah, Ayah, page or Juz, more than 8 words | `withheld` |
 | Anything with `@ / \ _ = & % # + < >`, a point inside a word, letters and digits in one word, capitals inside a word, a word of more than 20 letters | `withheld` |
 | Four digits in a row or five in total, Latin, Arabic or Persian; three groups of digits in a row; a number above 604, the last page; digits of another script; more than four numbers in words | `withheld` |
-| More than 100 characters after the tidying below | `too_long`. Never cut, because a cut text looks like another search |
+| More than 100 characters after the tidying below, or more than 2,000 as typed, which are not looked at | `too_long`. Never cut, because a cut text looks like another search |
 | Filters only | `no_text` |
 
+- **One form for every check.** The text is tidied once, and all rules read that form. Only for names it still has its capitals. So nothing depends on which spaces or digits were typed, or on how many spaces.
 - **Spelling.** Diacritics, Quranic marks, tatweel, invisible signs and spare spaces are removed, ٱ becomes ا, digits become Latin and capitals small. Everything else stays, so الرحمة and الرحمه are two rows. Otherwise misspellings could not be seen.
 - **Suppressed searches still count.** The event is sent without the text, with `term_status`, the mode and the number of results in steps. The exact number is not sent, because it could tell which text was withheld. Nothing withheld is logged or hashed, and the statistics keep no copy of it. **The application itself does keep the search as it was typed:** in the state of the history entry (`sessionStorage`, on this device, until the tab is closed), so that going back shows the same search again. Until R3 a second, tidied copy for the statistics lay beside it.
-- **What the filter cannot do.** It works with rules and short lists of names and words. A single first name, a rare full name in small letters, a nickname, a secret without its name, an address without a word like street or a number, or a story in ordinary words can pass. A result does not excuse an address, a secret, a contact or two given names. Some harmless searches are withheld: a name with a common word («أحمد نور»), a question about a word like «كلمة السر», or a long phrase with a mistake in it. Measured on 975,556 phrases of 1 to 12 words from the Quran in two spellings, the filter withholds none that contains a letter. **It lowers the risk and is no guarantee.** The policy tells visitors so.
+- **What the filter cannot do.** It works with rules and short lists of names and words. It does not recognise personal text as such.
+  - **These can pass:** a single name; a rare full name in small letters or in Arabic letters, or with a small word between its parts (van, bin); a nickname; a secret without its name; an address without a number and a word like street, one with a single word before the place (17 canary, testville; ١٧ الكناري، الزهور), or with words that are streets only in addresses (17 canary walk); one with an ordinary word like برج or حارة whose number stands elsewhere (برج الكناري ١٧), or with a word that the filter does not know (زقاق); the letter ش alone before a name; a story in ordinary words.
+  - **These are withheld although they are harmless:** a name with a common word («أحمد نور»); a question about a word like «كلمة السر»; two English words with capitals (The Cave, Ayatul Kursi, Ali 'Imran, Al Baqarah 255; not "Surah Al Baqarah" or "Al-Baqarah 255"); a number with two words and another after a comma («3 آل عمران، الصبر»); references with five digits (10:110), a slash (2/255) or a curly apostrophe (Al-’Asr); long phrases with a mistake in them. Such a search still counts, only its text is missing.
+  - **Measured.** Of 975,556 phrases of 1 to 12 words from the Quran in two spellings, as if found, 975,486 are sent, 60 are too long and 10 consist of marks only. None that contains a letter is withheld. Decided as in R3, every one of them, also as if nothing had been found. Of 98,673 ways to look up a Surah or an Ayah, by name, number or topic, in Arabic and English, 11 are withheld that R3 sent, and 3,231 are sent that R3 withheld. Of 114,051 phrases with one typing mistake 4 are newly withheld.
+  - **It lowers the risk and is no guarantee.** The policy tells visitors so.
+- **It cannot disturb the search.** The search runs in its own worker and knows nothing of the filter. The filter runs after the results are set, only while events may be sent, and an error in it goes nowhere. On a workstation it takes about 0.01 ms for an ordinary search and at most about 2 ms for anything, also for a megabyte. In R3 the whole Quran, pasted, held up its result for 16 to 43 ms, and a megabyte of ligatures for 0.8 seconds.
 - **Google's own limits.** 100 characters for a value. Google adds that "the encoded URL character length is used when counting character limits", without saying whether that includes search terms. An Arabic letter has six characters in that form, so terms of more than about 16 letters might be cut or dropped. **Check this in staging** (§11) before trusting long terms.
 
 ## 7. Environments
@@ -219,6 +245,7 @@ The owner asked which words, Surahs and Ayahs are used most, and in R2 for the w
 - **Website:** Google documents no offline storage for its tag. An event without a connection is dropped. Keeping it would mean a second store of what someone did. Events of the first moments wait in memory for the frame, 20 at most. A tag that has not come after 20 seconds, or arrives emptied by a blocker, counts as failed.
 - **So the website never reports being offline while it is offline:** `network: offline` and `error_type: offline` can only arrive from Android. `connection_restored` is sent afterwards and works on both.
 - **Android:** the SDK stores events and sends them later; Google ignores those older than about three days. After a withdrawal the reset deletes them. This needs checking on a real property (§11).
+- **Not more than Google's tag takes:** it passes on 20 events at once, then 5 a second, and 5,000 a day on one page. What is above that is dropped without a sign. This is in the tag's code, not in Google's documentation, and an experiment confirmed the first two. Nobody uses the app that fast; one of our tests did (§14).
 - **Blocked or broken tag:** the frame is removed and tried again after five minutes at the earliest. The app does not notice.
 - The radio counters of Phase 6E.1 have their own queue and work the same with and without analytics.
 
@@ -274,20 +301,51 @@ For the release phase. Automated tests do not prove legal compliance; the texts 
 
 ## 13. Cost
 
-| Compressed with gzip | Before 6E.2 | R2, production website | R3, analytics off | R3, production website |
+| Compressed with gzip | Before 6E.2 | R3, production website | R4, analytics off | R4, production website |
 |---|---|---|---|---|
-| All JavaScript of the site | 216.8 KB | 231.1 KB | 230.4 KB | 233.3 KB |
-| JavaScript of the radio page | 125.9 KB | 133.5 KB | 130.9 KB | 133.8 KB |
+| All JavaScript of the site | 216.8 KB | 233.3 KB | 231.3 KB | 234.3 KB |
+| JavaScript of the radio page | 125.9 KB | 133.9 KB | 131.2 KB | 134.2 KB |
 | Frame | none | 1.4 KB | none | 1.4 KB, after consent |
 | Google's tag, from Google | none | 183 KB | none | 183 KB, after consent |
 
-R2 added about 5 KB to R1, mostly the privacy filter, the policy page and the safer consent. R3 adds the order of the choices and the new rules of the filter. It has no new dependency.
+R2 added about 5 KB to R1, mostly the privacy filter, the policy page and the safer consent. R3 added the order of the choices and more rules of the filter, R4 the rest of both and the record of the search page. Neither has a new dependency.
 
 - **Loading**, measured before R1: the radio page in Chromium on a workstation, median of 10: first paint 52 ms in both cases; ready after 391 ms without analytics and 441 ms with it and consent. The tag came from the same machine, so a real network adds its own time, but nothing waits for it.
-- **Android, debug APK:** 8,053,659 bytes with analytics off, 8,056,719 with the debug collector, 10,074,823 with Firebase. The SDK adds about 2.0 MB before any shrinking.
+- **Search:** from the click until the rows are shown, in Chromium on a workstation with the whole Quran, 15 words 12 times in each of four runs: median 8 to 11 ms in R3 and 9 to 10 ms in R4, and 7 ms for more results in both. There is no difference beyond the noise.
+- **Android, debug APK:** 8,054,515 bytes with analytics off, 8,057,867 with the debug collector, 10,077,771 with Firebase. The SDK adds about 2.0 MB before any shrinking.
 - **While listening:** one short timer every 15 seconds. It runs only while a station plays. Battery use was not measured.
 
 ## 14. Evidence
+
+**R4:** commit `cc419f473984afaaa1879c2981738e1e03edc864`, tree `cfb707ae9fcad251a46b7d2a459165ceb6e22a27`, in clean clones on 2026-12-24. Later commits only change documentation.
+
+| Check | Result |
+|---|---|
+| Type check, `npm test` | pass; 245 passed |
+| Order of choices in several tabs: 288 cases of failing parts, every order of four events with all 32 combinations of faults, 300,000 random courses | in every order the last click counts; no refusal undone in any course |
+| Search page in Chromium with the real worker: neutral words, and the whole Quran. Every row is compared with the expected ayah | 14 and 15 passed |
+| Built website in Chromium with a stand-in tag | 45 passed |
+| The same with Google's real tag, without a way out of the computer | 45 passed |
+| The scripts of the audit that found R3-A to R3-C, unchanged, and a judgement of what they print | right |
+| Search filter: 975,556 phrases of the Quran, as found and as not found | decided as in R3; none with a letter withheld among those found |
+| Search filter: names, addresses and codes in 798 variants, 98,673 references, the 84 texts of the audits, time | as §6 says |
+| Android 12 emulator with the real Firebase SDK and an invented configuration: every kind of start watched throughout, storage faults, page views, playback service, 122 searches with and without real results, two searches and "more" at once | pass, judged by the SDK's log and the events it stored |
+| The same two search checks on an APK of R3 | find R3-B and R3-C, as they should |
+| The same emulator with debug analytics: radio with the screen off and the app swiped away, search, Mushaf | pass |
+| Whole product with all 604 pages and analytics off: search, Mushaf, playback, offline | pass |
+| First installation; offline reliability (6B); browser security (6C); refusal of unsigned content | 9 passed; pass |
+| Website of V1, whose search page is in the same file | builds; its two browser tests pass |
+
+Not repeated, because R4 changes nothing that they test: backend, PostgreSQL and security suites of the server, the radio counters end to end and their queue, delivery. Their results are those of R3 and 6E.2.
+
+Two earlier runs are not used. Both were stopped by hand after failures, and what they showed is corrected:
+
+- `abd4e00`: six of 31 checks failed, through faults of our own tests. Three did not start, or not completely, in a checkout where nothing had been built yet: `npm test` and the two runs of the search page. The Android check of the searches took a word of the SDK's own messages for a leak. In the two runs of the built website one or two of thirty searches were missing.
+- `5e6fa9a`: two of 18 checks failed, the same two runs, with one search missing in each. The page had handed over all thirty. Google's tag dropped the last one, because the test made them in two seconds (§9). While looking for this we found the defect of our own in §18, about a grant that another tab misses.
+
+**A correction to the tables of 6E.2, R1, R2 and R3 below:** the row "with a stand-in tag" was a second run with Google's real tag. The setting that names the real tag's file applied to the whole qualification, and both runs took the same time. The stand-in had only run during development. It is greedier than Google's tag on purpose, so it can show a leak that the real one does not. R4 is the first phase whose qualification includes it. The output of the tests now says which tag it was.
+
+The scripts of the audits only print what they see and never fail. So we judge what they print, and the same judgement rejects R3.
 
 **R3:** commit `ae4836ea278b0a59873ce556d4ea85bef9cde7a0`, tree `ad4e41a6e557970056a360886478a466984e8e20`, in clean clones on 2026-12-24. Later commits only change documentation.
 
@@ -393,20 +451,42 @@ The second audit (`9c33dfb`) confirmed six of the eight findings as resolved and
 
 | | Reproduced on R2 | Cause | Correction (R3) | Tests |
 |---|---|---|---|---|
-| **F1** A late message reverses a newer choice | An old "allowed" cleared a later refusal that could not be stored, and the next page started the tag. An old refusal overwrote a later stored grant | Messages said what was chosen, not when | Every choice has a revision; only a later one counts; a grant is only taken from the storage (§4) | Messages held back in both orders, repeated grants, refusals without storage, repair, reload |
+| **F1** A late message reverses a newer choice | An old "allowed" cleared a later refusal that could not be stored, and the next page started the tag. An old refusal overwrote a later stored grant | Messages said what was chosen, not when | Every choice has a revision; only a later one counts; a grant is only taken from the storage. Completed by R4 (§18, R3-A) | Messages held back in both orders, repeated grants, refusals without storage, repair, reload |
 | **F2** An error while deleting a cookie loses the refusal | With a cookie setter that throws, the refusal was not stored, no message appeared, and the next page started the tag | Deleting cookies, storing and telling others were one chain | Refusal in memory first, then separate steps (§4) | Setter, getter, both, and both with a broken storage |
 | **F3** Firebase ran from an old grant | After a refusal that Android could not store, the next start created Firebase with the old grant and measured for about 4 seconds, until the page spoke | The copy in the app could allow by itself | It can only prevent. Firebase is created after the page has confirmed (§4, §8) | The audit's fault with the real SDK, watched all the time: log and both tables of Play services. Also other starts, the service alone, earlier contracts, a page that lost its storage. The rules as Java cases with a disk that fails |
-| **F4** Addresses and secrets passed the filter | «عنوان المنزل 12 …», «كلمة مرور …», «رمز التحقق 12 34», a name with a street address were sent on both platforms | Personal text was only looked for without a result, and by single words | Addresses, contacts, named secrets, grouped digits and clear names are withheld whatever was found (§6) | 62 invented texts with and without a result; 40 ordinary ones; the requests of the real tag; the events in the SDK |
+| **F4** Addresses and secrets passed the filter | «عنوان المنزل 12 …», «كلمة مرور …», «رمز التحقق 12 34», a name with a street address were sent on both platforms | Personal text was only looked for without a result, and by single words | Addresses, contacts, named secrets, grouped digits and clear names are withheld whatever was found. Completed by R4 (§18, R3-B) | 62 invented texts with and without a result; 40 ordinary ones; the requests of the real tag; the events in the SDK |
 | **F5** A restored search took over the selection of the one before | Search A, start B, leave, go back, open a result of B: `first`, although B was never reported | "Last search" and "last counted search" were stored side by side | One record names the search it belongs to. A search that was still running is restored as `uncounted` (§2) | B after A with and without results, errors, a running search, Back, Reload |
 
 **Found by ourselves in R3, before its qualification:** an earlier state of this correction reset Firebase at every new consent, and lost the first events when Play services started at that moment (§8). A probe now ends them just before the answer.
 
 **Also corrected:** the tidied copy of the search text in the history entry is gone; a warning ends when another tab has stored the refusal; the policy names listening in the background and the event for a favorite station, and says what is planned instead of set up.
 
-## 18. What remains
+## 18. The audit of R3 and its corrections
+
+The third audit (`ae4836e`) found all five reproductions of the second one corrected, and blocked R3 with three findings. Each was reproduced on an unmodified copy of R3 before it was corrected.
+
+| | Reproduced on R3 | Cause | Correction (R4) | Tests |
+|---|---|---|---|---|
+| **R3-A** A refusal undone by an older grant | A new tab that cannot read cookies, with its clock an hour behind, refuses: the first tab writes its grant again and goes on sending, also after a restart. The same happened in 24 of the 288 cases of §4, with cookies or the storage unreadable from the start | A grant that did not count because something could not be read was not remembered at all. The refusal was therefore dated before it, and the tab with the grant took it for the older choice | The highest revision is remembered whether or not the choice counts. Only a click writes a grant. A stored refusal counts whatever its revision (§4) | The case of the audit in two real tabs, for cookies and for the storage; the 288 cases; late messages in both directions; the same moment; random courses |
+| **R3-B** Names, addresses and codes with other spaces or spellings | Two spaces or a nonbreaking space in a full name, "17 canary circle, testville", «١٧ ش الكناري، …», «رمز المصادقة ٣٤ ٥٦» were sent on both platforms, with and without a result | Capitals were looked for in the text as typed, everything else in the tidied text. The rules for addresses knew few suffixes and no abbreviation, and authentication was missing | One form for every check; numbers with a street and a place by their structure; ش and other abbreviations; codes by their label (§6) | The same decision for every kind of space and digit; 30 searches with real results and without, in the browser and in the Android app; the texts of all audits; the corpus and references of §6 |
+| **R3-C** Results of two searches in one list | After الصلاة, a search for موسى and «المزيد» at once: heading and total of موسى, twelve ayahs of الصلاة, then موسى from its 13th result. Opening one of these was reported as the first selection for الصلاة | Heading, total, rows and the next rows were separate variables. «المزيد» took the text of the new search and the offset of the old one | One record holds what is shown and is replaced as a whole. «المزيد» is off while an answer is awaited, belongs to the search that is shown, and only the awaited answer counts (`search-session.ts`) | The case of the audit with the real buttons, with analytics off, allowed and refused; every ayah compared with the expected list, in the whole Quran too; random courses |
+
+**Found by ourselves in R4, corrected and tested:**
+
+- **A tab could miss a new grant.** A refusal that cannot be stored leaves a cookie, and the cookie goes when the visitor agrees again. Another open tab could see the new grant just before the cookie was gone. It took the refusal for the later choice and reported nothing until the next choice or a reload, in 3 of 16 rounds of a browser test under load. A page that was only just opening at that moment could even write the refusal over the grant. Nothing was ever sent against a refusal (§4).
+- An Arabic word for a street or a house had to have its number right beside it, so «ميدان الكناري ١٧، الزهور» was sent.
+- **R3-C could replace the whole page by an error.** If the two searches had an ayah in common, as عيسى and موسى have, the list had it twice, and the page showed "500 Internal Error". The audit saw that this case did not finish and left the cause open.
+- An option changed while the first search was running was ignored. A search whose field had been cleared still showed its results.
+- An error inside the filter reached the page as an uncaught error. The results were shown all the same.
+- «رقم» kept references like «آية رقم 255» out of the reports.
+
+Two commit messages are not exact. `352af67` says that a pasted book held up its result for most of a second. That is only true for a megabyte of ligatures; the right figures are in §6. `caad852` gives the waiting for the frame as the reason for the missing search. The real one is Google's limit (§9), as `cc419f4` says.
+
+## 19. What remains
 
 - **Android names most page views `route_view`,** so GA4's "Views" shows too little there. The combined count is complete (§8, [blueprint](phase6e2-ga4-blueprint.md), F).
 - If neither storage nor cookies can be written, on Android also not the settings of the app, a refusal holds only until the page or app is started again. The visitor is told.
 - Google's tag sends in groups, about every 5 seconds. An event in the last seconds before a reload, a closed tab or a withdrawal can be lost.
 - If a tab is behind, cannot store and hears nothing, two tabs can disagree for the moment until one of them looks at the storage. Each looks before every event.
-- Not tested in a browser: a page change that takes long while the consent changes, and that "more results" is not a search. Both rest on the same code as tested cases.
+- A refusal that nothing could store, or whose own tab cannot read the storage, is only known to the pages that were open then. If one of them stays open, a consent given later in a new page can look older to it, above all after the clock was set back. Then the refusal wins once more in all tabs; the settings show it, and agreeing again counts. Or only that one tab stays silent, until it is loaded again or the visitor agrees in it. In long random courses in which every part can break, this happened to about 6 in 10,000 consents. It errs on that side only: no tab sends against a refusal that it could know of.
+- Not tested in a browser: a page change that takes long while the consent changes. It rests on the same code as tested cases.
