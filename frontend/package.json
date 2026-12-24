@@ -15,7 +15,9 @@
     "test:first-install": "node --test tests/v2-first-install.mjs",
     "test:radio": "node --test tests/v2-radio-sync.mjs",
     "test:radio-e2e": "node --test tests/v2-radio-e2e.mjs",
+    "pretest:analytics-e2e": "node scripts/prepare.mjs",
     "test:analytics-e2e": "node --test tests/v2-analytics-e2e.mjs tests/v2-analytics-consent-e2e.mjs",
+    "pretest:search-e2e": "node scripts/prepare.mjs",
     "test:search-e2e": "node --test tests/v2-search-e2e.mjs",
     "test:pwa": "node tests/browser.mjs",
     "preview": "python3 -m http.server 4173 --bind 127.0.0.1 --directory build"
