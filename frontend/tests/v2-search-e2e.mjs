@@ -162,6 +162,9 @@ describe(`the search page, with ${published ? "the Quran" : "neutral words"}`, {
         asked += 3;
         await page.neverWrong(first, many);
       }
+      if (analytics !== "accepted") return assert.deepEqual(page.app.requests, []);
+      await hit(page.app, "search", 4);
+      assert.deepEqual(page.app.named("search").map(({ params }) => [params.search_term, params.results]), [some, many, other, many].map((text) => [text, resultsBucket(oracle.find(text).total)]), "the next rows are no search");
     });
   }
 
