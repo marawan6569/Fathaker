@@ -329,7 +329,7 @@ R2 added about 5 KB to R1, mostly the privacy filter, the policy page and the sa
 
 ## 14. Evidence
 
-**R5:** commit `1f62474403b3caec83301d5b9fe09dcef544815c`, tree `949e840b8b7423c427f65f3a558d3f32e70f89b8`, in clean clones on 2026-12-24. Later commits only change documentation.
+**R5:** commit `1f62474403b3caec83301d5b9fe09dcef544815c`, tree `949e840b8b7423c427f65f3a558d3f32e70f89b8`, in clean clones on 2026-12-24. The code is still the same: `41c1873` changed it and was taken back by the next commit, and the others only change documentation.
 
 | Check | Result |
 |---|---|
@@ -537,14 +537,17 @@ The random courses of R4 did not show this, because they allowed only one refusa
 - Google's tag sends in groups, about every 5 seconds. An event in the last seconds before a reload, a closed tab or a withdrawal can be lost.
 - If a tab is behind, cannot store and hears nothing, two tabs can disagree for the moment until one of them looks at the storage. Each looks before every event.
 - Sometimes nobody can know which of two choices was the first. Then the refusal counts, in all tabs. The settings show it, and agreeing once more ends it. This happens
-  - if the tab that refused without readable storage is closed before another tab could settle that, and its message arrives only after the visitor has agreed again;
-  - if the visitor has agreed again and that tab is closed as well, before the refusing one could ask it;
-  - if the two clicks are less than 0.3 seconds apart, or if messages take longer than that;
-  - if a tab can read what is stored but neither store its refusal nor tell of it, and the clock is set back before the visitor agrees elsewhere.
+  - if a tab hears of a refusal without a revision only after the visitor has agreed again, because it slept, and the tab that refused is closed or sleeps itself. Then nobody can say how old that refusal is;
+  - if a tab that knows of such a refusal slept while the visitor agreed again, and the tab of that consent is closed or loaded again before it can be asked;
+  - if the two clicks are less than 0.3 seconds apart, if a message takes longer than that, for example because a tab is busy, or if the visitor agrees within the very milliseconds in which another tab dates or stores the refusal;
+  - if a refusal has a revision but is not in the storage, because it could not be stored or because a failed attempt to agree removed it, the tabs that know of it sleep or are busy, and the clock is set back before the visitor agrees.
 
-  In random courses made to break everything at once, messages too, this happened to 232 of 2,780 consents, and to 649 of 2,778 with R4. Where messages arrive it happened to none.
+  In random courses made to break everything at once, messages too, this happened to 232 of 2,780 consents, and to 649 of 2,778 with R4. Where every tab hears of every click it happened to none.
+- **Known and not corrected in R5,** found after its qualification. Neither sends anything against a refusal, and R4 has both. The private record holds a correction that has not been qualified.
+  - A later consent can also be lost although its tab could say that it came later, if only a sleeping tab knows of the earlier refusal: after a failed attempt to agree in the refusing tab and a clock set back, or if the disk is full and the visitor confirms a consent that is already stored. Agreeing once more ends it.
+  - After a failed attempt to agree, the message that analytics stayed off can stay although the consent from before counts again.
 - A tab that is opened while a refusal is not stored yet may send for some milliseconds, until another one has told it. That takes longer if the only page that knows of the refusal is asleep or busy.
-- If the tab that dates such a refusal cannot store it and a third one does, the refusing tab goes on saying that it may not last, until it can read again.
+- The message that a refusal may not last can stay although it need not. If the tab that dates the refusal cannot store it and a third one does, it stays until the refusing tab can read again. If two tabs store their choices before either has seen the other's, it can stay until the next choice.
 - If the visitor deletes the data of the website, an open tab that goes by a refusal tells it to new tabs. So nobody is asked again as long as such a tab is open. A consent is never passed on like that.
 - A refusal without a revision makes every open tab that can read the storage ask all others once. With 30 other tabs these were 957 short messages in a simulation, with two nine.
 - Not tested in a browser: a page change that takes long while the consent changes. It rests on the same code as tested cases.

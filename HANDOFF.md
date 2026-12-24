@@ -12,7 +12,7 @@ It corrects the one finding of the audit of Priority 26, R4-A. Of the code only 
 - **The correction:** such a refusal now has no date. It stops every tab that knows of it, until a tab that can read the storage dates and stores it, or the visitor agrees again. Storage that works again allows nothing by itself.
 - **The tests:** the random courses left out exactly this case. They no longer do, and judge by the order of the clicks alone.
 
-Checked on `1f62474403b3caec83301d5b9fe09dcef544815c` (tree `949e840b8b7423c427f65f3a558d3f32e70f89b8`), in clean clones:
+Checked on `1f62474403b3caec83301d5b9fe09dcef544815c` (tree `949e840b8b7423c427f65f3a558d3f32e70f89b8`), in clean clones. The code is still the same: `41c1873` changed it and was taken back by the next commit.
 
 | Check | Result |
 |---|---|
@@ -25,7 +25,7 @@ Checked on `1f62474403b3caec83301d5b9fe09dcef544815c` (tree `949e840b8b7423c427f
 
 **Inherited from Priority 26, not repeated:** search page and filter, radio counters, first installation, whole product, Phase 6B and 6C, V1, server.
 
-**Owner to decide:** as in Priorities 24 to 26: the open points of the policy, the data safety form, whether the short notice should name listening in the background, and whether the limits of the search filter are acceptable.
+**Owner to decide:** as in Priorities 24 to 26: the open points of the policy, the data safety form, whether the short notice should name listening in the background, and whether the limits of the search filter are acceptable. New: whether two small findings made after the run are worth another one of about 11 minutes. They are in the contract, §20, "Known and not corrected in R5"; a correction is kept in the private record.
 
 **Not executed:** anything that reaches Google; a physical device; Safari, Firefox, iOS.
 
