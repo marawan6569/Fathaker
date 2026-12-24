@@ -2,7 +2,36 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
-## Priority 26 · Phase 6E.2-R4 — Focused acceptance remediation (IMPLEMENTED — PENDING INDEPENDENT VERIFICATION)
+## Priority 27 · Phase 6E.2-R5 — Consent ordering correction (IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION)
+
+**Status:** **PHASE 6E.1 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.2-R5 — IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION** · **PHASE 6E.3 — NOT STARTED**.
+
+It corrects the one finding of the audit of Priority 26, R4-A. Of the code only `consent.ts` and `index.ts` in `frontend/src/lib/analytics/` changed. With the finding, the message that a refusal may not last was corrected, which stayed too long or vanished too early. Still local, nothing pushed, no Google setting changed, no event sent to Google. Description: [contract](docs/v2/phase6e2-unified-analytics.md), §4 and §19.
+
+- **The fault:** a tab that cannot read the storage dated its refusal far in the future. After a second such refusal only the clock told it apart from the consent in between. With the clock set back, the older consent counted again and events were sent.
+- **The correction:** such a refusal now has no date. It stops every tab that knows of it, until a tab that can read the storage dates and stores it, or the visitor agrees again. Storage that works again allows nothing by itself.
+- **The tests:** the random courses left out exactly this case. They no longer do, and judge by the order of the clicks alone.
+
+Checked on `1f62474403b3caec83301d5b9fe09dcef544815c` (tree `949e840b8b7423c427f65f3a558d3f32e70f89b8`), in clean clones:
+
+| Check | Result |
+|---|---|
+| Type check, `npm test` | pass; 282 passed |
+| Order of choices in several tabs: 288 cases of failing parts, 1,061,140 sequences of up to four steps with all 32 combinations of faults, 600,000 random courses of six kinds | in every sequence the last click counts, with the exceptions of §4; no refusal undone that its tab had not warned of |
+| Built website in Chromium with a stand-in tag | 54 passed |
+| The same with Google's real tag, without a way out of the computer | 54 passed |
+| The five scripts of the audit that found R4-A, unchanged, with Google's real tag. One judges what it sees and rejects R4 | pass |
+| Android 12 emulator with the real Firebase SDK and an invented configuration: every kind of start, and a refusal while the storage cannot be read, after which it works again | pass, judged by the SDK's log and the events it stored |
+
+**Inherited from Priority 26, not repeated:** search page and filter, radio counters, first installation, whole product, Phase 6B and 6C, V1, server.
+
+**Owner to decide:** as in Priorities 24 to 26: the open points of the policy, the data safety form, whether the short notice should name listening in the background, and whether the limits of the search filter are acceptable.
+
+**Not executed:** anything that reaches Google; a physical device; Safari, Firefox, iOS.
+
+**Next action:** focused independent verification of R5. Phase 6E.3 starts only after owner acceptance.
+
+## Priority 26 · Phase 6E.2-R4 — Focused acceptance remediation (AUDITED: BLOCKED BY R4-A — CORRECTED BY PRIORITY 27)
 
 **Status:** **PHASE 6E.1 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.2-R4 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION** · **PHASE 6E.3 — NOT STARTED**.
 
@@ -37,7 +66,7 @@ Checked on `cc419f473984afaaa1879c2981738e1e03edc864` (tree `cfb707ae9fcad251a46
 
 **Not executed:** anything that reaches Google; a physical device; Safari, Firefox, iOS.
 
-**Next action:** independent verification of R4. Phase 6E.3 starts only after owner acceptance.
+**Next action:** see Priority 27.
 
 ## Priority 25 · Phase 6E.2-R3 — Final analytics remediation (AUDITED: BLOCKED — CORRECTED BY PRIORITY 26)
 

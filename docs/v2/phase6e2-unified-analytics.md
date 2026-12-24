@@ -1,8 +1,8 @@
 # Phase 6E.2 — Unified analytics
 
-**Status:** PHASE 6E.2-R4 — IMPLEMENTED — PENDING INDEPENDENT VERIFICATION. Nothing is deployed, no Google resource was created, and no event has reached Google.
+**Status:** PHASE 6E.2-R5 — IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION. Nothing is deployed, no Google resource was created, and no event has reached Google.
 
-Usage statistics are optional. They are off in every build that does not ask for them, and in a build that has them nothing starts before the visitor agrees. This document is the contract. Code comments explain the details. The settings in Google Analytics are in the [GA4 blueprint](phase6e2-ga4-blueprint.md), the comparison of Ramadan seasons in [its own guide](phase6e2-ramadan-reporting.md). R2 corrects the findings of the independent audit of R1 (§16), R3 those of the audit of R2 (§17), R4 those of the audit of R3 (§18).
+Usage statistics are optional. They are off in every build that does not ask for them, and in a build that has them nothing starts before the visitor agrees. This document is the contract. Code comments explain the details. The settings in Google Analytics are in the [GA4 blueprint](phase6e2-ga4-blueprint.md), the comparison of Ramadan seasons in [its own guide](phase6e2-ramadan-reporting.md). R2 corrects the findings of the independent audit of R1 (§16), R3 those of the audit of R2 (§17), R4 those of the audit of R3 (§18), R5 the one finding of the audit of R4 (§19).
 
 | Part | Where |
 |---|---|
@@ -102,7 +102,17 @@ All events need consent. "Class" is **U** for general use, **S** for use of a st
 
 **The number of the question** is `CONSENT_CONTRACT`, now 3, on both sides. An answer to an earlier question is deleted and never read. On Android the SDK is not started for it; what the SDK kept is reset when the user agrees again (§8).
 
-**Which choice counts: the latest.** Every press of a button is a choice of its own, also if it repeats the last answer. It gets a revision: the time in milliseconds, or one more than the highest revision that its page has come across, if the clock says less. The page remembers that highest number for itself, whether or not the choice counted there. A grant that is not used because the cookies cannot be read is still a grant that a refusal has to end. A page that cannot read the storage at all dates its refusal later than any clock. The revision is stored on the device and passed between the tabs of one browser. It is never sent, and it is no identifier of a visitor.
+**Which choice counts: the latest.** Every press of a button is a choice of its own, also if it repeats the last answer. It gets a revision: the time in milliseconds, or one more than the highest revision that its page has come across, if the clock says less. The page remembers that highest number for itself, whether or not the choice counted there, and every message between tabs carries it. A page that hears a lower one from another answers with its own. A grant that is not used because the cookies cannot be read is still a grant that a refusal has to end. The revision is stored on the device and passed between the tabs of one browser. It is never sent, and it is no identifier of a visitor.
+
+**A refusal in a page that cannot read the storage has no revision.** Nobody can say yet what it has to be later than, and no invented number can stand for that (§19). The page stops at once and keeps the refusal as *pending*. It tells the other tabs a random name for it, how long ago the click was, by a timer that does not follow the clock, and what the clock said. A page that knows of a pending refusal sends nothing, whatever is stored. Only three things end that:
+
+| What ends it | Then |
+|---|---|
+| A page that can read the storage has asked the others and waited 0.3 seconds, and none knew better | It gives the refusal the time of the click, or one more than the highest revision that is stored or that it has heard of, whichever is higher. It stores it and tells the others. Two pages that do this in the same moment arrive at the same revision. The refusing page does it too, once it finds that it can read again. It looks before every event and whenever it comes to the front, and need not be loaded again |
+| The visitor agrees in a page that knows of the refusal | The consent is later and counts |
+| The visitor had agreed in a page that did not know of the refusal yet, and by that timer more than 0.3 seconds after it | The consent counts, and that page tells the others so |
+
+So storage that works again never allows anything by itself. A page that slept, in the background or in the history of its tab, asks again before it does what it was about to do. Names and times are only in these messages. They are not stored and never sent to anybody.
 
 **The page is the authority,** on the website and in the Android app. It keeps the latest choice in the browser storage (`fathaker-analytics-consent-3`, as `granted:<revision>`), and compares itself with it before every event, on every message and whenever it comes back to the front.
 
@@ -111,6 +121,7 @@ All events need consent. "Class" is **U** for general use, **S** for use of a st
 | A refusal in the storage, whatever its revision | Stops. Whoever refused may not have known how late the grant is dated |
 | The cookie of a refusal beside a grant | Stops, and does not go by that grant while the cookie is there. If the cookie goes, a grant later than its own choice counts: while one is being stored, the cookie of the refusal before it is still there for a moment |
 | A message about a refusal that is not older than its own choice | Stops. If the sender could not store the refusal, this page does |
+| A message about a refusal without a revision | Stops, whatever is stored, until that refusal is settled as above |
 | A message about a grant | Nothing but remembering the revision. A grant is only taken from the storage |
 | A stored grant, while the page has no answer, an older refusal or another grant | Takes it. Time measured before it is dropped, because there may have been a refusal in between |
 | A stored grant that is not later than its own refusal | Stays off. If the refusal was given here, or left to this page by a message, it is written again a moment later, unless the page has heard of a later grant by then |
@@ -128,11 +139,12 @@ All events need consent. "Class" is **U** for general use, **S** for use of a st
 
 In all of them the visitor can agree again afterwards. Two more tests are not limited to cases that somebody thought of:
 
-- **Every order of events.** Two tabs and up to two that open later refuse, agree, report, and see the storage, the cookies and the messages in any order, while something fails in the second tab. All sequences of up to three steps with each fault run with every `npm test`, all 506,618 of up to four steps with all 32 combinations of faults in the qualification. Somebody clicks in a tab only after it has heard what was clicked before. Then the last click counts in every tab. The fault leaves two exceptions. After a consent, its tab may send nothing, because it sends only what it can check. And a choice that this tab can neither save nor pass on does not reach the others; the tab says so.
-- **Random courses** with up to four tabs, clocks that jump, and parts that break and recover. No refusal is ever undone, also when somebody clicks faster than anything arrives.
+- **Every order of events.** Two tabs and up to two that open later refuse, agree, report, and see the storage, the cookies and the messages in any order, while something fails in the second tab. The second tab can start to work again, and the clocks can be set back. All sequences of up to three steps with each fault run with every `npm test`, all 1,061,140 of up to four steps with all 32 combinations of faults in the qualification. Somebody clicks in a tab only after it has heard what was clicked before. Then the last click counts in every tab. The fault leaves two exceptions. After a consent, its tab may send nothing, because it sends only what it can check. And a choice that this tab can neither save nor pass on does not reach the others; the tab says so. If the clocks are then set back before the visitor agrees elsewhere, that consent may not count.
+- **Random courses** with up to four tabs, clocks that jump, and parts that break and work again. In one kind it is refused without readable storage and allowed again, over and over. In another, pages sleep for a while, in the background or in the history of their tabs, and miss what is said. What has to happen is worked out from the order of the clicks alone and not from revisions. No refusal is ever undone, also when somebody clicks faster than anything arrives, unless its tab said that it may not last. After every step, a tab that says nothing must be right: the next start would find no consent. Where every tab hears of every click, no consent is lost either.
 
 - **Agreeing counts only if it can be read back.** Otherwise analytics stays off and a message says so.
 - **A refusal counts at once, in memory.** Storing it, stopping the tag, deleting cookies, telling the app, the other tabs and the meters are separate steps, and none can prevent another by failing. If the refusal cannot be written, the old answer is removed. If that fails too, a cookie outranks it. The website's server sees that cookie, so it holds only the fact (`fathaker-analytics-refused=1`) and no time. The cookie would end after 400 days, so 0.3 seconds after the next start the refusal is written down properly, if that works again by then. If nothing works, analytics stays off for this page, other open tabs try to store it, saving is tried again with every event, and a message says that the old choice may return after a restart. The message disappears once any of them has stored it, or with a new choice.
+- **What holds in every case, and what cannot.** The page in which it was refused stops at once, and no consent from before that starts it again, whenever it finds one in the storage. Every other page stops as soon as it is told, or sees the refusal in the storage or the cookie. If the storage, the cookies and the messages all fail in the refusing tab, the refusal holds in that tab only, and the tab says that it may not last. The others go on, because nothing can reach them. The message stays until that tab knows that a refusal is stored; if the visitor tries to agree again and that cannot be saved, the message about that takes its place. Once the storage works again in that tab, the refusal counts everywhere. If the tab is closed before, nothing in the browser knows of the refusal, and the next start goes by the old consent. Only a server that recognises the visitor could change that, and we do not want one.
 - **On Android two locks have to be open.** The app keeps a copy of a grant in its own settings. That copy can prevent and never allow: in every process Firebase is created only after the page has said that consent is given and the copy agrees. A copy that could not be deleted is therefore harmless, and so is a page that has lost a refusal which the app has stored. A page that only starts cannot grant anything. Only a pressed button can. If the two disagree, the visitor is asked again.
 - **While only the playback service runs** and no page has spoken in that process, nothing is measured. The radio does not depend on it. When the app is swiped away while the radio plays, the process and its consent live on, and listening is counted as before.
 
@@ -308,7 +320,7 @@ For the release phase. Automated tests do not prove legal compliance; the texts 
 | Frame | none | 1.4 KB | none | 1.4 KB, after consent |
 | Google's tag, from Google | none | 183 KB | none | 183 KB, after consent |
 
-R2 added about 5 KB to R1, mostly the privacy filter, the policy page and the safer consent. R3 added the order of the choices and more rules of the filter, R4 the rest of both and the record of the search page. Neither has a new dependency.
+R2 added about 5 KB to R1, mostly the privacy filter, the policy page and the safer consent. R3 added the order of the choices and more rules of the filter, R4 the rest of both and the record of the search page. R5 adds 0.6 KB for refusals without a revision. None of them has a new dependency.
 
 - **Loading**, measured before R1: the radio page in Chromium on a workstation, median of 10: first paint 52 ms in both cases; ready after 391 ms without analytics and 441 ms with it and consent. The tag came from the same machine, so a real network adds its own time, but nothing waits for it.
 - **Search:** from the click until the rows are shown, in Chromium on a workstation with the whole Quran, 15 words 12 times in each of eight runs: median 8.7 ms in R3 and 8.6 ms in R4, and 6.2 and 6.1 ms for more results. In such a quick series, nine to ten searches a second, the slowest twentieth is slower in R4: it takes at least 22.9 ms, and 18.5 ms in R3. A search is not more work than in R3: when the browser is made to clean up between them, the mean is 4.8 ms in R3 and 4.2 ms in R4. But R4 leaves less garbage, so the browser cleans up later, and until then every row that was replaced slows down the next search. The cause is older than this phase: the highlighting of the found words uses live ranges. With fixed ones a search takes 3 to 4 ms in both. This is an optional improvement and was not made.
@@ -316,6 +328,23 @@ R2 added about 5 KB to R1, mostly the privacy filter, the policy page and the sa
 - **While listening:** one short timer every 15 seconds. It runs only while a station plays. Battery use was not measured.
 
 ## 14. Evidence
+
+**R5:** commit `1f62474403b3caec83301d5b9fe09dcef544815c`, tree `949e840b8b7423c427f65f3a558d3f32e70f89b8`, in clean clones on 2026-12-24. Later commits only change documentation.
+
+| Check | Result |
+|---|---|
+| Type check, `npm test` | pass; 282 passed |
+| Order of choices in several tabs: 288 cases of failing parts, 1,061,140 sequences of up to four steps with all 32 combinations of faults, 600,000 random courses of six kinds | in every sequence the last click counts, with the exceptions of §4; no refusal undone that its tab had not warned of |
+| Built website in Chromium with a stand-in tag | 54 passed |
+| The same with Google's real tag, without a way out of the computer | 54 passed |
+| The five scripts of the audit that found R4-A, unchanged, with Google's real tag. One judges what it sees and rejects R4 | pass |
+| Android 12 emulator with the real Firebase SDK and an invented configuration: every kind of start, and a refusal while the storage cannot be read, after which it works again | pass, judged by the SDK's log and the events it stored |
+
+The three audit cases of the browser tests fail on R4 as the audit describes: both tabs go back to "allowed", the frame is there, and «مريم» is sent, with the stand-in and with Google's tag.
+
+Not repeated, because R5 changes nothing that they test: the search page, the search filter with its 975,556 phrases, the radio counters and their queue, first installation, the whole product with 604 pages, Phase 6B and 6C, V1, the other checks on the emulator, and everything on the server. Their results are those of R4 and before.
+
+One earlier run is not used. Of the 13 checks of `0feeef8` 12 passed, among them both runs of the built website, the emulator and the scripts of the audit. In two of its 600,000 random courses something was wrong. One is the last point of the list in §19. In the other our own rule for what a tab may show was too strict.
 
 **R4:** commit `cc419f473984afaaa1879c2981738e1e03edc864`, tree `cfb707ae9fcad251a46b7d2a459165ceb6e22a27`, in clean clones on 2026-12-24. Later commits only change documentation.
 
@@ -482,11 +511,40 @@ The third audit (`ae4836e`) found all five reproductions of the second one corre
 
 Two commit messages are not exact. `352af67` says that a pasted book held up its result for most of a second. That is only true for a megabyte of ligatures; the right figures are in §6. `caad852` gives the waiting for the frame as the reason for the missing search. The real one is Google's limit (§9), as `cc419f4` says.
 
-## 19. What remains
+## 19. The audit of R4 and its correction
+
+The fourth audit (`cc419f4`) confirmed the corrections of the search page and of the filter, and blocked R4 with one finding. The auditor's own scripts reproduced it on an unmodified copy of R4 before anything was changed.
+
+| | Reproduced on R4 | Cause | Correction (R5) | Tests |
+|---|---|---|---|---|
+| **R4-A** The second refusal undone by an older grant | A new tab that cannot read the storage refuses, and it is allowed again in the first tab. The clock is set back by 15 seconds or an hour. Another such tab refuses. The first tab goes on. When the storage of the refusing tab works again, that tab takes the stored grant as well, and a search for مريم is sent | Such a refusal was dated 100,000,000,000,000 milliseconds ahead, to be later than any grant. But the consent after it was dated one later still. From then on both had such numbers, and only the clock told them apart | A refusal without a revision stays pending until a page that can read dates it, or a later click on "agree" ends it (§4). The high number is gone | The sequence of the audit with both clocks, one that stands still and one that is right; ten times in new tabs; answers that are late or lost; tabs that close; every order of arrival; the same moment. In real tabs with both tags, and the first of them in the Android app |
+
+The random courses of R4 did not show this, because they allowed only one refusal without readable storage. That exception is gone, and the courses now repeat exactly this. The same 120,000 of them undo a refusal, lose a consent that every tab heard of, or leave out the message that a refusal may not last, in 552 cases on R4 and in none now.
+
+**Changed on the way:** the message that a refusal may not last now stays until its tab knows that one is stored, and disappears then. In R4 it stayed too long in a tab that could not see that, and it vanished when another tab told of a refusal, stored or not, also after an attempt to agree that could not be saved.
+
+**Found by ourselves while correcting it, and corrected and tested too.** In none of these was anything sent against a refusal. The first three were never in R4.
+
+- Two pages that dated the same refusal could give it different revisions, and the higher one could end a consent given half a second later.
+- A page that slept while a refusal was pending could do the same long afterwards.
+- What is reported in the moment of agreeing was lost if the tab had refused without readable storage just before.
+- A page that did not know how late another refusal was dated could date the next consent before it, if the clock was set back. The visitor then had to agree twice. The first qualification run found this in one of 100,000 courses in which pages sleep.
+
+## 20. What remains
 
 - **Android names most page views `route_view`,** so GA4's "Views" shows too little there. The combined count is complete (§8, [blueprint](phase6e2-ga4-blueprint.md), F).
-- If neither storage nor cookies can be written, on Android also not the settings of the app, a refusal holds only until the page or app is started again. The visitor is told.
+- If neither storage nor cookies can be written, on Android also not the settings of the app, and no other tab can do it, a refusal holds only until the page or app is started again. The visitor is told.
 - Google's tag sends in groups, about every 5 seconds. An event in the last seconds before a reload, a closed tab or a withdrawal can be lost.
 - If a tab is behind, cannot store and hears nothing, two tabs can disagree for the moment until one of them looks at the storage. Each looks before every event.
-- A refusal that nothing could store, or whose own tab cannot read the storage, is only known to the pages that were open then. If one of them stays open, a consent given later in a new page can look older to it, above all after the clock was set back. Then the refusal wins once more in all tabs; the settings show it, and agreeing again counts. Or only that one tab stays silent, until it is loaded again or the visitor agrees in it. In long random courses in which every part can break, this happened to about 6 in 10,000 consents. It errs on that side only: no tab sends against a refusal that it could know of.
+- Sometimes nobody can know which of two choices was the first. Then the refusal counts, in all tabs. The settings show it, and agreeing once more ends it. This happens
+  - if the tab that refused without readable storage is closed before another tab could settle that, and its message arrives only after the visitor has agreed again;
+  - if the visitor has agreed again and that tab is closed as well, before the refusing one could ask it;
+  - if the two clicks are less than 0.3 seconds apart, or if messages take longer than that;
+  - if a tab can read what is stored but neither store its refusal nor tell of it, and the clock is set back before the visitor agrees elsewhere.
+
+  In random courses made to break everything at once, messages too, this happened to 232 of 2,780 consents, and to 649 of 2,778 with R4. Where messages arrive it happened to none.
+- A tab that is opened while a refusal is not stored yet may send for some milliseconds, until another one has told it. That takes longer if the only page that knows of the refusal is asleep or busy.
+- If the tab that dates such a refusal cannot store it and a third one does, the refusing tab goes on saying that it may not last, until it can read again.
+- If the visitor deletes the data of the website, an open tab that goes by a refusal tells it to new tabs. So nobody is asked again as long as such a tab is open. A consent is never passed on like that.
+- A refusal without a revision makes every open tab that can read the storage ask all others once. With 30 other tabs these were 957 short messages in a simulation, with two nine.
 - Not tested in a browser: a page change that takes long while the consent changes. It rests on the same code as tested cases.
