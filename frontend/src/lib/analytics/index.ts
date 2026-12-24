@@ -5,10 +5,11 @@
  * analytics nothing starts before the visitor agrees, and an event that happens before that is not kept.
  * No failure in here may reach the caller.
  */
-import { writable } from "svelte/store";
+import { get, writable } from "svelte/store";
 import { android } from "../platform";
 import {
-  CONSENT_CONTRACT, CONSENT_KEY, forgetGrant, forgetObsoleteAnswers, readConsent, saveDenial, saveGrant, type Consent,
+  CONSENT_CONTRACT, CONSENT_KEY, decide, forgetDecision, forgetObsoleteAnswers, readDecision, saveDecision, supersedes, UNANSWERED,
+  type Consent, type Decision,
 } from "./consent.ts";
 import {
   routeLabel, wireParams, type EventContext, type EventName, type EventParams, type RouteLabel, type WireParams,
@@ -43,9 +44,10 @@ export const consent = writable<Consent>(null);
 /** The choice could not be stored: a grant was not accepted, or a refusal may be gone after a restart. */
 export const consentProblem = writable<"grant" | "denial" | null>(null);
 
-let current: Consent = null;
-/** A refusal that no storage has taken yet. Until then this page is right and the storage is wrong. */
-let unsaved = false;
+/** The latest choice this page knows of. What the storage or another tab says only counts if it is later. */
+let latest: Decision = UNANSWERED;
+/** The Android app has stored the refusal. */
+let heldNatively = false;
 let generation = 0;
 let route: RouteLabel = "/other/";
 let adapter: Adapter | null = null;
@@ -89,46 +91,57 @@ function createAdapter(): Adapter | null {
   return CONFIG.target === "web" && CONFIG.origins.includes(location.origin) ? webAdapter(CONFIG) : null;
 }
 
-/** The app keeps its own copy for the time without this page. Only when both have it is consent given. */
+/** The app keeps a copy, so that a refusal is still known if one of the two was lost. It needs both to agree. */
 function nativeAnswer(asked: number, granted: boolean, saved: boolean): void {
   if (asked !== generation) return; // the choice has changed since
-  if (current === "granted" && !granted) {
-    forgetGrant();
-    apply(null);
+  if (latest.answer === "granted" && !granted) {
+    forgetDecision();
+    apply({ ...latest, answer: null });
     consentProblem.set("grant");
-  } else if (current === "denied" && !saved) {
-    consentProblem.set("denial");
+  } else if (latest.answer === "denied" && saved) {
+    heldNatively = true; // enough, even if this page could not store it
+    consentProblem.set(null);
   }
 }
 
-function apply(next: Consent, chosen = false): void {
-  if (next === current) return;
-  current = next;
-  generation++;
-  consent.set(next);
-  adapter?.setConsent(next, chosen);
-  for (const run of onChange) run();
+/** Every part happens whatever becomes of the others. */
+function apply(next: Decision, chosen = false): void {
+  const changed = next.answer !== latest.answer;
+  latest = next;
+  if (changed) {
+    generation++;
+    heldNatively = false;
+    safely(() => consent.set(next.answer));
+  }
+  // A refusal that is repeated is also cleaned up after once more.
+  if (changed || (chosen && next.answer === "denied")) safely(() => adapter?.setConsent(next.answer, chosen));
+  if (changed) for (const run of onChange) safely(run);
 }
 
-/** Bring this page in line with the storage, which another tab may have changed. True if events may be sent. */
+/** A later choice from elsewhere. Between two grants there may have been a refusal that was not heard of here. */
+function adopt(next: Decision): void {
+  if (latest.answer === "granted" && next.answer === "granted") apply({ ...next, answer: null });
+  apply(next);
+  consentProblem.set(null);
+}
+
+function storeRefusal(): void {
+  if (!saveDecision(latest) && !heldNatively) consentProblem.set("denial");
+  else if (get(consentProblem) === "denial") consentProblem.set(null);
+}
+
+/** Compares this page with the storage, which another tab may have changed. True if events may be sent. */
 function sync(): boolean {
-  if (unsaved) {
-    if (saveDenial()) {
-      unsaved = false;
-      consentProblem.set(null);
-    }
-    return false;
+  const kept = readDecision();
+  if (kept === "unreadable") return false;
+  if (supersedes(kept, latest)) adopt(kept);
+  else if (latest.answer === "denied") {
+    if (kept.answer !== "denied" || get(consentProblem)) storeRefusal(); // perhaps another tab could
+  } else if (latest.answer === "granted" && kept.revision !== latest.revision) {
+    // Overwritten by a tab that was behind, or gone, or refused by something that does not know when.
+    if (kept.revision <= 0 || !saveDecision(latest)) apply({ ...latest, answer: null });
   }
-  const kept = readConsent();
-  if (kept !== "unreadable") apply(kept);
-  return kept === "granted";
-}
-
-/** `saved` is false if the storage may still hold the grant. */
-function withdraw(saved: boolean): void {
-  unsaved = !saved;
-  apply("denied");
-  consentProblem.set(saved ? null : "denial");
+  return latest.answer === "granted";
 }
 
 function safely(work: () => void): void {
@@ -148,56 +161,49 @@ export function startAnalytics(): boolean {
     forgetObsoleteAnswers();
     adapter = createAdapter();
     if (!adapter) return;
-    window.addEventListener("storage", (event) => {
-      if (event.key === null) safely(sync);
-      if (event.key !== CONSENT_KEY) return;
-      // Two quick changes: the storage already holds the second while the first is being told.
-      if (event.newValue !== "granted") safely(() => unsaved || apply(event.newValue === "denied" ? "denied" : null));
-      safely(sync);
+    window.addEventListener("storage", ({ key }) => {
+      if (key === null || key === CONSENT_KEY) safely(sync);
     });
-    // Reaches the other tabs even if nothing could be stored.
+    // Reaches the other tabs even if nothing could be stored. It may arrive late, so it says which choice it is
+    // about. A grant is only taken from the storage.
     if (typeof BroadcastChannel === "function") {
       tabs = new BroadcastChannel("fathaker-analytics");
-      tabs.onmessage = ({ data }) =>
-        safely(() => {
-          if (data?.denied) return withdraw(data.saved === true);
-          // A later grant ends a refusal that is still waiting here to be stored.
-          unsaved = false;
-          consentProblem.set(null);
-          sync();
-        });
+      tabs.onmessage = ({ data }) => {
+        const refusal: Decision | null =
+          data?.answer === "denied" && Number.isSafeInteger(data.revision) ? { answer: "denied", revision: data.revision } : null;
+        if (refusal && supersedes(refusal, latest)) safely(() => adopt(refusal));
+        safely(sync);
+      };
     }
     // A page that was frozen has heard neither.
     window.addEventListener("pageshow", () => safely(sync));
     document.addEventListener("visibilitychange", () => safely(sync));
-    const kept = readConsent();
-    current = kept === "unreadable" ? null : kept;
-    consent.set(current);
-    adapter.setConsent(current, false);
+    const kept = readDecision();
+    if (kept !== "unreadable") latest = kept;
+    consent.set(latest.answer);
+    adapter.setConsent(latest.answer, false);
+    if (latest.answer === "denied") saveDecision(latest); // the cookie alone would end one day
   });
   return adapter !== null;
 }
 
-/** The visitor has answered. */
+/** The visitor has answered. Each answer is a new choice, also if it is the same as the last. */
 export function setConsent(choice: "granted" | "denied"): void {
   if (!adapter) return;
-  safely(() => {
-    if (choice === "granted") {
-      const saved = saveGrant();
-      consentProblem.set(saved ? null : "grant");
-      if (!saved) return;
-      unsaved = false;
-      apply("granted", true);
-      tabs?.postMessage({ denied: false });
-    } else {
-      // Stop first. Storing comes second and may fail.
-      if (current === "denied") adapter!.setConsent("denied", true); // pressed again, because it was not stored
-      else apply("denied", true);
-      const saved = saveDenial();
-      withdraw(saved);
-      tabs?.postMessage({ denied: true, saved });
-    }
-  });
+  safely(sync);
+  const next = decide(choice, latest);
+  if (choice === "denied") {
+    apply(next, true); // stop first: storing may fail, and so may cleaning up
+    safely(storeRefusal);
+  } else if (saveDecision(next)) {
+    apply(next, true);
+    consentProblem.set(null);
+  } else {
+    if (latest.answer !== "granted") consentProblem.set("grant");
+    safely(sync);
+    return;
+  }
+  safely(() => tabs?.postMessage(next));
 }
 
 /** Whoever measures something over time starts again from nothing, whenever consent is given or withdrawn. */

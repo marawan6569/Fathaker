@@ -119,6 +119,12 @@ function attentionTimer(): () => number {
 function removeCookies(id: string, { prefix, domain }: CookieScope): void {
   const scopes = domain === "none" ? [""] : ["", `;domain=${domain}`];
   for (const name of ["_ga", `_ga_${id.slice(2)}`]) {
-    for (const scope of scopes) document.cookie = `${prefix}${name}=;path=/;max-age=0${scope}`;
+    for (const scope of scopes) {
+      try {
+        document.cookie = `${prefix}${name}=;path=/;max-age=0${scope}`;
+      } catch {
+        /* Cookies are blocked. The others are still tried. */
+      }
+    }
   }
 }
