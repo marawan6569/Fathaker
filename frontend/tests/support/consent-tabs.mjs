@@ -9,9 +9,9 @@ import { build } from "vite";
 
 const ENTRY = path.resolve(import.meta.dirname, "../../src/lib/analytics/index.ts");
 const GLOBALS = ["window", "document", "localStorage", "location", "navigator", "performance", "matchMedia", "BroadcastChannel", "Date", "console", "__FATHAKER_ANALYTICS__"];
-/** ANALYTICS_ENTRY tests the module of another checkout. */
+/** ANALYTICS_ENTRY tests the module of another checkout. The project's own tsconfig needs files that SvelteKit generates first. */
 const [{ output }] = await build({
-  configFile: false, logLevel: "silent",
+  configFile: false, logLevel: "silent", tsconfig: path.join(import.meta.dirname, "plain.tsconfig.json"),
   build: { write: false, minify: false, lib: { entry: process.env.ANALYTICS_ENTRY ?? ENTRY, formats: ["iife"], name: "analytics" } },
 });
 const load = new Function(...GLOBALS, `${output[0].code}\nreturn analytics;`);
