@@ -2,7 +2,7 @@
   import { afterNavigate, snapshot } from "$app/navigation";
   import { onDestroy } from "svelte";
   import { permit, track, type Permit } from "../../../lib/analytics";
-  import { resultsBucket } from "../../../lib/analytics/events";
+  import { resultsBucket, type EventParams } from "../../../lib/analytics/events";
   import { searchTerm, tidy } from "../../../lib/analytics/search-term";
   import { catalog, type Verse } from "../../../lib/catalog";
   import { state as library } from "../../../lib/offline";
@@ -127,35 +127,39 @@
     };
   }
 
-  /** The search on the screen, if it was reported. It goes into the history entry together with the search. */
-  let counted: { permit: Permit; text: string; options: string; opened: boolean } | undefined;
+  /** The search whose results are on the screen. While a new one runs, that is still the one before it. */
+  let v2ShownQuery: SearchQueryV2 | undefined;
+  /** The search that was reported last, and what opening one of its results would be. */
+  let reported: (Measured & { query: SearchQueryV2 }) | undefined;
+  /** This much of it goes into the history entry. The text is there already, as part of the search itself. */
+  type Measured = { permit: Permit; next: EventParams<"search_result_open">["selection"] };
 
-  function reportSearch(q: SearchQueryV2, hasFilter: boolean, results: number, style: typeof v2MatchingStyle, since: Permit | null) {
-    const { text: typed = "", offset, limit, ...rest } = q;
-    const now = { text: tidy(typed), options: JSON.stringify(rest) };
-    const before = counted?.permit === since ? counted : undefined;
-    counted = undefined;
+  /** What a later search is compared with. */
+  const comparable = ({ text: typed = "", offset, limit, ...options }: SearchQueryV2) => [tidy(typed), JSON.stringify(options)];
+
+  function reportSearch(query: SearchQueryV2, hasFilter: boolean, results: number, style: typeof v2MatchingStyle, since: Permit | null) {
+    const typed = query.text ?? "";
+    const [now, before] = [query, reported?.permit === since ? reported?.query : undefined].map((q) => q && comparable(q));
     const sent = track("search", {
       ...searchTerm(typed, results),
       results: resultsBucket(results),
-      match_mode: q.matchMode ?? "contains",
+      match_mode: query.matchMode ?? "contains",
       match_style: style,
       search_scope: !typed.trim() ? "filters" : hasFilter ? "text_and_filters" : "text",
-      search_step:
-        !before ? "first" : before.text !== now.text ? "new_text" : before.options !== now.options ? "new_options" : "repeated",
+      search_step: !before ? "first" : before[0] !== now![0] ? "new_text" : before[1] !== now![1] ? "new_options" : "repeated",
     }, { permit: since });
-    if (sent && since) counted = { permit: since, ...now, opened: false };
+    if (sent && since) reported = { permit: since, query, next: "first" };
   }
 
   /** One reported search has one first selection, however many results are opened and whatever lies between. */
   function reportOpened(hit: SearchHitV2) {
-    const search = counted?.permit === permit() ? counted : undefined;
+    const search = reported?.query === v2ShownQuery && reported?.permit === permit() ? reported : undefined;
     track("search_result_open", {
       surah_id: hit.surahNumber,
       ayah_number: hit.numberInSurah,
-      selection: !search ? "uncounted" : search.opened ? "further" : "first",
+      selection: search?.next ?? "uncounted",
     });
-    if (search) search.opened = true;
+    if (search?.next === "first") search.next = "further";
   }
 
   function buildV2Query(overrides?: Partial<SearchQueryV2>): SearchQueryV2 {
@@ -181,7 +185,7 @@
 
   function runV2Search(
     customQuery?: Partial<SearchQueryV2>,
-    options: { append?: boolean; restored?: { counted: typeof counted } } = {},
+    options: { append?: boolean; restored?: { measured?: Measured } } = {},
   ) {
     const rel = $v2PinnedReleaseId ?? $v2InstallState.activeReleaseId;
     if (!rel) return;
@@ -231,7 +235,8 @@
       v2LoadingMore = true;
     } else {
       v2Searching = true;
-      v2LastQuery = { ...plainQuery, offset: 0 };
+      v2LastQuery = plainQuery;
+      if (options.restored) reported = options.restored.measured && { ...options.restored.measured, query: plainQuery };
     }
 
     v2Worker.onmessage = ({ data }) => {
@@ -248,8 +253,9 @@
         v2LastMatchMode = data.matchMode ?? plainQuery.matchMode ?? "contains";
         term = (plainQuery.text ?? "").trim();
         v2Error = "";
-        if (options.restored) counted = options.restored.counted;
-        else if (!append) reportSearch({ ...plainQuery, matchMode: v2LastMatchMode }, hasFilter, v2Total, style, since);
+        if (append) return;
+        v2ShownQuery = plainQuery;
+        if (!options.restored) reportSearch(plainQuery, hasFilter, v2Total, style, since);
       } else if (data.kind === "error") {
         v2Error = data.error || "تعذر تنفيذ البحث المحلي";
       }
@@ -322,7 +328,7 @@
   }
 
   let v2PendingUrlSearch = $state<"new" | "again">();
-  let v2RestoreQuery = $state.raw<{ query: SearchQueryV2; count: number; counted: typeof counted }>();
+  let v2RestoreQuery = $state.raw<{ query: SearchQueryV2; count: number; measured?: Measured }>();
 
   // Shaping-safe exact substring highlighting via CSS Custom Highlight API
   // (preserves single unsplit DOM text node + sub-ligature caret clipping in UthmanicHafs_V22;
@@ -458,7 +464,7 @@
     } else if (IS_V2_PRODUCT && v2PendingUrlSearch && $v2InstallState.activeReleaseId) {
       const again = v2PendingUrlSearch === "again";
       v2PendingUrlSearch = undefined;
-      runV2Search(undefined, again ? { restored: { counted: undefined } } : {});
+      runV2Search(undefined, again ? { restored: {} } : {});
     }
   });
   let text = $state(""),
@@ -527,7 +533,8 @@
             v2AdvOpen,
             v2LastQuery: v2LastQuery ? { ...v2LastQuery } : undefined,
             v2ShownCount: v2Hits.length,
-            counted: counted && { ...counted },
+            // For the search that will be shown again, which may still be running and unreported.
+            measured: reported && { permit: reported.permit, next: reported.query === v2LastQuery ? reported.next : "uncounted" },
           }
         : { text, mode, filter, surah, within, pageNumber, from, to, submitted, limit },
     restore: (s: Record<string, any>) => {
@@ -548,7 +555,7 @@
           v2RestoreQuery = {
             query: { ...s.v2LastQuery },
             count: Number(s.v2ShownCount) || V2_BATCH,
-            counted: s.counted,
+            measured: s.measured,
           };
         }
       } else {
