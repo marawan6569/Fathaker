@@ -11,8 +11,10 @@ import java.util.Map;
 /**
  * Optional usage statistics of the app, for the web page and for the playback service, which outlives it.
  *
- * `BuildConfig.ANALYTICS` is off unless the build says otherwise. Nothing is created and no event is kept
- * before the user has agreed. No failure in here may reach the caller. Everything runs on the main thread.
+ * `BuildConfig.ANALYTICS` is off unless the build says otherwise. Whether the user agrees is for the page to
+ * say, in every process again. The copy stored here can only prevent, never allow: a withdrawal may have failed
+ * to reach it. Until the page has spoken nothing is created and no event is kept, also while only the playback
+ * service runs. No failure in here may reach the caller. Everything runs on the main thread.
  */
 final class Analytics {
     interface Sink {
@@ -20,7 +22,7 @@ final class Analytics {
         void log(String name, Map<String, Object> params);
     }
     interface Answer {
-        /** `saved` is false if the choice may be gone, or the old one back, after a restart. */
+        /** `saved` is false if the copy stored here may be gone, or the old one back, after a restart. */
         void consent(boolean granted, boolean saved);
     }
 
@@ -39,11 +41,12 @@ final class Analytics {
     /** Whether the activity is on the screen. The playback service can run without it. */
     private static boolean visible;
     private static String route = NO_PAGE;
-    /** A withdrawal counts at once, whether or not it could be stored. */
-    private static boolean withdrawn;
+    /** What the page has said in this process, or null. After a refusal only a new choice of the user allows again. */
+    private static Boolean answer;
     /**
-     * Firebase takes a screen only from an activity whose start it has seen, and only while that is in front. It
-     * does not see the visit in which the user agrees, because it did not exist when that began.
+     * Firebase takes a screen only from an activity that it has seen come to the front, and only while it is there.
+     * It does not exist before the page has spoken, so it misses that at every start of the app, until the user
+     * has left and come back.
      */
     private static boolean startSeen;
     private static boolean inFront;
@@ -54,60 +57,41 @@ final class Analytics {
         return context.getApplicationContext().getSharedPreferences(STORE, Context.MODE_PRIVATE);
     }
 
-    private static boolean granted(Context context) {
+    private static boolean stored(Context context) {
         SharedPreferences store = store(context);
-        return !withdrawn && store.getBoolean("granted", false) && store.getInt("contract", 0) == CONSENT_CONTRACT;
+        return store.getBoolean("granted", false) && store.getInt("contract", 0) == CONSENT_CONTRACT;
     }
 
-    /** Before the activity is in front, so that Firebase sees it come. Also clears up after an earlier contract. */
-    static void start(Context context) {
-        if (AVAILABLE) safely(() -> {
-            if (granted(context)) sink(context);
-            else if (store(context).getBoolean("granted", false)) withdraw(context);
-        });
-    }
+    private static boolean granted(Context context) { return Boolean.TRUE.equals(answer) && stored(context); }
 
-    /** `chosen` is false when the page only repeats at its start what it has stored. That never grants anything. */
-    static void consent(Context context, boolean wanted, boolean chosen, int contract, String page, Answer answer) {
+    /** `chosen` is false when the page only repeats at its start what it has stored. */
+    static void consent(Context context, boolean wanted, boolean chosen, int contract, String page, Answer reply) {
         MAIN.post(() -> {
             boolean[] result = {false, false};
             if (AVAILABLE) safely(() -> {
                 route = page;
                 boolean before = granted(context);
-                boolean saved = true;
-                if (wanted && contract == CONSENT_CONTRACT && (before || chosen)) {
-                    saved = before || grant(context);
-                    if (saved) sink(context);
-                } else if (before || store(context).getBoolean("granted", false)) {
-                    saved = withdraw(context);
+                boolean known = !Boolean.FALSE.equals(answer) && stored(context);
+                if (wanted && contract == CONSENT_CONTRACT && (chosen || known)) {
+                    result[1] = known || grant(context);
+                    answer = result[1];
+                    if (answer) sink(context, !known);
+                } else {
+                    answer = false;
+                    result[1] = !store(context).getBoolean("granted", false) || forget(context);
+                    if (sink != null) safely(() -> sink.setEnabled(false));
                 }
                 result[0] = granted(context);
-                result[1] = saved;
                 if (before != result[0] && onConsent != null) onConsent.run();
             });
-            answer.consent(result[0], result[1]);
+            reply.consent(result[0], result[1]);
         });
     }
 
     private static boolean grant(Context context) {
-        if (!store(context).edit().putBoolean("granted", true).putInt("contract", CONSENT_CONTRACT).commit()) {
-            forget(context); // in memory it would look granted
-            return false;
-        }
-        withdrawn = false;
-        if (sink != null) sink.setEnabled(true);
-        return true;
-    }
-
-    /** Stops first. The SDK is started for it if it ran in an earlier start: it may have kept something. */
-    private static boolean withdraw(Context context) {
-        withdrawn = true;
-        boolean saved = forget(context);
-        safely(() -> {
-            if (sink == null) sink = create(context);
-            sink.setEnabled(false);
-        });
-        return saved;
+        if (store(context).edit().putBoolean("granted", true).putInt("contract", CONSENT_CONTRACT).commit()) return true;
+        forget(context); // in memory it would look granted
+        return false;
     }
 
     private static boolean forget(Context context) {
@@ -131,7 +115,7 @@ final class Analytics {
     /** An event of the web page, complete. */
     static void log(Context context, String name, Map<String, ?> params) {
         if (AVAILABLE) MAIN.post(() -> safely(() -> {
-            if (!granted(context)) return;
+            if (sink == null || !granted(context)) return;
             Map<String, Object> checked = AnalyticsCatalog.check(name, params);
             if (checked == null) {
                 if (BuildConfig.DEBUG) Log.w(TAG, "not in the catalog: " + name);
@@ -140,7 +124,7 @@ final class Analytics {
             boolean page = "page_view".equals(name);
             if (page) route = (String) checked.get("route");
             // One event for each page either way. `route_view` has the same parameters, but GA4 counts no "view".
-            sink(context).log(!page ? name : startSeen && inFront ? "screen_view" : "route_view", checked);
+            sink.log(!page ? name : startSeen && inFront ? "screen_view" : "route_view", checked);
         }));
     }
 
@@ -152,13 +136,12 @@ final class Analytics {
         log(context, name, all);
     }
 
-    /** Enabled when it is created: only asked for with consent. */
-    private static Sink sink(Context context) {
-        if (sink == null) {
-            sink = create(context);
-            sink.setEnabled(true);
-        }
-        return sink;
+    /** Only called with consent. A new choice of the user begins with a new identifier. */
+    private static void sink(Context context, boolean chosen) {
+        boolean created = sink == null;
+        if (created) sink = create(context);
+        if (created && chosen) sink.setEnabled(false); // an earlier process may have left something behind
+        if (created || chosen) sink.setEnabled(true);
     }
 
     private static Sink create(Context context) {
