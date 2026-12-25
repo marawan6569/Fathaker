@@ -1,6 +1,6 @@
 # Phase 6E.2 — Unified analytics
 
-**Status:** PHASE 6E.2-R5 — IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION. Nothing is deployed, no Google resource was created, and no event has reached Google.
+**Status:** PHASE 6E.2-R5 — OWNER ACCEPTED FOR REFERENCE on 2026-12-25, with the limits in §20. The developer checked R5; an independent check did not take place. V2 is [archived](V2_FINAL_REFERENCE.md), so the steps planned here for 6E.3 are superseded. Nothing is deployed, no Google resource was created, and no event has reached Google.
 
 Usage statistics are optional. They are off in every build that does not ask for them, and in a build that has them nothing starts before the visitor agrees. This document is the contract. Code comments explain the details. The settings in Google Analytics are in the [GA4 blueprint](phase6e2-ga4-blueprint.md), the comparison of Ramadan seasons in [its own guide](phase6e2-ramadan-reporting.md). R2 corrects the findings of the independent audit of R1 (§16), R3 those of the audit of R2 (§17), R4 those of the audit of R3 (§18), R5 the one finding of the audit of R4 (§19).
 

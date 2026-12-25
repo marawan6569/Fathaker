@@ -2,7 +2,28 @@
 
 Start in this repository on `v2`. Prior consolidation baseline was `965630a1e8fadf5c3df959479d1b23a1d2ee7a48` (implementation base `3a0f8ab6993419c9fc0d6156ee8943dc630bab8c`). Run `git rev-parse HEAD` for the current tip. Planning, foundation, UI migration, parity, readiness and Android polish are all ancestors. Their branches remain recovery references.
 
-## Priority 27 · Phase 6E.2-R5 — Consent ordering correction (IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION)
+## Priority 28 · V2 archived as an engineering reference (OWNER DECISION, 2026-12-25)
+
+- **PHASE 6E.1 — OWNER ACCEPTED — CLOSED**
+- **PHASE 6E.2-R5 — OWNER ACCEPTED FOR REFERENCE**
+- **FATHAKER V2 — ARCHIVED ENGINEERING REFERENCE**
+- **PHASE 6E.3 AND LATER — NOT STARTED — SUPERSEDED BY FUTURE PLANNING**
+
+Start with the **[V2 final reference](docs/v2/V2_FINAL_REFERENCE.md)**: architecture, milestones, tests, build, limitations, reusable parts.
+
+- The owner evaluated the Android app and decided to keep all of V2 as a permanent reference. The unified Fathaker product will be developed separately, from a new architecture. That work has not begun.
+- **Acceptance for reference is not an independent qualification.** R5 passed the developer's 13 checks on `1f62474`. The independent check planned in Priority 27 was called off. It is also no approval of a release, of legal questions or of using analytics.
+- **Nothing was corrected for the archive.** The known limitations are in the final reference, §7. The correction kept privately was not applied.
+- Tags: `v2-pre-analytics` on `a4abeb3d94927d7564268c18df3232a9880ec0aa`, and `v2-final-reference` on the final documentation commit. Neither is a release.
+- `main` stays at `fc5c3b3aba3b5133faa396701731f66426c08c0b`. Nothing was merged or deployed.
+
+The sections below are history and keep the status they had when they were written.
+
+**Next action:** none for V2. Changes need a new decision of the owner.
+
+## Priority 27 · Phase 6E.2-R5 — Consent ordering correction (OWNER ACCEPTED FOR REFERENCE — SEE PRIORITY 28)
+
+> **Read this section as history.** "Pending" and "next action" below are from before the owner's decision.
 
 **Status:** **PHASE 6E.1 — OWNER ACCEPTED — CLOSED** · **PHASE 6E.2-R5 — IMPLEMENTED — PENDING FOCUSED INDEPENDENT VERIFICATION** · **PHASE 6E.3 — NOT STARTED**.
 

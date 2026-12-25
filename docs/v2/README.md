@@ -1,5 +1,7 @@
 # Fathaker V2 · architecture review
 
+> **V2 is an archived engineering reference** since 2026-12-25. Start with the [V2 final reference](V2_FINAL_REFERENCE.md). The text below is from the planning of V2.
+
 The current local milestone is [Product Readiness and Mobile Integration](product-readiness.md). The [handoff](HANDOFF.md) records the implementation branch, evidence and review boundary. The [functional parity review](functional-parity.md#review-result) and [foundation report](foundation.md) cover earlier checkpoints. The architecture and future product direction below are historical planning material.
 
 **Review outcome.** The owner provisionally accepts Django/DRF, the monorepo split, SvelteKit/TypeScript with Nuxt fallback, Firebase Hosting, a local search worker and Capacitor with platform-owned audio. Web, installed PWA and Android lead delivery. iOS keeps the same content and playback contracts and has its own build, device and release gate. Existing URLs, APIs, migrations and visual identity are compatibility requirements. The next authorization requested is for disposable Phase 0 research and experiments.
