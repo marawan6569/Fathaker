@@ -203,6 +203,8 @@ A correction of the first two exists privately. It was not fully tested and is *
 
 **Search:** highlighting uses live ranges, which slow down quick series of searches. `StaticRange` made them about three times as fast in a measurement; that was not built in.
 
+**Tests:** one browser test depends on timing. "A debug build collects in memory and contacts nobody" (`frontend/tests/v2-analytics-e2e.mjs`) expects the search to be the last recorded event. On a slow computer `library_status` can come after it, and the test fails although the search was recorded. This happened in the first Frontend CI run of the archived code (`ec53872`: 53 of 54 passed), which then skipped the search page and PWA steps. The test was not changed.
+
 **Never tested:** iOS, TalkBack and VoiceOver, Safari and Firefox, real ayah audio from outside, and the app against a live `https` API.
 
 ## 8. Licences and what a production release would need
